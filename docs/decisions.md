@@ -4,6 +4,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-05
 
+- **The Shopify metafield namespace is `zei_ops`.** Why: the product name, not a store's, so every deployment uses the same keys.
 - **This repo is public and holds product code and generic docs only.** Store names, IDs, invoices, costs and specs stay in each store's private deployment repo. Why: the product is meant to be open source, and no store's data should ever enter its git history.
 
 ## 2026-12-04
@@ -30,5 +31,4 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## Open
 
-- Metafield namespace: these docs use `zei_ops`. Confirm before the setup script is written.
 - Unit cost rules: whether unit cost includes shipping and invoice discounts, and how free goods are handled.
