@@ -1,0 +1,34 @@
+# Decisions log
+
+Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
+
+## 2026-12-05
+
+- **This repo is public and holds product code and generic docs only.** Store names, IDs, invoices, costs and specs stay in each store's private deployment repo. Why: the product is meant to be open source, and no store's data should ever enter its git history.
+
+## 2026-12-04
+
+- **The product is named `zei-ops`.**
+- **Hosting is Fly.io.** Two separate Fly apps that scale independently and stop when idle: the Node app (public) and the Python extractor (private, reachable only over Fly's private network). Secrets are set with `fly secrets` and never stored in git. Why: one platform, cost that follows usage, and the extractor's heavy models stay out of the app.
+- **Invariants are part of the design,** each with an automated test, and a failing invariant test blocks the build. Changing one needs a decisions entry first. Why: retries, imports and AI extraction must never silently corrupt stock or costs.
+- **Invoice extraction is split into an interface and implementations.** One `Extractor` interface and a shared `ExtractionResult` JSON Schema. `TemplateExtractor` (free tools) comes first; `VisionModelExtractor` and `FallbackExtractor` are added when needed. The extractor is chosen per distributor in config. A test set of invoices measures accuracy and cost per extractor. Why: so the method can switch to AI once it's cheap enough, or if the free extraction isn't good enough.
+
+## 2026-12-03
+
+- **The product is separable from Shopify and from any one store.** The code is split into a platform-agnostic `core`, `adapter-shopify`, `apps/shopify-admin` and `services/invoice-extract`. Store config lives in a separate private deployment repo. The invoice extractor is the first open-source candidate. Why: small retailers with several distributors per item share the same gap.
+- **Invoice extraction uses free open-source tools by default,** with a template per distributor. PDFs with text use PyMuPDF/pdfplumber; scans use Docling plus Tesseract or PaddleOCR. A paid vision model is only a fallback. Handwriting is not supported. Why: no recurring cost.
+- **Receiving happens on desktop with a USB barcode scanner.** No camera or Scanner API. Why: that's how small stores receive today.
+- **MOQ is an optional field on `supplier_offer`, can be filled in at receiving, and never changes suggestions.** It only flags lines below the MOQ. Why: MOQ is known only for some items, and people decide how to handle it.
+- **Order plans are stored in Shopify** as `order_plan` and `order_plan_line` metaobjects, with status draft, sent, received or cancelled. Why: every record stays in one system that can be viewed in Admin.
+- **Invoice import has two functions.** A creates supplier offers (phase 1). B creates receiving drafts verified by scanning (phase 2).
+- **No opening lots.** Lots are created only by in-app receiving. Why: lots should reflect real receipts only.
+- **Each supplier offer and lot has a `vendor_item_id`,** the distributor's own product code, and it can be searched. Why: invoices and distributor sites use it.
+- **`distributor`, `supplier_offer` and `receiving_lot` are merchant-owned metaobjects.** Why: they can be edited in Admin and stay in the store even if the app is removed.
+- **Receiving adds no new inventory permissions.** Only people with Admin access use the app.
+- **FIFO cost lots are the goal; FIFO margin math is phase 2.** Phase 1 records lots with `quantity_left` so FIFO can be added later.
+- **The app is built with Shopify CLI and registered in the Dev Dashboard.** Why: admin-created custom apps can no longer be made.
+
+## Open
+
+- Metafield namespace: these docs use `zei_ops`. Confirm before the setup script is written.
+- Unit cost rules: whether unit cost includes shipping and invoice discounts, and how free goods are handled.

@@ -1,0 +1,263 @@
+# Architecture
+
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds five custom record types (metaobjects) to the store and two app pages inside Shopify Admin: **Receive stock** and **Build order**. All data lives in the store, so people with Admin access can view and fix every record there, and there is no separate database.
+
+Not in phase 1: FIFO margin math, a staff request form, receiving drafts from invoices, opening lots, and changes to Shopify's own cost field.
+
+## Architecture
+
+```
+Management tier (Shopify Admin on desktop)
+   ├─> zei-ops app (embedded in Admin)
+   │     ├─ Receive stock ──writes──> lots, stock, offer prices
+   │     └─ Build order  ──reads───> offers, stock, sales; writes order plans
+   └─> Invoice import (Python) ──writes──> supplier offers only, after review
+Shopify store: products/stock · orders (POS sales) · metaobjects
+   (distributor, supplier_offer, receiving_lot, order_plan, order_plan_line)
+Admin users can view and fix any record directly in Admin.
+```
+
+The app holds no data of its own. Receive stock writes lots, stock and prices into Shopify. Build order reads them and saves order plans as metaobjects. If the app were removed, every record would still be in Admin.
+
+## Code structure
+
+The product is kept separable from Shopify and from any one store. Shopify is one adapter, and each store is one deployment with its own private config repo.
+
+| Part | Holds | Knows about Shopify | Knows about a store | Open-source candidate |
+| --- | --- | --- | --- | --- |
+| `packages/core` | Domain types (distributor, offer, lot, order plan) and the logic: order suggestions, budget trim, MOQ flags, cheaper-elsewhere flags, and FIFO later. Defines the interfaces below | No | No | Later |
+| `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
+| `apps/shopify-admin` | The embedded Receive stock and Build order screens (Shopify CLI app) | Yes | No | No |
+| `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (free templates now, AI model later) | No | No | First |
+| Deployment repo (separate, private, one per store) | Store config: distributor templates, thresholds, store IDs and deployment settings | Yes | Yes | No |
+
+**Interfaces the core defines** (each adapter implements them):
+
+| Interface | Methods (phase 1) |
+| --- | --- |
+| `CatalogSource` | Find an item by barcode, SKU or text; get an item |
+| `InventoryStore` | Get on-hand quantity; add a received quantity (idempotent, with a reference) |
+| `SalesHistory` | Units sold per item over a date range |
+| `RecordStore` | Upsert and query distributors, offers, lots and order plans by handle |
+
+**Rules:**
+- `core` never imports from an adapter or an app, and its unit tests run against an in-memory adapter.
+- Shopify field keys and GIDs appear only in `adapter-shopify`.
+- Nothing store-specific (names, thresholds, templates) is hard-coded here; it comes from deployment config.
+
+## Data model
+
+There are five metaobject definitions. All of them have Admin access set to read and write, so the people with Admin access can edit entries under Content → Metaobjects. They are merchant-owned (no `$app:` prefix), so they stay in the store even if the app is removed. Money fields use Shopify's `money` type in USD.
+
+### `distributor`
+
+Display name: `name`. Handle: a slug of the name, e.g. `acme-wholesale`.
+
+| Key | Type | Required | Validation / notes |
+| --- | --- | --- | --- |
+| `name` | single_line_text_field | Yes | Unique |
+| `order_minimum` | money | No | |
+| `ordering_pattern` | single_line_text_field | No | Choices: weekly, every 2 weeks, monthly, every 2 months, rep visit, as needed |
+| `order_interval_days` | number_integer | No | Used by Build order; e.g. 14 |
+| `website` | url | No | |
+| `notes` | multi_line_text_field | No | Rep name, phone, terms |
+
+### `supplier_offer`
+
+Display name: `label`, set by the app (e.g. "Acme Wholesale · AW-4471"). Handle: `{distributor handle}--{vendor_item_id}`, or `{distributor handle}--v{variant id}` when there is no vendor item ID. The handle makes sure there is only one offer per distributor and item.
+
+| Key | Type | Required | Validation / notes |
+| --- | --- | --- | --- |
+| `label` | single_line_text_field | Yes | Set automatically |
+| `variant` | variant_reference | Yes | |
+| `distributor` | metaobject_reference → distributor | Yes | |
+| `vendor_item_id` | single_line_text_field | If the distributor has one | Admin-filterable, so it can be searched |
+| `unit_cost` | money | Yes | Per single sellable unit |
+| `pack_size` | number_integer | No | Min 1 |
+| `moq` | number_integer | No | Distributor's minimum order quantity for this item, in units. Can be filled in at receiving. Never changes suggestions; only raises a flag |
+| `price_source` | single_line_text_field | Yes | Choices: invoice, website, printed catalog, sales rep |
+| `price_date` | date | Yes | |
+| `status` | single_line_text_field | Yes | Choices: active, discontinued. Admin-filterable |
+
+### `receiving_lot`
+
+Display name: `label` (e.g. "2026-12-10 · Acme Wholesale · INV 88213 · line 4"). Handle: `lot-{receipt id}-{line number}`. The screen generates it before saving, so a retried save can never create a duplicate.
+
+| Key | Type | Required | Validation / notes |
+| --- | --- | --- | --- |
+| `label` | single_line_text_field | Yes | Set automatically |
+| `variant` | variant_reference | Yes | |
+| `distributor` | metaobject_reference → distributor | Yes | |
+| `offer` | metaobject_reference → supplier_offer | Yes | |
+| `vendor_item_id` | single_line_text_field | No | Copied from the offer |
+| `quantity_received` | number_integer | Yes | Min 1 |
+| `unit_cost_paid` | money | Yes | |
+| `date_received` | date | Yes | |
+| `invoice_number` | single_line_text_field | No | Admin-filterable |
+| `received_by` | single_line_text_field | Yes | Staff name from the Admin session |
+| `quantity_left` | number_integer | Yes | Starts equal to quantity received; used in phase 2 |
+| `status` | single_line_text_field | Yes | Choices: pending, posted. Pending = stock not yet added |
+
+Only the Receive stock screen creates lots. No import or script creates them, and there are no opening lots.
+
+### Variant metafields
+
+| Namespace.key | Type | Purpose |
+| --- | --- | --- |
+| `zei_ops.supplier_offers` | list.metaobject_reference → supplier_offer | Shows every distributor's offer on the variant page in Admin |
+| `zei_ops.receiving_lots` | list.metaobject_reference → receiving_lot | Shows the variant's lots, newest first |
+
+Products are matched by variant barcode first, then by SKU (many stores use the barcode as the SKU).
+
+### `order_plan`
+
+A saved order from Build order. Draft and past orders live in Shopify and can be reopened in the app or viewed in Admin. Handle: `plan-{distributor handle}-{date}-{n}`.
+
+| Key | Type | Required | Validation / notes |
+| --- | --- | --- | --- |
+| `label` | single_line_text_field | Yes | e.g. "Acme Wholesale · 2026-12-15 · draft" |
+| `distributor` | metaobject_reference → distributor | Yes | |
+| `status` | single_line_text_field | Yes | Choices: draft, sent, received, cancelled |
+| `planned_date` | date | Yes | |
+| `days_to_next_order` | number_integer | Yes | Input used for the suggestions |
+| `budget` | money | No | |
+| `lines` | list.metaobject_reference → order_plan_line | Yes | Up to 1,024 lines |
+| `notes` | multi_line_text_field | No | |
+
+### `order_plan_line`
+
+| Key | Type | Required | Validation / notes |
+| --- | --- | --- | --- |
+| `variant` | variant_reference | Yes | |
+| `offer` | metaobject_reference → supplier_offer | Yes | |
+| `suggested_qty` | number_integer | Yes | What the screen calculated |
+| `approved_qty` | number_integer | Yes | What management decided; can be 0 |
+| `unit_cost` | money | Yes | Offer cost at the time of the plan |
+| `below_moq` | boolean | Yes | True if the approved quantity is above 0 but under the offer's MOQ |
+
+In phase 2, a plan marked sent can also seed a receiving draft, the same way an invoice will.
+
+## Receive stock screen
+
+This is one page in the app, used on a receiving desktop with a USB barcode scanner. The scanner types the barcode into the search field and presses Enter, so no camera or scanning API is needed.
+
+**Flow**
+
+1. **Start a receipt.** Pick the distributor, then enter the invoice number and the date received (defaults to today). The screen creates a receipt id that exists only on the screen; it is not saved as a record.
+2. **Find the product.** Scan the barcode with the USB scanner, or type a barcode, SKU, vendor item ID or part of the name. Lookups run in this order: variant barcode, SKU, `supplier_offer.vendor_item_id` for this distributor, then product title search.
+3. **Confirm cost and quantity.** The screen shows the product, the current on-hand count, and this distributor's last unit cost and its date. Unit cost is prefilled and quantity starts empty. If the distributor sells in packs, entering packs converts to units. An optional MOQ field shows the distributor's minimum order quantity for this item. Filling it in or changing it saves it to the offer.
+4. **Save the line.** The line appears in the receipt list with a status, and the cursor returns to the scan field.
+5. **Close the receipt.** The screen shows the line count, units and invoice total, so they can be checked against the paper invoice.
+
+If a product has no offer from this distributor yet, saving creates one from the line's cost.
+
+**What one save does, in order**
+
+| # | Call | What it does |
+| --- | --- | --- |
+| 1 | `metaobjectUpsert` (supplier_offer, by handle) | Creates the offer, or updates `unit_cost`, `price_date`, `moq` and sets `price_source` to invoice |
+| 2 | `metaobjectUpsert` (receiving_lot, by handle) | Writes the lot with `status` = pending |
+| 3 | `inventoryAdjustQuantities` with `@idempotent(key: <lot handle>)` | Adds `quantity_received` to `available` at the store location set in config, with reason `received` and the lot's ID as the reference |
+| 4 | `metaobjectUpdate` (receiving_lot) | Sets `status` = posted |
+| 5 | `metafieldsSet` (variant) | Adds the offer and the lot to the variant's lists if they're missing |
+
+**Failure handling**
+
+- If any step fails, the line shows "Not saved" with a Retry button, and Retry repeats all five steps. Steps 1, 2 and 5 are upserts, and step 3 uses the lot handle as its idempotency key, so a retry can never add stock twice.
+- A lot left in `pending` means stock may not have been added. The screen lists pending lots when it opens, so none get forgotten.
+- To correct a saved line (for example, a wrong quantity), management edits the lot in Admin and makes a normal Shopify inventory adjustment. Phase 1 has no undo button.
+
+## Invoice import
+
+Invoice import has two functions. Only the first one is in phase 1.
+
+| Function | What it creates | Phase |
+| --- | --- | --- |
+| **A. Offers from invoices** | Supplier offers (cost, vendor item ID, date) for every line it can match | 1 |
+| **B. Receiving drafts from invoices** | One draft receipt per invoice, with one line per product, that employees confirm by scanning each product at receiving | 2 |
+
+No import creates lots. Lots are only created by receiving in the app, product by product, starting with the first delivery after go-live. There are no opening lots.
+
+**Function A, step by step**
+
+1. **Read the invoice.** A Python service on the server turns the invoice into the sheet format below, using only free open-source tools:
+   - PDFs with a text layer are read directly with PyMuPDF or pdfplumber. This is exact and needs no OCR.
+   - Scans and photos go through Docling for layout and table detection, with Tesseract or PaddleOCR reading the text.
+   - A small parsing template for each distributor maps that distributor's columns to the sheet: vendor item ID, barcode if printed, description, quantity, pack size and unit cost.
+   - Handwriting is not supported. Every extraction is reviewed by a person. A paid vision model stays available as an optional fallback for invoices the templates can't read.
+2. **Review the sheet.** The extracted sheet is shown for checking before anything is written. Lines with low confidence, or totals that don't add up to the invoice total, are highlighted.
+3. **Match.** Each line is matched to a variant by barcode first, then SKU, then an existing offer's vendor item ID. If none of those match, the tool suggests a title match, which a person must confirm.
+4. **Write offers.** Each confirmed line upserts a `supplier_offer` and adds it to the variant's offer list. If the same distributor and item appear more than once, the newest price date wins. A person confirms any distributor that isn't in the list yet before it's created, so typos don't create duplicates.
+5. **Report.** Unmatched lines are saved to a list, to fix by hand or to add a barcode to.
+
+Every run starts as a dry run that shows what would change. Re-running the same invoice changes nothing, because every write is an upsert by handle.
+
+### Extractor interface
+
+Extraction sits behind one interface, so the method can change without touching anything else: free tools today, an AI model when it's cheap enough or when the free tools fall short.
+
+**Contract.** Every extractor takes a document (PDF or image bytes, plus an optional distributor hint) and returns the same `ExtractionResult`. The result format is defined once as a JSON Schema in `services/invoice-extract/schema/`. The Python service and the TypeScript `core` both validate against it, so the app never knows which extractor ran.
+
+| Field | Meaning |
+| --- | --- |
+| `header` | distributor, invoice number, invoice date, invoice total (each may be null) |
+| `lines[]` | vendor item ID, barcode, description, quantity, pack size, unit cost, line total |
+| `lines[].confidence` | 0–1, from the extractor |
+| `lines[].source` | page and bounding box, so the review screen can highlight the original |
+| `checks` | sum of lines vs invoice total, and lines missing both barcode and vendor item ID |
+| `extractor` | name and version of the implementation that ran, plus cost in USD (0 for free tools) |
+
+**Implementations** (Python classes that share one abstract base, `Extractor.extract(document, hints) -> ExtractionResult`):
+
+| Implementation | How | Phase |
+| --- | --- | --- |
+| `TemplateExtractor` | PyMuPDF/pdfplumber for PDFs with text; Docling + Tesseract or PaddleOCR for scans; a template per distributor maps columns | 1 |
+| `VisionModelExtractor` | Sends the page images to a vision model with the schema and returns its JSON. Model and API key come from config | When needed |
+| `FallbackExtractor` | Runs one extractor, and if its checks fail or confidence is below a threshold, runs a second one | When needed |
+
+**Choosing an extractor is config, not code.** The deployment config names the default extractor and can override it per distributor (for example, templates for a distributor with clean PDFs, and a vision model for one with messy scans).
+
+**Comparing extractors.** A folder of real invoices, each with a hand-checked expected result, forms a test set. One command runs any extractor against it and reports line accuracy, total-check pass rate, time and cost per invoice. That gives you the numbers to decide when to switch. Real invoices stay in the deployment repo; this repo keeps only synthetic samples.
+
+**Invoice sheet format** (also usable by hand without the extraction step):
+
+```csv
+distributor,invoice_number,invoice_date,vendor_item_id,barcode,description,quantity,pack_size,unit_cost
+```
+
+Each line needs at least a `barcode` or a `vendor_item_id`. Quantity is kept on the sheet for function B later; function A ignores it.
+
+## Build order screen
+
+The screen works on one distributor at a time. It suggests quantities and people decide. Nothing is sent to the distributor and no stock changes.
+
+**Inputs**
+
+- Distributor (its active offers define the item list)
+- Days until the next order with this distributor (default: `order_interval_days`)
+- Budget in dollars (optional)
+- Sales lookback window (default: 60 days)
+
+**Per item, the screen calculates**
+
+| Value | How |
+| --- | --- |
+| Daily sales | Units sold in the lookback window ÷ the days in that window when the item had stock. Days at zero stock are excluded, so stockouts don't hide demand |
+| Target stock | Daily sales × (days until the next order + a 7-day buffer) |
+| Needed quantity | Target stock − on hand, never below 0, rounded up to the pack size |
+| Days of cover | On hand ÷ daily sales |
+| Cheaper elsewhere | Flag if another active offer for the same variant is at least 5% cheaper, with that distributor's name and cost |
+| Price age | Flag if the offer's `price_date` is older than 90 days |
+
+**Budget trim:** if the needed quantities cost more than the budget, items are kept in this order until the money runs out. Out-of-stock items with recent sales come first, then the lowest days of cover. Each item keeps its needed quantity separate from its approved quantity, so the cut is visible.
+
+**Order minimum:** the screen shows the approved total against `order_minimum` and how far short it is.
+
+**Add-ons:** when the order is under the minimum, or the budget has room left, the screen lists this distributor's other items with less than 30 days of cover, lowest first.
+
+**MOQ flag:** MOQ never changes the suggested quantity. If an item's suggested or approved quantity is above 0 but under the offer's `moq`, the line is flagged, for example "Below MOQ (24)". Management can then round up, drop the item, or buy it elsewhere.
+
+**Output:** the plan is saved in Shopify as an `order_plan` with its lines, with status draft. It can be reopened, edited, marked sent, and printed or exported as CSV for the rep. Saved plans can be viewed in Admin under Content → Metaobjects.
+
+The 7-day buffer, the 5% and the 90-day thresholds are defaults that each deployment can override in config. Counting only the days when an item had stock needs daily stock history. Until we have it, phase 1 counts all days and marks items that are at zero on hand today.
+
