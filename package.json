@@ -1,0 +1,20 @@
+{
+  "name": "zei-ops",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/core && tsc -p packages/adapter-shopify && npm run typecheck -w @zei-ops/shopify-admin",
+    "dev": "npm run dev -w @zei-ops/shopify-admin"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}
