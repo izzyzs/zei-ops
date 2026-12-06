@@ -1,0 +1,130 @@
+import { METAOBJECTS, NAMESPACE, VARIANT_METAFIELDS, type FieldDef } from "./definitions";
+
+/** Minimal Admin GraphQL caller: returns `data`, throws on top-level errors. */
+export type AdminGraphql = (query: string, variables?: Record<string, unknown>) => Promise<any>;
+
+export type SetupReport = {
+  created: string[];
+  existing: string[];
+};
+
+const FIND_METAOBJECT = `#graphql
+  query FindMetaobjectDefinition($type: String!) {
+    metaobjectDefinitionByType(type: $type) { id type fieldDefinitions { key } }
+  }`;
+
+const CREATE_METAOBJECT = `#graphql
+  mutation CreateMetaobjectDefinition($definition: MetaobjectDefinitionCreateInput!) {
+    metaobjectDefinitionCreate(definition: $definition) {
+      metaobjectDefinition { id type }
+      userErrors { field message code }
+    }
+  }`;
+
+const FIND_METAFIELD = `#graphql
+  query FindVariantMetafieldDefinition($namespace: String!, $key: String!) {
+    metafieldDefinitions(first: 1, ownerType: PRODUCTVARIANT, namespace: $namespace, key: $key) {
+      nodes { id namespace key }
+    }
+  }`;
+
+const CREATE_METAFIELD = `#graphql
+  mutation CreateVariantMetafieldDefinition($definition: MetafieldDefinitionInput!) {
+    metafieldDefinitionCreate(definition: $definition) {
+      createdDefinition { id namespace key }
+      userErrors { field message code }
+    }
+  }`;
+
+function fieldInput(f: FieldDef, ids: Map<string, string>) {
+  const validations: { name: string; value: string }[] = [];
+  if (f.ref) {
+    const id = ids.get(f.ref);
+    if (!id) throw new Error(`Definition for ${f.ref} must exist before ${f.key}`);
+    validations.push({ name: "metaobject_definition_id", value: id });
+  }
+  if (f.choices) validations.push({ name: "choices", value: JSON.stringify(f.choices) });
+  if (f.min !== undefined) validations.push({ name: "min", value: String(f.min) });
+  return {
+    key: f.key,
+    name: f.name,
+    type: f.type,
+    required: f.required ?? false,
+    ...(f.description ? { description: f.description } : {}),
+    ...(validations.length ? { validations } : {}),
+    ...(f.adminFilterable ? { capabilities: { adminFilterable: { enabled: true } } } : {}),
+  };
+}
+
+function fail(what: string, errors: { message: string }[]) {
+  throw new Error(`${what}: ${errors.map((e) => e.message).join("; ")}`);
+}
+
+/**
+ * Creates whatever is missing and leaves existing definitions untouched, so
+ * running it twice changes nothing. An existing definition that is missing
+ * fields is reported, not altered: fix it by hand or in a later migration.
+ */
+export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
+  const report: SetupReport = { created: [], existing: [] };
+  const ids = new Map<string, string>();
+
+  for (const def of METAOBJECTS) {
+    const found = (await graphql(FIND_METAOBJECT, { type: def.type })).metaobjectDefinitionByType;
+    if (found) {
+      const have = new Set<string>(found.fieldDefinitions.map((f: { key: string }) => f.key));
+      const missing = def.fields.map((f) => f.key).filter((k) => !have.has(k));
+      if (missing.length) {
+        throw new Error(`Metaobject ${def.type} exists but is missing fields: ${missing.join(", ")}`);
+      }
+      ids.set(def.type, found.id);
+      report.existing.push(`metaobject:${def.type}`);
+      continue;
+    }
+    const res = (
+      await graphql(CREATE_METAOBJECT, {
+        definition: {
+          type: def.type,
+          name: def.name,
+          displayNameKey: def.displayNameKey,
+          // Merchant-owned types are read-write in Admin by default; Shopify rejects
+          // an explicit `admin` access setting unless the type is app-reserved.
+          access: { storefront: "NONE" },
+          fieldDefinitions: def.fields.map((f) => fieldInput(f, ids)),
+        },
+      })
+    ).metaobjectDefinitionCreate;
+    if (res.userErrors.length) fail(`Creating metaobject ${def.type}`, res.userErrors);
+    ids.set(def.type, res.metaobjectDefinition.id);
+    report.created.push(`metaobject:${def.type}`);
+  }
+
+  for (const mf of VARIANT_METAFIELDS) {
+    const found = (await graphql(FIND_METAFIELD, { namespace: NAMESPACE, key: mf.key })).metafieldDefinitions
+      .nodes[0];
+    if (found) {
+      report.existing.push(`variant:${NAMESPACE}.${mf.key}`);
+      continue;
+    }
+    const refId = ids.get(mf.ref);
+    if (!refId) throw new Error(`Definition for ${mf.ref} must exist before ${mf.key}`);
+    const res = (
+      await graphql(CREATE_METAFIELD, {
+        definition: {
+          namespace: NAMESPACE,
+          key: mf.key,
+          name: mf.name,
+          description: mf.description,
+          ownerType: "PRODUCTVARIANT",
+          type: mf.type,
+          pin: true,
+          validations: [{ name: "metaobject_definition_id", value: refId }],
+        },
+      })
+    ).metafieldDefinitionCreate;
+    if (res.userErrors.length) fail(`Creating variant metafield ${mf.key}`, res.userErrors);
+    report.created.push(`variant:${NAMESPACE}.${mf.key}`);
+  }
+
+  return report;
+}
