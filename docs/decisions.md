@@ -2,6 +2,12 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-06
+
+- **Scans are read with OpenCV and Tesseract, not Docling.** OpenCV straightens the page and finds the table's printed rules, and Tesseract reads each column on its own. Why: the first distributor's invoices are ruled tables, reading column by column fixed most misreads, and Docling's AI libraries (about 2 GB) would slow a scale-to-zero container for no gain on these tables. Docling stays an option for a future extractor if a distributor's layout needs it.
+- **`ExtractionResult` carries invoice-level adjustments and backorders.** `adjustments[]` holds amounts that belong to no line (an off-invoice discount is negative), `header` has subtotal and freight, and each line has `backordered`. The total check compares lines plus adjustments with the printed subtotal. Why: real invoices print discounts as their own line, and the unit cost rule spreads them across the lines.
+- **Templates can turn on repairs for a known printing quirk.** `slashed_zero` uses quantity × price = amount and the printed totals to fix zeros read as 6, 8 or 9; a repaired line is marked with lower confidence. A clean price is never replaced from a misread amount. Why: one distributor prints slashed zeros, and every repair stays visible on the review sheet.
+
 ## 2026-12-05
 
 - **The Shopify metafield namespace is `zei_ops`.** Why: the product name, not a store's, so every deployment uses the same keys.
@@ -17,7 +23,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 ## 2026-12-03
 
 - **The product is separable from Shopify and from any one store.** The code is split into a platform-agnostic `core`, `adapter-shopify`, `apps/shopify-admin` and `services/invoice-extract`. Store config lives in a separate private deployment repo. The invoice extractor is the first open-source candidate. Why: small retailers with several distributors per item share the same gap.
-- **Invoice extraction uses free open-source tools by default,** with a template per distributor. PDFs with text use PyMuPDF/pdfplumber; scans use Docling plus Tesseract or PaddleOCR. A paid vision model is only a fallback. Handwriting is not supported. Why: no recurring cost.
+- **Invoice extraction uses free open-source tools by default,** with a template per distributor. PDFs with text use PyMuPDF/pdfplumber; scans use Docling plus Tesseract or PaddleOCR (changed on 2026-12-06: OpenCV and Tesseract). A paid vision model is only a fallback. Handwriting is not supported. Why: no recurring cost.
 - **Receiving happens on desktop with a USB barcode scanner.** No camera or Scanner API. Why: that's how small stores receive today.
 - **MOQ is an optional field on `supplier_offer`, can be filled in at receiving, and never changes suggestions.** It only flags lines below the MOQ. Why: MOQ is known only for some items, and people decide how to handle it.
 - **Order plans are stored in Shopify** as `order_plan` and `order_plan_line` metaobjects, with status draft, sent, received or cancelled. Why: every record stays in one system that can be viewed in Admin.

@@ -16,7 +16,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 
 - Shopify app made with Shopify CLI (React Router template, Node 20+), embedded in Shopify Admin.
 - Shopify Admin GraphQL API, version 2026-10.
-- Invoice extraction is a separate Python service using only free tools by default: PyMuPDF/pdfplumber for PDFs with text, and Docling with Tesseract or PaddleOCR for scans.
+- Invoice extraction is a separate Python service using only free tools by default: PyMuPDF/pdfplumber for PDFs with text, and OpenCV (straightening, finding table rules) with the Tesseract command line for scans.
 - Hosting: two Fly.io apps that stop when idle (the Node app, public; the Python extractor, private network only).
 
 ## Code boundaries

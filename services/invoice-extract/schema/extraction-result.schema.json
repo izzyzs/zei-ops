@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zei-ops/schema/extraction-result.schema.json",
+  "title": "ExtractionResult",
+  "description": "What every invoice extractor returns, whichever implementation ran. Money is a decimal string so no float rounding creeps in.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "header",
+    "lines",
+    "adjustments",
+    "checks",
+    "extractor",
+    "errors"
+  ],
+  "$defs": {
+    "money": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^-?[0-9]+\\.[0-9]{2,4}$"
+    },
+    "count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "distributor",
+        "invoice_number",
+        "invoice_date",
+        "subtotal",
+        "freight",
+        "invoice_total"
+      ],
+      "properties": {
+        "distributor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invoice_number": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invoice_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "subtotal": {
+          "$ref": "#/$defs/money",
+          "description": "The printed merchandise subtotal: lines plus any adjustments, before freight"
+        },
+        "freight": {
+          "$ref": "#/$defs/money"
+        },
+        "invoice_total": {
+          "$ref": "#/$defs/money"
+        }
+      }
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vendor_item_id",
+          "barcode",
+          "description",
+          "quantity",
+          "backordered",
+          "pack_size",
+          "unit_cost",
+          "line_total",
+          "confidence",
+          "source"
+        ],
+        "properties": {
+          "vendor_item_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "$ref": "#/$defs/count",
+            "description": "Units shipped on this invoice"
+          },
+          "backordered": {
+            "$ref": "#/$defs/count"
+          },
+          "pack_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "unit_cost": {
+            "$ref": "#/$defs/money"
+          },
+          "line_total": {
+            "$ref": "#/$defs/money"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "page",
+              "bbox"
+            ],
+            "properties": {
+              "page": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "bbox": {
+                "description": "x0, y0, x1, y1 as fractions of the page size, top left origin",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        }
+      }
+    },
+    "adjustments": {
+      "description": "Invoice-level amounts that belong to no single line, such as an off-invoice discount (negative) or a handling charge. Freight stays in the header.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "description",
+          "amount",
+          "confidence",
+          "source"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "amount": {
+            "$ref": "#/$defs/money"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "source": {
+            "$ref": "#/properties/lines/items/properties/source"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lines_total",
+        "adjustments_total",
+        "expected_lines_total",
+        "total_matches",
+        "difference",
+        "lines_missing_ids",
+        "low_confidence_lines"
+      ],
+      "properties": {
+        "lines_total": {
+          "$ref": "#/$defs/money"
+        },
+        "adjustments_total": {
+          "$ref": "#/$defs/money"
+        },
+        "expected_lines_total": {
+          "$ref": "#/$defs/money"
+        },
+        "total_matches": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "difference": {
+          "$ref": "#/$defs/money"
+        },
+        "lines_missing_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "low_confidence_lines": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "description": "total_matches compares lines_total + adjustments_total with the printed subtotal (or total minus freight)."
+    },
+    "extractor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "cost_usd"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
