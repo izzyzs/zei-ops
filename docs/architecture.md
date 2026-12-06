@@ -182,7 +182,7 @@ No import creates lots. Lots are only created by receiving in the app, product b
 
 1. **Read the invoice.** A Python service on the server turns the invoice into the sheet format below, using only free open-source tools:
    - PDFs with a text layer are read directly with PyMuPDF or pdfplumber. This is exact and needs no OCR.
-   - Scans and photos go through Docling for layout and table detection, with Tesseract or PaddleOCR reading the text.
+   - Scans and photos are straightened and their table rules found with OpenCV, then each column is read with Tesseract.
    - A small parsing template for each distributor maps that distributor's columns to the sheet: vendor item ID, barcode if printed, description, quantity, pack size and unit cost.
    - Handwriting is not supported. Every extraction is reviewed by a person. A paid vision model stays available as an optional fallback for invoices the templates can't read.
 2. **Review the sheet.** The extracted sheet is shown for checking before anything is written. Lines with low confidence, or totals that don't add up to the invoice total, are highlighted.
@@ -200,18 +200,19 @@ Extraction sits behind one interface, so the method can change without touching 
 
 | Field | Meaning |
 | --- | --- |
-| `header` | distributor, invoice number, invoice date, invoice total (each may be null) |
-| `lines[]` | vendor item ID, barcode, description, quantity, pack size, unit cost, line total |
+| `header` | distributor, invoice number, invoice date, subtotal, freight, invoice total (each may be null) |
+| `lines[]` | vendor item ID, barcode, description, quantity shipped, quantity backordered, pack size, unit cost, line total |
+| `adjustments[]` | invoice-level amounts that belong to no line, such as an off-invoice discount (negative) |
 | `lines[].confidence` | 0–1, from the extractor |
 | `lines[].source` | page and bounding box, so the review screen can highlight the original |
-| `checks` | sum of lines vs invoice total, and lines missing both barcode and vendor item ID |
+| `checks` | lines plus adjustments vs the printed subtotal, lines missing both barcode and vendor item ID, and low-confidence lines |
 | `extractor` | name and version of the implementation that ran, plus cost in USD (0 for free tools) |
 
 **Implementations** (Python classes that share one abstract base, `Extractor.extract(document, hints) -> ExtractionResult`):
 
 | Implementation | How | Phase |
 | --- | --- | --- |
-| `TemplateExtractor` | PyMuPDF/pdfplumber for PDFs with text; Docling + Tesseract or PaddleOCR for scans; a template per distributor maps columns | 1 |
+| `TemplateExtractor` | PyMuPDF for PDFs with text; OpenCV + Tesseract for scans; a template per distributor maps columns and turns on known repairs | 1 |
 | `VisionModelExtractor` | Sends the page images to a vision model with the schema and returns its JSON. Model and API key come from config | When needed |
 | `FallbackExtractor` | Runs one extractor, and if its checks fail or confidence is below a threshold, runs a second one | When needed |
 

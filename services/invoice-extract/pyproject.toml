@@ -1,0 +1,26 @@
+[project]
+name = "zei-ops-invoice-extract"
+version = "1.0.0"
+description = "Turns supplier invoices into an ExtractionResult using free tools (PyMuPDF, OpenCV, Tesseract)."
+requires-python = ">=3.11"
+dependencies = [
+  "pymupdf>=1.24",
+  "opencv-python-headless>=4.9",
+  "numpy>=1.26",
+  "jsonschema>=4.21",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["invoice_extract"]

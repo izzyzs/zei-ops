@@ -25,6 +25,21 @@ jobs:
       - name: Build app
         run: npm run build -w @zei-ops/shopify-admin
 
+  invoice-extract:
+    # E1-E3 contract tests and the template extractor, on a synthetic scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/invoice-extract
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
+      - run: pip install -e '.[test]'
+      - run: pytest -q
+
   secrets:
     # B4: no secrets in git
     runs-on: ubuntu-latest
