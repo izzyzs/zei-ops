@@ -1,5 +1,6 @@
-# zei-ops app config. client_id is left empty here; each deployment links its own app
-# with `shopify app config link`, which writes a local shopify.app.<name>.toml (git-ignored).
+# zei-ops app config. client_id stays empty in git. Each deployment links its own app with
+# `shopify app config link --config <name>`, which writes shopify.app.<name>.toml (git-ignored).
+# Without --config, Shopify CLI 5 overwrites this file with the new app's defaults.
 client_id = ""
 
 [access_scopes]

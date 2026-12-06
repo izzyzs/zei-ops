@@ -9,8 +9,8 @@ Needs Node 22.12+ and the Shopify CLI (`npm i -g @shopify/cli`), on a machine th
 ```sh
 npm install                      # from the repo root
 cd apps/shopify-admin
-npx shopify app config link      # pick or create the app in the Dev Dashboard; writes a local, git-ignored shopify.app.<name>.toml
-npx shopify app dev              # pick the development store; opens the app inside its Admin
+npx shopify app config link --config <name>     # pick or create the app; writes git-ignored shopify.app.<name>.toml
+npx shopify app dev --config <name> --store <dev-store>
 ```
 
 `client_id` in `shopify.app.toml` stays empty in git. Each deployment links its own app.
