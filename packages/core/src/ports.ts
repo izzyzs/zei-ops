@@ -7,6 +7,8 @@ export interface CatalogItem {
   title: string;
   sku?: string;
   barcodes: string[];
+  /** The store's current cost for the item, if it keeps one. Used only to flag likely misreads. */
+  unitCost?: string;
 }
 
 export interface CatalogSource {

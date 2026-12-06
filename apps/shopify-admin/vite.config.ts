@@ -45,7 +45,7 @@ export default defineConfig({
     hmr: hmrConfig,
     fs: {
       // See https://vitejs.dev/config/server-options.html#server-fs-allow for more information
-      allow: ["app", "node_modules"],
+      allow: ["app", "node_modules", "../../packages"],
     },
   },
   plugins: [
@@ -54,6 +54,10 @@ export default defineConfig({
   ],
   build: {
     assetsInlineLimit: 0,
+  },
+  // The workspace packages are TypeScript source, so bundle them into the server build.
+  ssr: {
+    noExternal: [/^@zei-ops\//],
   },
   optimizeDeps: {
     include: ["@shopify/app-bridge-react"],
