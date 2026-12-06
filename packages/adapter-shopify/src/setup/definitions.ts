@@ -2,7 +2,8 @@
  * Store setup (build step 2): the five metaobject definitions and the two
  * variant metafield definitions from docs/architecture.md, Data model.
  *
- * Merchant-owned (no `$app:` prefix) and MERCHANT_READ_WRITE, so the records
+ * Merchant-owned (no `$app:` prefix), which Shopify makes read-write in Admin
+ * by default (it refuses an explicit admin access setting), so the records
  * can be edited in Admin and stay in the store if the app is removed.
  * Reference fields name the type they point to; the runner swaps in the real
  * definition id, so definitions are created in the order listed here.

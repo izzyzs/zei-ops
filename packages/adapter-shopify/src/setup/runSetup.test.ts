@@ -16,6 +16,15 @@ function fakeStore() {
         return { metaobjectDefinitionByType: metaobjects.get(vars.type) ?? null };
       case "CreateMetaobjectDefinition": {
         const d = vars.definition;
+        // Same rule as Shopify: only app-reserved ($app:) types may set admin access.
+        if (d.access?.admin && !d.type.startsWith("$app:")) {
+          return {
+            metaobjectDefinitionCreate: {
+              metaobjectDefinition: null,
+              userErrors: [{ message: "Admin access can only be specified on app-reserved types" }],
+            },
+          };
+        }
         for (const f of d.fieldDefinitions) {
           for (const v of f.validations ?? []) {
             if (v.name === "metaobject_definition_id" && ![...metaobjects.values()].some((m) => m.id === v.value)) {

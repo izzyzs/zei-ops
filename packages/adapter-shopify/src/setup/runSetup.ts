@@ -87,7 +87,9 @@ export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
           type: def.type,
           name: def.name,
           displayNameKey: def.displayNameKey,
-          access: { admin: "MERCHANT_READ_WRITE", storefront: "NONE" },
+          // Merchant-owned types are read-write in Admin by default; Shopify rejects
+          // an explicit `admin` access setting unless the type is app-reserved.
+          access: { storefront: "NONE" },
           fieldDefinitions: def.fields.map((f) => fieldInput(f, ids)),
         },
       })
