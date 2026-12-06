@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 import pytest
@@ -107,3 +108,11 @@ def test_fit_edges_follows_a_shifted_scan_and_ignores_a_streak():
     found = [0.06, 0.16, 0.26, 0.45, 0.96]  # shifted right by 0.01, streak at 0.45
     fitted = _fit_edges(expected, found)
     assert [round(x, 3) for x in fitted] == [0.06, 0.16, 0.26, 0.96]
+
+
+def test_specks_around_the_code_are_dropped():
+    from invoice_extract.template import _split_code
+    code_re = re.compile(r"^[A-Z0-9]{2,8}$")
+    assert _split_code("/AW101 WIDE TOOTH COMB", code_re, []) == ("AW101", "WIDE TOOTH COMB")
+    assert _split_code("(AW205. SATIN BONNET", code_re, []) == ("AW205", "SATIN BONNET")
+    assert _split_code("3-IN-1 COMB", code_re, []) == (None, "3-IN-1 COMB")

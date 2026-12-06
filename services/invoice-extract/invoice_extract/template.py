@@ -293,6 +293,18 @@ def _settle_with_total(header: dict[str, Any], lines: list[dict[str, Any]],
 
 # ---------------------------------------------------------------- finding the table
 
+def _split_code(text: str, code_re: re.Pattern, fixups: list) -> tuple[str | None, str]:
+    """Split the vendor item code off the front of a description cell."""
+    first, _, rest = text.partition(" ")
+    # Scan specks and rule fragments next to the code read as "/", "(", "!" and so on.
+    first = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", first)
+    for pattern, repl in fixups:
+        first = pattern.sub(repl, first)
+    if code_re.match(first):
+        return first, rest.strip()
+    return None, text
+
+
 def _peaks(xs: list[float], gap: float = 0.004) -> list[float]:
     """Merge neighbouring pixel columns of one thick rule into a single x."""
     groups: list[list[float]] = []
@@ -451,12 +463,7 @@ def _table_lines(t: dict[str, Any], page: Page) -> tuple[list[dict[str, Any]], l
             if lines and text:
                 lines[-1]["description"] = f"{lines[-1]['description']} {text}".strip()
             continue
-        first, _, rest = text.partition(" ")
-        first = first.strip("|'\":;,.‘’“”_-—")
-        for pattern, repl in fixups:
-            first = pattern.sub(repl, first)
-        code = first if code_re.match(first) else None
-        description = rest.strip() if code else text
+        code, description = _split_code(text, code_re, fixups)
 
         total_raw, total_words = cell("line_total", row)
         bo_raw, _ = cell("backordered", row)
