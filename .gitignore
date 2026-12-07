@@ -168,3 +168,9 @@ apps/shopify-admin/prisma/dev.sqlite*
 __pycache__/
 *.egg-info/
 .pytest_cache/
+
+# Apple Finder Directory
+.DS_Store
+
+# Obsidian Config Directory
+*.obsidian/
