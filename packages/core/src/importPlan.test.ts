@@ -156,4 +156,38 @@ describe("reviewInvoice", () => {
     expect(row.preselect).toBeNull();
     expect(row.unitCost).toBeNull();
   });
+
+  it("a line with nothing shipped is shown but never needs a pick", () => {
+    const inv = invoice();
+    inv.lines[0] = { ...inv.lines[0]!, quantity: 0, backordered: 24, line_total: "0.00" };
+    const row = reviewInvoice(inv, D, catalog, [])[0]!;
+    expect(row).toMatchObject({ shipped: false, preselect: null, unitCost: null, flags: [] });
+    expect(reviewInvoice(invoice(), D, catalog, [])[0]!.shipped).toBe(true);
+  });
+});
+
+describe("lines with nothing shipped", () => {
+  const backordered = () => {
+    const inv = invoice();
+    inv.lines[1] = { ...inv.lines[1]!, quantity: 0, backordered: 6, line_total: "0.00" };
+    return inv;
+  };
+
+  it("never write an offer, even when a product was picked", () => {
+    const p = plan({ invoice: backordered() });
+    expect(p.outcomes[1]).toBe("not_shipped");
+    expect(p.writes.map((w) => w.itemId)).toEqual(["101", "310"]);
+  });
+
+  it("need no decision to save", () => {
+    const p = plan({ invoice: backordered(), decisions: all.filter((d) => d.lineIndex !== 1) });
+    expect(p.blockers).toEqual([]);
+    expect(p.writes).toHaveLength(2);
+  });
+
+  it("an unread quantity is not treated as nothing shipped", () => {
+    const inv = invoice();
+    inv.lines[0] = { ...inv.lines[0]!, quantity: null };
+    expect(plan({ invoice: inv }).outcomes[0]).toBe("write");
+  });
 });

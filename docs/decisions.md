@@ -4,6 +4,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-08
 
+- **A line with quantity 0 never touches costs.** A line that shipped nothing (out of stock or backordered) is shown on the Import screen as "Not shipped", needs no pick, and never writes an offer, even though the invoice prints a price for it. A quantity that couldn't be read is not treated as 0. Why: only goods that actually arrived should set what a product costs.
 - **The deployment config picks the extractor, per distributor.** `invoice_extract.config` builds one `Extractor` from a YAML file: named extractors, a default, and per-distributor overrides. A new implementation (the vision model) registers a type name, and switching to it is a config change. The app only ever sees the `ExtractionResult`, and `result.extractor` records which one ran and what it cost. Why: AI reading costs cents per invoice, so the plan is to move to it once its accuracy is measured against the hand-checked set.
 
 ## 2026-12-06 (invoice review screen)
