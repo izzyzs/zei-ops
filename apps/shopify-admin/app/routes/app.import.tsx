@@ -229,14 +229,22 @@ export default function ImportInvoice() {
             <s-button onClick={skipRemaining}>Skip the rest</s-button>
           </div>
 
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+          <style>{`
+            .zei-lines th, .zei-lines td { padding: 10px 14px; }
+            .zei-lines th { font-weight: 600; white-space: nowrap; background: #f7f7f7; }
+            .zei-lines td.num, .zei-lines th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .zei-lines td.code { white-space: nowrap; font-family: ui-monospace, monospace; }
+            .zei-lines tbody tr:nth-child(even) { background: #fafafa; }
+            .zei-lines s-badge { display: inline-block; margin-top: 4px; }
+          `}</style>
+          <table className="zei-lines" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
               <tr style={{ textAlign: "left", borderBottom: "1px solid #ddd" }}>
                 <th>Code</th>
                 <th>Invoice description</th>
-                <th style={{ textAlign: "right" }}>Qty</th>
-                <th style={{ textAlign: "right" }}>Price</th>
-                <th style={{ textAlign: "right" }}>Unit cost</th>
+                <th className="num">Qty</th>
+                <th className="num">Price</th>
+                <th className="num">Unit cost</th>
                 <th>Product</th>
               </tr>
             </thead>
@@ -248,7 +256,7 @@ export default function ImportInvoice() {
                 if (picked && !options.some((o) => o.itemId === picked.itemId)) options.push({ ...picked, storeCost: undefined });
                 return (
                   <tr key={r.lineIndex} style={{ borderBottom: "1px solid #eee", verticalAlign: "top" }}>
-                    <td>{line.vendor_item_id ?? "—"}</td>
+                    <td className="code">{line.vendor_item_id ?? "—"}</td>
                     <td>
                       {line.description}
                       {r.flags.map((f) => (
@@ -257,14 +265,14 @@ export default function ImportInvoice() {
                         </div>
                       ))}
                     </td>
-                    <td style={{ textAlign: "right" }}>{line.quantity ?? "?"}</td>
-                    <td style={{ textAlign: "right" }}>{line.unit_cost ?? "?"}</td>
-                    <td style={{ textAlign: "right" }}>{r.unitCost ?? "—"}</td>
+                    <td className="num">{line.quantity ?? "?"}</td>
+                    <td className="num">{line.unit_cost ?? "?"}</td>
+                    <td className="num">{r.unitCost ?? "—"}</td>
                     <td>
                       <select
                         value={choice[r.lineIndex] ?? ""}
                         onChange={(e) => setChoice((c) => ({ ...c, [r.lineIndex]: e.target.value }))}
-                        style={{ maxWidth: 360 }}
+                        style={{ maxWidth: 360, marginRight: 8 }}
                       >
                         <option value="">Choose…</option>
                         {options.map((o) => (
