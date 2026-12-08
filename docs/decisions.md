@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-08
+
+- **The deployment config picks the extractor, per distributor.** `invoice_extract.config` builds one `Extractor` from a YAML file: named extractors, a default, and per-distributor overrides. A new implementation (the vision model) registers a type name, and switching to it is a config change. The app only ever sees the `ExtractionResult`, and `result.extractor` records which one ran and what it cost. Why: AI reading costs cents per invoice, so the plan is to move to it once its accuracy is measured against the hand-checked set.
+
 ## 2026-12-06 (invoice review screen)
 
 - **The Import invoice screen loads an extracted invoice file (.json) for now.** The extractor isn't hosted yet, so the screen takes its `ExtractionResult` output. Uploading a PDF comes when the extractor runs on Fly. Why: the review and save path can be tested on real invoices today.
