@@ -1,0 +1,207 @@
+/**
+ * Invoice import, function A (docs/architecture.md): turn a reviewed invoice
+ * into supplier offer writes. Offers only: no stock and no lots (O3, R6).
+ *
+ * The plan is pure. The review screen builds it, shows it, and the adapter
+ * writes only `plan.writes`, so every rule here is tested without a store.
+ */
+
+import { landedUnitCosts } from "./landedCost";
+import { Matcher, type KnownOffer, type MatchKind } from "./matching";
+import type { CatalogItem } from "./ports";
+import { offerHandle } from "./handles";
+import type { SupplierOffer } from "./types";
+
+/** The parts of an ExtractionResult (services/invoice-extract schema) the import uses. */
+export interface InvoiceLine {
+  vendor_item_id: string | null;
+  barcode: string | null;
+  description: string;
+  quantity: number | null;
+  backordered?: number | null;
+  pack_size?: number | null;
+  unit_cost: string | null;
+  line_total: string | null;
+  confidence: number;
+}
+
+export interface InvoiceResult {
+  schema_version: string;
+  header: {
+    distributor?: string | null;
+    invoice_number: string | null;
+    invoice_date: string | null;
+    subtotal?: string | null;
+    freight: string | null;
+    invoice_total: string | null;
+  };
+  lines: InvoiceLine[];
+  adjustments: { description: string; amount: string }[];
+  checks: { total_matches: boolean; difference?: string | null };
+}
+
+/** A person's decision for one line: the item it is, or skip it. */
+export type LineDecision = { lineIndex: number; itemId: string | null };
+
+export interface PlanInput {
+  invoice: InvoiceResult;
+  distributorHandle: string;
+  decisions: LineDecision[];
+  /** Offers already in the store for this distributor, by handle. */
+  existing: Map<string, SupplierOffer>;
+  /** O5: the person ticked "I checked the totals" on an invoice that doesn't add up. */
+  totalsConfirmed: boolean;
+}
+
+export type LineOutcome =
+  | "write" // creates or updates an offer
+  | "unchanged" // the offer already has this cost and date (O4)
+  | "older" // the offer has a newer price; left alone (O2)
+  | "duplicate" // same item code earlier on this invoice (O1)
+  | "skipped" // the person chose to skip it
+  | "free" // printed price 0: not costed while the free goods rule is open
+  | "undecided"; // no decision yet: blocks the save (O5)
+
+export interface ImportPlan {
+  /** Empty while anything blocks the save. */
+  writes: SupplierOffer[];
+  outcomes: LineOutcome[];
+  unitCosts: (string | null)[];
+  blockers: string[];
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MONEY = /^\d+\.\d{2}$/;
+
+export function planImport(input: PlanInput): ImportPlan {
+  const { invoice, distributorHandle, existing } = input;
+  const blockers: string[] = [];
+  const date = invoice.header.invoice_date;
+  if (!date || !DATE.test(date)) blockers.push("The invoice has no date, so its prices can't be dated.");
+  if (!invoice.checks.total_matches && !input.totalsConfirmed) {
+    blockers.push("The lines don't add up to the invoice total. Check the totals and confirm before saving.");
+  }
+
+  const costs = landedUnitCosts(
+    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total })),
+    invoice.header.freight,
+    invoice.adjustments.map((a) => a.amount),
+  );
+
+  const decided = new Map<number, string | null>();
+  for (const d of input.decisions) decided.set(d.lineIndex, d.itemId);
+
+  const outcomes: LineOutcome[] = [];
+  const writes: SupplierOffer[] = [];
+  const seen = new Set<string>();
+  let undecided = 0;
+
+  invoice.lines.forEach((line, i) => {
+    if (!decided.has(i)) {
+      undecided++;
+      outcomes.push("undecided");
+      return;
+    }
+    const itemId = decided.get(i);
+    if (!itemId) return void outcomes.push("skipped");
+    const cost = costs.unitCosts[i];
+    if (cost == null || !MONEY.test(cost) || Number(cost) <= 0) return void outcomes.push("free");
+
+    const vendorItemId = line.vendor_item_id?.trim().toUpperCase() || undefined;
+    const handle = offerHandle(distributorHandle, { vendorItemId, itemId });
+    if (seen.has(handle)) return void outcomes.push("duplicate");
+    seen.add(handle);
+
+    const before = existing.get(handle);
+    if (before && date && before.priceDate > date) return void outcomes.push("older");
+    if (before && before.priceDate === date && before.unitCost.amount === cost && before.itemId === itemId) {
+      return void outcomes.push("unchanged");
+    }
+    writes.push({
+      handle,
+      itemId,
+      distributorHandle,
+      vendorItemId,
+      unitCost: { amount: cost, currencyCode: "USD" },
+      packSize: before?.packSize ?? 1,
+      moq: before?.moq,
+      priceSource: "invoice",
+      priceDate: date ?? "",
+      status: "active",
+    });
+    outcomes.push("write");
+  });
+
+  if (undecided) blockers.push(`${undecided} line${undecided === 1 ? "" : "s"} still need a product or Skip.`);
+  return { writes: blockers.length ? [] : writes, outcomes, unitCosts: costs.unitCosts, blockers };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Review: what the screen shows for each line before the person decides.    */
+
+export interface ReviewOptions {
+  /** Lines read with less confidence than this are never pre-selected. */
+  confidenceThreshold: number;
+  /** A unit cost this far (as a fraction) from the store's current cost is flagged. */
+  costTolerance: number;
+}
+
+export const DEFAULT_REVIEW: ReviewOptions = { confidenceThreshold: 0.8, costTolerance: 0.5 };
+
+export interface ReviewCandidate {
+  itemId: string;
+  title: string;
+  storeCost?: string;
+}
+
+export interface ReviewRow {
+  lineIndex: number;
+  match: MatchKind;
+  candidates: ReviewCandidate[];
+  /** The item to tick in advance, or null when the person has to choose. */
+  preselect: string | null;
+  unitCost: string | null;
+  /** Plain-language reasons the line needs a look. Empty for a sure match. */
+  flags: string[];
+}
+
+const SURE: MatchKind[] = ["barcode", "sku", "offer", "title_code"];
+
+export function reviewInvoice(
+  invoice: InvoiceResult,
+  distributorHandle: string,
+  catalog: CatalogItem[],
+  offers: KnownOffer[],
+  options: ReviewOptions = DEFAULT_REVIEW,
+): ReviewRow[] {
+  const matcher = new Matcher(catalog, offers);
+  const byId = new Map(catalog.map((c) => [c.itemId, c]));
+  const costs = landedUnitCosts(
+    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total })),
+    invoice.header.freight,
+    invoice.adjustments.map((a) => a.amount),
+  );
+
+  return invoice.lines.map((line, i) => {
+    const r = matcher.match({ vendorItemId: line.vendor_item_id, barcode: line.barcode, description: line.description }, distributorHandle);
+    const candidates = r.candidates.map((c) => ({ itemId: c.itemId, title: c.title, storeCost: byId.get(c.itemId)?.unitCost }));
+    const unitCost = costs.unitCosts[i] ?? null;
+    const flags: string[] = [];
+
+    if (!r.candidates.length) flags.push("No product found");
+    else if (r.ambiguous) flags.push(`${r.candidates.length} products fit`);
+    else if (!SURE.includes(r.kind)) flags.push(r.kind === "title_code_near" ? "Item code is close, not exact" : "Matched on words only");
+    if (!line.vendor_item_id && !line.barcode) flags.push("No item code read");
+    if (line.confidence < options.confidenceThreshold) flags.push("Price or quantity hard to read");
+    if (unitCost == null) flags.push("Free on this invoice, so it won't be costed");
+
+    const only = candidates.length === 1 ? candidates[0]! : null;
+    const store = only?.storeCost ? Number(only.storeCost) : 0;
+    if (only && unitCost && store > 0 && Math.abs(Number(unitCost) - store) / store > options.costTolerance) {
+      flags.push(`Cost ${unitCost} is far from the store's ${only.storeCost}`);
+    }
+
+    const sure = only && SURE.includes(r.kind) && !r.ambiguous;
+    return { lineIndex: i, match: r.kind, candidates, preselect: sure && !flags.length ? only!.itemId : null, unitCost, flags };
+  });
+}

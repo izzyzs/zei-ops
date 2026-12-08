@@ -6,6 +6,14 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 - **The deployment config picks the extractor, per distributor.** `invoice_extract.config` builds one `Extractor` from a YAML file: named extractors, a default, and per-distributor overrides. A new implementation (the vision model) registers a type name, and switching to it is a config change. The app only ever sees the `ExtractionResult`, and `result.extractor` records which one ran and what it cost. Why: AI reading costs cents per invoice, so the plan is to move to it once its accuracy is measured against the hand-checked set.
 
+## 2026-12-06 (invoice review screen)
+
+- **The Import invoice screen loads an extracted invoice file (.json) for now.** The extractor isn't hosted yet, so the screen takes its `ExtractionResult` output. Uploading a PDF comes when the extractor runs on Fly. Why: the review and save path can be tested on real invoices today.
+- **The screen is the confirmation that O5 asks for.** A line is ticked in advance only when it matched for sure (barcode, SKU, an earlier offer, or the item code in exactly one product title), was read clearly, has a price, and its cost is within 50% of the store's current cost. Every other line needs a product or Skip before Save works, and an invoice that doesn't add up needs a "totals checked" tick. Why: misread prices and wrong products must never reach the offers silently.
+- **A person's pick is remembered as the offer.** The offer's `vendor_item_id` makes that code a sure match on the next invoice from the same distributor. Why: each unsure code is decided once.
+- **Free lines (price 0) are left uncosted** while the free goods rule is open.
+- **The catalog an invoice is matched against is the products whose Vendor is that distributor.** Why: each store keeps one distributor in Vendor, and searching tens of thousands of products per line is slow. Items bought from a second distributor are found with "Find another" (the Shopify product picker), and once picked they match for sure.
+
 ## 2026-12-06
 
 - **Scans are read with OpenCV and Tesseract, not Docling.** OpenCV straightens the page and finds the table's printed rules, and Tesseract reads each column on its own. Why: the first distributor's invoices are ruled tables, reading column by column fixed most misreads, and Docling's AI libraries (about 2 GB) would slow a scale-to-zero container for no gain on these tables. Docling stays an option for a future extractor if a distributor's layout needs it.
