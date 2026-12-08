@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-08
+
+- **The deployment config picks the extractor, per distributor.** `invoice_extract.config` builds one `Extractor` from a YAML file: named extractors, a default, and per-distributor overrides. A new implementation (the vision model) registers a type name, and switching to it is a config change. The app only ever sees the `ExtractionResult`, and `result.extractor` records which one ran and what it cost. Why: AI reading costs cents per invoice, so the plan is to move to it once its accuracy is measured against the hand-checked set.
+
 ## 2026-12-06
 
 - **Scans are read with OpenCV and Tesseract, not Docling.** OpenCV straightens the page and finds the table's printed rules, and Tesseract reads each column on its own. Why: the first distributor's invoices are ruled tables, reading column by column fixed most misreads, and Docling's AI libraries (about 2 GB) would slow a scale-to-zero container for no gain on these tables. Docling stays an option for a future extractor if a distributor's layout needs it.
