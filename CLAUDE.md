@@ -34,7 +34,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - **Dev store first.** Tests and local runs use a Shopify development store. The adapter refuses any store domain that is not on the allowlist set by deployment config.
 - **Inventory changes** go only through `inventoryAdjustQuantities` with reason `received`, a reference to the lot, and an `@idempotent` key (the lot handle). The key is required from API 2026-04 onward.
 - **All metaobject writes are upserts by handle**, so a retry can never create a duplicate.
-- **No lots outside receiving.** Only the Receive stock flow creates `receiving_lot` entries. Imports create supplier offers only.
+- **Lots come only from receiving and the go-live opening step.** The Receive stock flow creates `receiving_lot` entries, and a one-time opening step at go-live creates one opening lot per product with stock, with no inventory change. Imports create supplier offers only.
 - **MOQ only flags.** It must never change suggested quantities.
 - **No new inventory permissions.** Only people who already have Shopify Admin access use the app.
 - **Receiving hardware:** a desktop with a USB barcode scanner, which types the code and presses Enter. Don't add camera scanning.

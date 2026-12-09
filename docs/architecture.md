@@ -2,7 +2,7 @@
 
 zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds five custom record types (metaobjects) to the store and two app pages inside Shopify Admin: **Receive stock** and **Build order**. All data lives in the store, so people with Admin access can view and fix every record there, and there is no separate database.
 
-Not in phase 1: FIFO margin math, a staff request form, receiving drafts from invoices, opening lots, and changes to Shopify's own cost field.
+Not in phase 1: FIFO margin math, a staff request form, receiving drafts from invoices, and changes to Shopify's own cost field.
 
 ## Architecture
 
@@ -87,8 +87,8 @@ Display name: `label` (e.g. "2026-12-10 · Acme Wholesale · INV 88213 · line 4
 | --- | --- | --- | --- |
 | `label` | single_line_text_field | Yes | Set automatically |
 | `variant` | variant_reference | Yes | |
-| `distributor` | metaobject_reference → distributor | Yes | |
-| `offer` | metaobject_reference → supplier_offer | Yes | |
+| `distributor` | metaobject_reference → distributor | Yes | Opening lots point to the reserved distributor `unknown-opening-stock` |
+| `offer` | metaobject_reference → supplier_offer | No | Required by the app on receiving lots; empty on opening lots |
 | `vendor_item_id` | single_line_text_field | No | Copied from the offer |
 | `quantity_received` | number_integer | Yes | Min 1 |
 | `unit_cost_paid` | money | Yes | |
@@ -97,8 +97,14 @@ Display name: `label` (e.g. "2026-12-10 · Acme Wholesale · INV 88213 · line 4
 | `received_by` | single_line_text_field | Yes | Staff name from the Admin session |
 | `quantity_left` | number_integer | Yes | Starts equal to quantity received; used in phase 2 |
 | `status` | single_line_text_field | Yes | Choices: pending, posted. Pending = stock not yet added |
+| `source` | single_line_text_field | Yes | Choices: receiving, opening |
 
-Only the Receive stock screen creates lots. No import or script creates them, and there are no opening lots.
+Lots are created in only two ways:
+
+- **Receiving.** The Receive stock flow creates one lot per received line.
+- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no offer, `quantity_received` and `quantity_left` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status posted. It makes no inventory change, because that stock is already counted, and a re-run changes nothing.
+
+Opening lots are the oldest lots, so FIFO uses them up first and later delivery lots take over as they run out. A later delivery never overwrites an opening lot. On a development store, lots usually come only from receiving, to test that flow.
 
 ### Variant metafields
 
@@ -176,7 +182,7 @@ Invoice import has two functions. Only the first one is in phase 1.
 | **A. Offers from invoices** | Supplier offers (cost, vendor item ID, date) for every line it can match | 1 |
 | **B. Receiving drafts from invoices** | One draft receipt per invoice, with one line per product, that employees confirm by scanning each product at receiving | 2 |
 
-No import creates lots. Lots are only created by receiving in the app, product by product, starting with the first delivery after go-live. There are no opening lots.
+No import creates lots. Lots come only from receiving and from the one-time opening step at go-live.
 
 **Function A, step by step**
 

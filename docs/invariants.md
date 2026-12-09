@@ -8,10 +8,11 @@ These must always hold. Each one gets at least one automated test before the fea
 | --- | --- | --- |
 | R1 | Saving a receiving line changes on-hand by exactly `quantity_received`, once, however many times the save is retried | Save the same line 1, 2 and 5 times with injected failures between steps; on-hand delta is always equal to the quantity |
 | R2 | The app never decreases stock. Its only inventory write is `inventoryAdjustQuantities` with reason `received` and a positive delta | Adapter call log across all test suites contains no other inventory mutation and no delta ≤ 0 |
-| R3 | A lot with status `posted` has exactly one matching inventory adjustment that references it. A `pending` lot has none or one, and retrying resolves it to `posted` | Kill the save after each step; after retry, check lot status against adjustments |
-| R4 | Every lot's `offer` belongs to the same variant and distributor as the lot | Property test on generated receipts |
+| R3 | A receiving lot with status `posted` has exactly one matching inventory adjustment that references it. A `pending` lot has none or one, and retrying resolves it to `posted` | Kill the save after each step; after retry, check lot status against adjustments |
+| R4 | Every receiving lot's `offer` belongs to the same variant and distributor as the lot | Property test on generated receipts |
 | R5 | `0 ≤ quantity_left ≤ quantity_received`. In phase 1 they are equal | Schema check on every lot write |
-| R6 | Only the Receive stock flow creates lots. Import, setup and order code never do | Call log in import, setup and order test suites contains no lot create |
+| R6 | Only the Receive stock flow and the one-time opening step create lots. Import, setup and order code never do | Call log in import, setup and order test suites contains no lot create |
+| R7 | The opening step makes no inventory change, creates at most one opening lot per variant with `quantity_received` equal to on-hand at the snapshot, and a re-run creates nothing new | Run it twice on test products; the adapter call log has no inventory mutation and the lot count is unchanged |
 
 **Offers and import**
 
