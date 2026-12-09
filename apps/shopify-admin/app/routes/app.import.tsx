@@ -143,11 +143,14 @@ export default function ImportInvoice() {
   }
 
   async function pickOther(lineIndex: number) {
-    const picked = await shopify.resourcePicker({ type: "variant", multiple: false });
-    const v: any = picked?.[0];
-    if (!v) return;
+    // The product picker, not the variant picker: products here have one
+    // "Default Title" variant, so the variant picker shows rows with no name.
+    const picked = await shopify.resourcePicker({ type: "product", multiple: false, filter: { variants: false } });
+    const p: any = picked?.[0];
+    const v: any = p?.variants?.[0];
+    if (!v?.id) return;
     const itemId = String(v.id).split("/").pop()!;
-    const title = [v.product?.title, v.title && v.title !== "Default Title" ? v.title : null].filter(Boolean).join(" · ") || v.displayName || itemId;
+    const title = [p.title, v.title && v.title !== "Default Title" ? v.title : null].filter(Boolean).join(" · ") || itemId;
     setExtra((x) => ({ ...x, [lineIndex]: { itemId, title } }));
     setChoice((c) => ({ ...c, [lineIndex]: itemId }));
   }
