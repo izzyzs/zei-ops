@@ -32,7 +32,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - **Never commit secrets.** API keys, access tokens and `.env` files stay out of git.
 - **Invariants** are in `docs/invariants.md`. Each needs a test before its feature ships. Never loosen, skip or delete an invariant test to get a green build. Stop and ask instead.
 - **Dev store first.** Tests and local runs use a Shopify development store. The adapter refuses any store domain that is not on the allowlist set by deployment config.
-- **Inventory changes** go only through `inventoryAdjustQuantities` with reason `received`, a reference to the lot, and an `@idempotent` key (the lot handle). The key is required from API 2026-04 onward.
+- **Inventory changes** go only through `inventoryAdjustQuantities`, always with a reference to the lot and an `@idempotent` key. There are two kinds: the received quantity (reason `received`, key = the lot handle), and a shelf-count correction entered at receiving just before it (reason `correction` or `shrinkage`, key = `count-<lot handle>`). The key is required from API 2026-04 onward.
 - **All metaobject writes are upserts by handle**, so a retry can never create a duplicate.
 - **Lots come only from receiving and the go-live opening step.** The Receive stock flow creates `receiving_lot` entries, and a one-time opening step at go-live creates one opening lot per product with stock, with no inventory change. Imports create supplier offers only.
 - **MOQ only flags.** It must never change suggested quantities.

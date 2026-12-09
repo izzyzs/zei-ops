@@ -91,18 +91,21 @@ Display name: `label` (e.g. "2026-12-10 · Acme Wholesale · INV 88213 · line 4
 | `offer` | metaobject_reference → supplier_offer | No | Required by the app on receiving lots; empty on opening lots |
 | `vendor_item_id` | single_line_text_field | No | Copied from the offer |
 | `quantity_received` | number_integer | Yes | Min 1 |
-| `unit_cost_paid` | money | Yes | |
+| `unit_cost_paid` | money | No | Required by the app on receiving lots. Empty only on an opening lot whose `cost_basis` is pending |
 | `date_received` | date | Yes | |
 | `invoice_number` | single_line_text_field | No | Admin-filterable |
 | `received_by` | single_line_text_field | Yes | Staff name from the Admin session |
 | `quantity_left` | number_integer | Yes | Starts equal to quantity received; used in phase 2 |
 | `status` | single_line_text_field | Yes | Choices: pending, posted. Pending = stock not yet added |
 | `source` | single_line_text_field | Yes | Choices: receiving, opening |
+| `cost_basis` | single_line_text_field | Yes | Choices: invoice (receiving lots), shopify_cost, offer, first_delivery, pending. Anything but invoice or shopify_cost is an estimate |
+| `shelf_count` | number_integer | No | Receiving lots only: what the receiver counted on the shelf before this delivery was added |
+| `on_hand_before` | number_integer | No | Receiving lots only: Shopify's on-hand count when the shelf count was saved |
 
 Lots are created in only two ways:
 
 - **Receiving.** The Receive stock flow creates one lot per received line.
-- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no offer, `quantity_received` and `quantity_left` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status posted. It makes no inventory change, because that stock is already counted, and a re-run changes nothing.
+- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no offer, `quantity_received` and `quantity_left` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status posted. **Cost** comes from Shopify's "Cost per item" (`cost_basis` shopify_cost). If a product has no cost, the opening lot takes the newest supplier offer's unit cost (`cost_basis` offer). If there is no offer either, the cost stays empty (`cost_basis` pending) and is filled in from the first delivery received after go-live (`cost_basis` first_delivery). Offer and first-delivery costs are estimates and are flagged as such. Products with zero or negative on-hand get no opening lot; the shelf count at their first receiving fixes the count (below). It makes no inventory change, because that stock is already counted, and a re-run changes nothing.
 
 Opening lots are the oldest lots, so FIFO uses them up first and later delivery lots take over as they run out. A later delivery never overwrites an opening lot. On a development store, lots usually come only from receiving, to test that flow.
 
@@ -157,19 +160,23 @@ This is one page in the app, used on a receiving desktop with a USB barcode scan
 
 If a product has no offer from this distributor yet, saving creates one from the line's cost.
 
+**Shelf count.** Before a line's delivery is added, the receiver can enter what is on the shelf now. If it differs from the on-hand count, the save first corrects on-hand (reason `correction` if the shelf has more, `shrinkage` if less), then adds the received quantity. The lot keeps the shelf count and the on-hand count it replaced.
+
 **What one save does, in order**
 
 | # | Call | What it does |
 | --- | --- | --- |
 | 1 | `metaobjectUpsert` (supplier_offer, by handle) | Creates the offer, or updates `unit_cost`, `price_date`, `moq` and sets `price_source` to invoice |
-| 2 | `metaobjectUpsert` (receiving_lot, by handle) | Writes the lot with `status` = pending |
+| 2 | `metaobjectUpsert` (receiving_lot, by handle) | Writes the lot with `status` = pending, plus `shelf_count` and `on_hand_before` if a shelf count was entered |
+| 2a | `inventoryAdjustQuantities` with `@idempotent(key: count-<lot handle>)`, only if a shelf count was entered and differs | Changes on-hand by `shelf_count − on_hand_before`, with reason `correction` (more on the shelf) or `shrinkage` (less), and the lot's ID as the reference |
 | 3 | `inventoryAdjustQuantities` with `@idempotent(key: <lot handle>)` | Adds `quantity_received` to `available` at the store location set in config, with reason `received` and the lot's ID as the reference |
 | 4 | `metaobjectUpdate` (receiving_lot) | Sets `status` = posted |
 | 5 | `metafieldsSet` (variant) | Adds the offer and the lot to the variant's lists if they're missing |
+| 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this lot's cost and `cost_basis` to first_delivery |
 
 **Failure handling**
 
-- If any step fails, the line shows "Not saved" with a Retry button, and Retry repeats all five steps. Steps 1, 2 and 5 are upserts, and step 3 uses the lot handle as its idempotency key, so a retry can never add stock twice.
+- If any step fails, the line shows "Not saved" with a Retry button, and Retry repeats every step. Steps 1, 2, 5 and 6 are upserts, step 2a uses `count-<lot handle>` and step 3 the lot handle as idempotency keys, so a retry can never correct or add stock twice.
 - A lot left in `pending` means stock may not have been added. The screen lists pending lots when it opens, so none get forgotten.
 - To correct a saved line (for example, a wrong quantity), management edits the lot in Admin and makes a normal Shopify inventory adjustment. Phase 1 has no undo button.
 
