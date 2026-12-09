@@ -4,6 +4,9 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-08
 
+- **Opening lots for products with no cost**. The opening lot takes the newest supplier offer's unit cost; with no offer, its cost is filled in from the first delivery received after go-live. Both are flagged as estimates (`cost_basis`). Products with zero or negative stock get no opening lot. Why: Shopify leaves sales with no cost out of its profit reports; an estimate from real distributor prices is closer than nothing.
+- **Shelf count before receiving**. Before a line's delivery is added, the receiver can enter the shelf count. The app first corrects on-hand (reason `correction` if higher, `shrinkage` if lower), then adds the received quantity; both reference the lot, which keeps the shelf count and the on-hand it replaced. Invariant R2 now allows this correction, and R8 covers it. Why: this is how counts are fixed by hand today, and doing it in the app records every discrepancy.
+- **Opening lots at go-live.** This replaces "No opening lots" (Dec 3). When a store goes live, each product with stock gets one opening lot from its current quantity and cost, with distributor unknown and no inventory change. Later deliveries are new lots on top, and FIFO uses the opening lot first. Invariants R3, R4 and R6 now name receiving lots or the opening step, and R7 covers the opening step. Why: current values give every product a clean starting point.
 - **A line with quantity 0 never touches costs.** A line that shipped nothing (out of stock or backordered) is shown on the Import screen as "Not shipped", needs no pick, and never writes an offer, even though the invoice prints a price for it. A quantity that couldn't be read is not treated as 0. Why: only goods that actually arrived should set what a product costs.
 - **The deployment config picks the extractor, per distributor.** `invoice_extract.config` builds one `Extractor` from a YAML file: named extractors, a default, and per-distributor overrides. A new implementation (the vision model) registers a type name, and switching to it is a config change. The app only ever sees the `ExtractionResult`, and `result.extractor` records which one ran and what it cost. Why: AI reading costs cents per invoice, so the plan is to move to it once its accuracy is measured against the hand-checked set.
 
@@ -41,7 +44,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **MOQ is an optional field on `supplier_offer`, can be filled in at receiving, and never changes suggestions.** It only flags lines below the MOQ. Why: MOQ is known only for some items, and people decide how to handle it.
 - **Order plans are stored in Shopify** as `order_plan` and `order_plan_line` metaobjects, with status draft, sent, received or cancelled. Why: every record stays in one system that can be viewed in Admin.
 - **Invoice import has two functions.** A creates supplier offers (phase 1). B creates receiving drafts verified by scanning (phase 2).
-- **No opening lots.** Lots are created only by in-app receiving. Why: lots should reflect real receipts only.
+- **No opening lots** (replaced Dec 8 by "Opening lots at go-live"). Lots are created only by in-app receiving. Why: lots should reflect real receipts only.
 - **Each supplier offer and lot has a `vendor_item_id`,** the distributor's own product code, and it can be searched. Why: invoices and distributor sites use it.
 - **`distributor`, `supplier_offer` and `receiving_lot` are merchant-owned metaobjects.** Why: they can be edited in Admin and stay in the store even if the app is removed.
 - **Receiving adds no new inventory permissions.** Only people with Admin access use the app.
