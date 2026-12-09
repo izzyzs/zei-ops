@@ -87,6 +87,7 @@ const OUTCOME_LABEL: Record<LineOutcome, string> = {
   older: "kept a newer price",
   duplicate: "repeated on the invoice",
   skipped: "skipped",
+  not_shipped: "not shipped, price ignored",
   free: "free, not costed",
   undecided: "not decided",
 };
@@ -127,7 +128,8 @@ export default function ImportInvoice() {
         .map(([k, v]) => ({ lineIndex: Number(k), itemId: v === SKIP ? null : v })),
     [choice],
   );
-  const undecided = rows.length - decisions.length;
+  const shipped = rows.filter((r) => r.shipped);
+  const undecided = shipped.filter((r) => !choice[r.lineIndex]).length;
   const totalsOk = !invoice || invoice.checks.total_matches || totalsConfirmed;
   const saveResult = save.data && save.data.intent === "save" ? save.data : null;
 
@@ -155,7 +157,7 @@ export default function ImportInvoice() {
   function skipRemaining() {
     setChoice((c) => {
       const next = { ...c };
-      for (const r of rows) if (!next[r.lineIndex]) next[r.lineIndex] = SKIP;
+      for (const r of shipped) if (!next[r.lineIndex]) next[r.lineIndex] = SKIP;
       return next;
     });
   }
@@ -167,7 +169,7 @@ export default function ImportInvoice() {
     );
   }
 
-  const visible = rows.filter((r) => filter === "all" || !r.preselect);
+  const visible = rows.filter((r) => filter === "all" || (r.shipped && !r.preselect));
 
   return (
     <s-page heading="Import invoice">
@@ -200,8 +202,10 @@ export default function ImportInvoice() {
       {invoice ? (
         <s-section heading={`2. Check the lines: invoice ${invoice.header.invoice_number ?? "?"}, ${invoice.header.invoice_date ?? "no date"}`}>
           <s-paragraph>
-            {fileName}: {rows.length} lines, {rows.filter((r) => r.preselect).length} matched for sure,{" "}
-            {rows.filter((r) => !r.preselect).length} need your pick. Matched against {data?.catalogSize} products.
+            {fileName}: {rows.length} lines, {shipped.filter((r) => r.preselect).length} matched for sure,{" "}
+            {shipped.filter((r) => !r.preselect).length} need your pick
+            {rows.length > shipped.length ? `, ${rows.length - shipped.length} not shipped (their prices are ignored)` : ""}.
+            Matched against {data?.catalogSize} products.
           </s-paragraph>
 
           {invoice.checks.total_matches ? (
@@ -269,23 +273,31 @@ export default function ImportInvoice() {
                     <td className="num">{line.unit_cost ?? "?"}</td>
                     <td className="num">{r.unitCost ?? "—"}</td>
                     <td>
-                      <select
-                        value={choice[r.lineIndex] ?? ""}
-                        onChange={(e) => setChoice((c) => ({ ...c, [r.lineIndex]: e.target.value }))}
-                        style={{ maxWidth: 360, marginRight: 8 }}
-                      >
-                        <option value="">Choose…</option>
-                        {options.map((o) => (
-                          <option key={o.itemId} value={o.itemId}>
-                            {o.title}
-                            {o.storeCost ? ` (cost now ${o.storeCost})` : ""}
-                          </option>
-                        ))}
-                        <option value={SKIP}>Skip this line</option>
-                      </select>{" "}
-                      <s-button variant="tertiary" onClick={() => pickOther(r.lineIndex)}>
-                        Find another
-                      </s-button>
+                      {!r.shipped ? (
+                        <s-badge>
+                          Not shipped{line.backordered ? ` (${line.backordered} backordered)` : ""}, price ignored
+                        </s-badge>
+                      ) : (
+                        <>
+                          <select
+                            value={choice[r.lineIndex] ?? ""}
+                            onChange={(e) => setChoice((c) => ({ ...c, [r.lineIndex]: e.target.value }))}
+                            style={{ maxWidth: 360, marginRight: 8 }}
+                          >
+                            <option value="">Choose…</option>
+                            {options.map((o) => (
+                              <option key={o.itemId} value={o.itemId}>
+                                {o.title}
+                                {o.storeCost ? ` (cost now ${o.storeCost})` : ""}
+                              </option>
+                            ))}
+                            <option value={SKIP}>Skip this line</option>
+                          </select>{" "}
+                          <s-button variant="tertiary" onClick={() => pickOther(r.lineIndex)}>
+                            Find another
+                          </s-button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 );

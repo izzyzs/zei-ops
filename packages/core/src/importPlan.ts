@@ -59,6 +59,7 @@ export type LineOutcome =
   | "older" // the offer has a newer price; left alone (O2)
   | "duplicate" // same item code earlier on this invoice (O1)
   | "skipped" // the person chose to skip it
+  | "not_shipped" // quantity 0 (out of stock or backordered): its price is ignored
   | "free" // printed price 0: not costed while the free goods rule is open
   | "undecided"; // no decision yet: blocks the save (O5)
 
@@ -97,6 +98,7 @@ export function planImport(input: PlanInput): ImportPlan {
   let undecided = 0;
 
   invoice.lines.forEach((line, i) => {
+    if (!isShipped(line)) return void outcomes.push("not_shipped");
     if (!decided.has(i)) {
       undecided++;
       outcomes.push("undecided");
@@ -136,6 +138,15 @@ export function planImport(input: PlanInput): ImportPlan {
   return { writes: blockers.length ? [] : writes, outcomes, unitCosts: costs.unitCosts, blockers };
 }
 
+/**
+ * A line with quantity 0 shipped nothing (out of stock or backordered), so its
+ * printed price never becomes an offer and it needs no decision. An unread
+ * quantity (null) is not treated as 0.
+ */
+export function isShipped(line: InvoiceLine): boolean {
+  return line.quantity !== 0;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Review: what the screen shows for each line before the person decides.    */
 
@@ -163,6 +174,8 @@ export interface ReviewRow {
   unitCost: string | null;
   /** Plain-language reasons the line needs a look. Empty for a sure match. */
   flags: string[];
+  /** False when nothing was shipped: the line is shown but never decided or saved. */
+  shipped: boolean;
 }
 
 const SURE: MatchKind[] = ["barcode", "sku", "offer", "title_code"];
@@ -183,6 +196,9 @@ export function reviewInvoice(
   );
 
   return invoice.lines.map((line, i) => {
+    if (!isShipped(line)) {
+      return { lineIndex: i, match: "none" as MatchKind, candidates: [], preselect: null, unitCost: null, flags: [], shipped: false };
+    }
     const r = matcher.match({ vendorItemId: line.vendor_item_id, barcode: line.barcode, description: line.description }, distributorHandle);
     const candidates = r.candidates.map((c) => ({ itemId: c.itemId, title: c.title, storeCost: byId.get(c.itemId)?.unitCost }));
     const unitCost = costs.unitCosts[i] ?? null;
@@ -202,6 +218,6 @@ export function reviewInvoice(
     }
 
     const sure = only && SURE.includes(r.kind) && !r.ambiguous;
-    return { lineIndex: i, match: r.kind, candidates, preselect: sure && !flags.length ? only!.itemId : null, unitCost, flags };
+    return { lineIndex: i, match: r.kind, candidates, preselect: sure && !flags.length ? only!.itemId : null, unitCost, flags, shipped: true };
   });
 }
