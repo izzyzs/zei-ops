@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-09
+
+- **The staff request form is part of phase 1, and never changes stock or products.** Each request is a `customer_request` metaobject tied to the product, or free text when the item isn't carried. Invariant Q1 covers it. Why: suggested quantities should include hidden demand from the first real order on.
+
 ## 2026-12-08
 
 - **Opening lots for products with no cost**. The opening lot takes the newest supplier offer's unit cost; with no offer, its cost is filled in from the first delivery received after go-live. Both are flagged as estimates (`cost_basis`). Products with zero or negative stock get no opening lot. Why: Shopify leaves sales with no cost out of its profit reports; an estimate from real distributor prices is closer than nothing.
