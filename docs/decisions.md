@@ -11,6 +11,9 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **The app keeps Shopify's "Cost per item" equal to the oldest remaining lot's cost**, writing it only when a lot runs out or a delivery arrives for a product with none left. Why: Shopify saves the cost on each sale, so its own profit report stays close to FIFO.
 - **Order plans never pre-fill receipts.** Receiving always starts from the invoice that actually arrived, and an unfinished receipt stays open to everyone with receiving access.
 - **One hosted app.** AI reading runs in the app's own server, and the Python reader is not deployed; it runs locally as an accuracy check. Why: one service to run, and the AI reading replaces the hosted OCR.
+- **Margins start at go-live.** Sales before go-live are left to Shopify's own profit report, which saved a cost on each sale; the app imports no earlier sales. Why: an import would only repeat Shopify's numbers, and it would need wider order access.
+- **Regular ordering comes after phase 1.** Once a store has placed its first real order, the app uses each distributor's `ordering_pattern` to show which orders are due and starts each with suggested quantities. Why: it turns a one-off order into a routine. Adding a distributor is using the app (create it, import its invoices, review the matches), not a build phase.
+- **Editing a lot's cost re-costs the sales already made from it**, with a cost-change entry (old cost, new cost, when). Shopify's own report keeps the old cost for those sales. Why: otherwise one typo leaves the margins wrong for good.
 
 ## 2026-12-09
 
