@@ -43,6 +43,12 @@ These must always hold. Each one gets at least one automated test before the fea
 | P3 | With a budget set, the approved total is ≤ the budget. Needed quantities are never changed by the budget | Property test over random budgets |
 | P4 | Build order writes only `order_plan` and `order_plan_line` records. No stock, offers or lots | Call log |
 
+**Customer requests**
+
+| ID | Invariant | Test |
+| --- | --- | --- |
+| Q1 | The request form writes only `customer_request` records. It never changes stock, products, offers or lots | Call log in the request form's test suite contains no other mutation |
+
 **Boundaries and safety**
 
 | ID | Invariant | Test |

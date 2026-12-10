@@ -1,8 +1,8 @@
 # Architecture
 
-zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds five custom record types (metaobjects) to the store and two app pages inside Shopify Admin: **Receive stock** and **Build order**. All data lives in the store, so people with Admin access can view and fix every record there, and there is no separate database.
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds six custom record types (metaobjects) to the store, two app pages inside Shopify Admin (**Receive stock** and **Build order**) and a staff request form. All data lives in the store, so people with Admin access can view and fix every record there, and there is no separate database.
 
-Not in phase 1: FIFO margin math, a staff request form, receiving drafts from invoices, and changes to Shopify's own cost field.
+Not in phase 1: FIFO margin math, receiving drafts from invoices, and changes to Shopify's own cost field.
 
 ## Architecture
 
@@ -47,7 +47,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 
 ## Data model
 
-There are five metaobject definitions. All of them have Admin access set to read and write, so the people with Admin access can edit entries under Content → Metaobjects. They are merchant-owned (no `$app:` prefix), so they stay in the store even if the app is removed. Money fields use Shopify's `money` type in USD.
+There are six metaobject definitions (`customer_request` is described under Staff request form). All of them have Admin access set to read and write, so the people with Admin access can edit entries under Content → Metaobjects. They are merchant-owned (no `$app:` prefix), so they stay in the store even if the app is removed. Money fields use Shopify's `money` type in USD.
 
 ### `distributor`
 
@@ -240,6 +240,26 @@ distributor,invoice_number,invoice_date,vendor_item_id,barcode,description,quant
 ```
 
 Each line needs at least a `barcode` or a `vendor_item_id`. Quantity is kept on the sheet for function B later; function A ignores it.
+
+## Staff request form
+
+Staff log out-of-stock and not-carried customer requests as they happen. The form searches the catalog as they type or scan (name, brand, barcode). Picking a product saves the request against that product right away, with a count and an optional customer contact. Items the store doesn't carry fall back to free text. It should take under 15 seconds.
+
+The form **never changes stock or products**. Each request is saved as its own `customer_request` metaobject, written as an upsert by a handle the form generates before saving:
+
+| Key | Type | Required | Validation / notes |
+| --- | --- | --- | --- |
+| `variant` | variant_reference | No | Empty when the item isn't carried |
+| `free_text` | single_line_text_field | No | Required by the form when there is no variant |
+| `quantity` | number_integer | Yes | Min 1 |
+| `customer_contact` | single_line_text_field | No | |
+| `requested_by` | single_line_text_field | Yes | |
+| `requested_at` | date_time | Yes | |
+| `status` | single_line_text_field | Yes | Choices: open, ordered, closed |
+
+Build order adds open requests for a variant to its suggested quantity and lists not-carried requests for review.
+
+Still open: where staff open the form. The embedded app only reaches people with Admin access, and the form is meant for all staff on their phones. Candidates are a Shopify POS UI extension (staff already sign in to POS) or a small page with its own sign-in.
 
 ## Build order screen
 
