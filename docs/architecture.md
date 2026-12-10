@@ -7,13 +7,15 @@ Not in phase 1: FIFO margin math, receiving drafts from invoices, and changes to
 ## Architecture
 
 ```
-Management tier (Shopify Admin on desktop)
-   ├─> zei-ops app (embedded in Admin)
-   │     ├─ Receive stock ──writes──> lots, stock, offer prices
-   │     └─ Build order  ──reads───> offers, stock, sales; writes order plans
-   └─> Invoice import (Python) ──writes──> supplier offers only, after review
+Admin users with Products access (Shopify Admin on desktop)
+   └─> zei-ops app (embedded in Admin)
+         ├─ Import invoice ──writes──> supplier offers only, after review
+         │     (AI reading planned in the app server; the Python reader stays as an accuracy check)
+         ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices
+         └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
+All staff (phones) ──> Request form ──writes──> customer_request only (where it runs: open)
 Shopify store: products/stock · orders (POS sales) · metaobjects
-   (distributor, supplier_offer, receiving_lot, order_plan, order_plan_line)
+   (distributor, supplier_offer, receiving_lot, order_plan, order_plan_line, customer_request)
 Admin users can view and fix any record directly in Admin.
 ```
 
