@@ -7,11 +7,11 @@ These must always hold. Each one gets at least one automated test before the fea
 | ID | Invariant | Test |
 | --- | --- | --- |
 | R1 | Saving a receiving line changes on-hand by exactly `quantity_received`, once, however many times the save is retried | Save the same line 1, 2 and 5 times with injected failures between steps; on-hand delta is always equal to the quantity |
-| R2 | The app's only inventory writes are `inventoryAdjustQuantities` with reason `received` and a positive delta, and a shelf-count correction tied to a receiving lot (reason `correction` or `shrinkage`). It never decreases stock any other way | Adapter call log across all test suites contains no other inventory mutation, and every delta ≤ 0 is a shelf-count correction referencing a lot |
+| R2 | The app's only inventory writes are `inventoryAdjustQuantities` from Receive stock (reason `received` with a positive delta, or a shelf-count correction tied to a receiving lot, reason `correction` or `shrinkage`) and from the Adjust stock screen (reason `damaged`, `shrinkage` or `correction`, tied to a ledger entry). It never changes stock any other way | Adapter call log across all test suites contains no other inventory mutation, and every change references a lot or an adjust entry |
 | R8 | A shelf count changes on-hand by exactly `shelf_count − on_hand_before`, once, however many times the save is retried, and only when a count was entered | Save a line with a shelf count 1, 2 and 5 times with injected failures; the correction delta is applied once |
 | R3 | A receiving lot with status `posted` has exactly one matching inventory adjustment that references it. A `pending` lot has none or one, and retrying resolves it to `posted` | Kill the save after each step; after retry, check lot status against adjustments |
 | R4 | Every receiving lot's `offer` belongs to the same variant and distributor as the lot | Property test on generated receipts |
-| R5 | `0 ≤ quantity_left ≤ quantity_received`, and a lot's `unit_cost_paid` is empty only on an opening lot with `cost_basis` pending. In phase 1 they are equal | Schema check on every lot write |
+| R5 | A lot's `unit_cost_paid` is empty only on an opening lot with `cost_basis` pending. (What is left of each lot is covered by L4) | Schema check on every lot write |
 | R6 | Only the Receive stock flow and the one-time opening step create lots. Import, setup and order code never do | Call log in import, setup and order test suites contains no lot create |
 | R7 | The opening step makes no inventory change, creates at most one opening lot per variant with `quantity_received` equal to on-hand at the snapshot, and a re-run creates nothing new | Run it twice on test products; the adapter call log has no inventory mutation and the lot count is unchanged |
 
@@ -42,6 +42,17 @@ These must always hold. Each one gets at least one automated test before the fea
 | P2 | Suggested quantity is ≥ 0 and a whole multiple of pack size | Property test |
 | P3 | With a budget set, the approved total is ≤ the budget. Needed quantities are never changed by the budget | Property test over random budgets |
 | P4 | Build order writes only `order_plan` and `order_plan_line` records. No stock, offers or lots | Call log |
+
+**Cost ledger**
+
+| ID | Invariant | Test |
+| --- | --- | --- |
+| L1 | After the nightly check, every product's Shopify on-hand count equals the total left across its lots in the ledger, and every difference found was booked as an entry | Simulate missed webhooks and counts edited directly in Admin; after the check, totals match and each difference is an unexplained entry |
+| L2 | The ledger never changes Shopify inventory. Only Receive stock and Adjust stock change stock, and each saves its ledger entry as pending before the Shopify change, with the same key | Call log: ledger, pull and check code make no inventory mutation; every app inventory change has a pending entry with the same key written first |
+| L3 | Each order line, refund line and adjustment is applied to the ledger once, however many times it arrives (webhook, pull or retry) | Feed the same order and refund through webhook and pull 1, 2 and 5 times; the entries are the same |
+| L4 | Sales take units from the oldest lot with units left, a sale that spans lots gets one entry per lot, and every lot keeps 0 ≤ left ≤ received | Property test on random sequences of lots, sales, returns and adjustments |
+| L5 | Rebuilding the ledger from go-live, from Shopify's lots, orders and refunds plus the recorded adjustments, gives the same balances and entries | Build a ledger, rebuild it from scratch, compare |
+| L6 | Shopify's "Cost per item" equals the unit cost of the oldest lot with units left, and the app writes it only when that changes | After each test sequence, compare Cost per item with the ledger; the call log has a cost write only where a lot ran out or an empty product was received |
 
 **Customer requests**
 

@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-10
+
+- **FIFO margins are part of phase 1, kept separate from order building.** Why: accurate product margins help diagnose a store as it is, and they don't depend on Build order.
+- **The cost ledger lives in the app's own Postgres database; Shopify stays the authority on quantities.** Lots in Shopify keep only what came in and at what cost. What is left of each lot, and which lot each sale used, live in the ledger, which reads from Shopify and never changes Shopify inventory. This drops "the app keeps no database". `receiving_lot.quantity_left` is no longer used. Why: one write per sale in metaobjects would run into Shopify's limits, and Shopify can't add the costs up; data flowing one way, from Shopify to the ledger, keeps sync simple. New invariants L1–L6; R2 widened, R5 reworded.
+- **Sync: a bookmark pull, webhooks and a nightly check.** The app regularly reads every order and refund updated since its bookmark, so a sale can arrive late but is never lost; webhooks only make it faster. A nightly check compares every product's on-hand with the ledger and books any difference. Unexplained increases go into the newest lot; unexplained decreases go into a damaged/stolen catch-all. Why: webhooks can be missed, and Shopify's API doesn't give apps the adjustment history or its reasons.
+- **Adjust stock screen.** Manual stock changes are made in the app with a required reason. It saves the ledger entry as pending, changes Shopify with the same key, then confirms. Why: the reason reaches the ledger only if the change starts in the app.
+- **The app keeps Shopify's "Cost per item" equal to the oldest remaining lot's cost**, writing it only when a lot runs out or a delivery arrives for a product with none left. Why: Shopify saves the cost on each sale, so its own profit report stays close to FIFO.
+- **Order plans never pre-fill receipts.** Receiving always starts from the invoice that actually arrived, and an unfinished receipt stays open to everyone with receiving access.
+- **One hosted app.** AI reading runs in the app's own server, and the Python reader is not deployed; it runs locally as an accuracy check. Why: one service to run, and the AI reading replaces the hosted OCR.
+
 ## 2026-12-09
 
 - **The staff request form is part of phase 1, and never changes stock or products.** Each request is a `customer_request` metaobject tied to the product, or free text when the item isn't carried. Invariant Q1 covers it. Why: suggested quantities should include hidden demand from the first real order on.
@@ -36,7 +46,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 ## 2026-12-04
 
 - **The product is named `zei-ops`.**
-- **Hosting is Fly.io.** Two separate Fly apps that scale independently and stop when idle: the Node app (public) and the Python extractor (private, reachable only over Fly's private network). Secrets are set with `fly secrets` and never stored in git. Why: one platform, cost that follows usage, and the extractor's heavy models stay out of the app.
+- **Hosting is Fly.io** (changed Dec 10: one app; the Python extractor is not deployed). Two separate Fly apps that scale independently and stop when idle: the Node app (public) and the Python extractor (private, reachable only over Fly's private network). Secrets are set with `fly secrets` and never stored in git. Why: one platform, cost that follows usage, and the extractor's heavy models stay out of the app.
 - **Invariants are part of the design,** each with an automated test, and a failing invariant test blocks the build. Changing one needs a decisions entry first. Why: retries, imports and AI extraction must never silently corrupt stock or costs.
 - **Invoice extraction is split into an interface and implementations.** One `Extractor` interface and a shared `ExtractionResult` JSON Schema. `TemplateExtractor` (free tools) comes first; `VisionModelExtractor` and `FallbackExtractor` are added when needed. The extractor is chosen per distributor in config. A test set of invoices measures accuracy and cost per extractor. Why: so the method can switch to AI once it's cheap enough, or if the free extraction isn't good enough.
 
@@ -47,12 +57,12 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **Receiving happens on desktop with a USB barcode scanner.** No camera or Scanner API. Why: that's how small stores receive today.
 - **MOQ is an optional field on `supplier_offer`, can be filled in at receiving, and never changes suggestions.** It only flags lines below the MOQ. Why: MOQ is known only for some items, and people decide how to handle it.
 - **Order plans are stored in Shopify** as `order_plan` and `order_plan_line` metaobjects, with status draft, sent, received or cancelled. Why: every record stays in one system that can be viewed in Admin.
-- **Invoice import has two functions.** A creates supplier offers (phase 1). B creates receiving drafts verified by scanning (phase 2).
+- **Invoice import has two functions.** A creates supplier offers (phase 1). B creates receiving drafts verified by scanning (phase 2; moved into phase 1 on Dec 8).
 - **No opening lots** (replaced Dec 8 by "Opening lots at go-live"). Lots are created only by in-app receiving. Why: lots should reflect real receipts only.
 - **Each supplier offer and lot has a `vendor_item_id`,** the distributor's own product code, and it can be searched. Why: invoices and distributor sites use it.
 - **`distributor`, `supplier_offer` and `receiving_lot` are merchant-owned metaobjects.** Why: they can be edited in Admin and stay in the store even if the app is removed.
 - **Receiving adds no new inventory permissions.** Only people with Admin access use the app.
-- **FIFO cost lots are the goal; FIFO margin math is phase 2.** Phase 1 records lots with `quantity_left` so FIFO can be added later.
+- **FIFO cost lots are the goal; FIFO margin math is phase 2** (moved into phase 1 on Dec 10). Phase 1 records lots with `quantity_left` so FIFO can be added later.
 - **The app is built with Shopify CLI and registered in the Dev Dashboard.** Why: admin-created custom apps can no longer be made.
 
 ## Open

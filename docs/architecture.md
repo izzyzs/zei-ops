@@ -1,8 +1,8 @@
 # Architecture
 
-zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds six custom record types (metaobjects) to the store, two app pages inside Shopify Admin (**Receive stock** and **Build order**) and a staff request form. All data lives in the store, so people with Admin access can view and fix every record there, and there is no separate database.
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds six custom record types (metaobjects) to the store, four app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins** and **Build order**) and a staff request form. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
 
-Not in phase 1: FIFO margin math, receiving drafts from invoices, and changes to Shopify's own cost field.
+Phase 1 includes receiving from the imported invoice and FIFO margins. Order plans never pre-fill receipts: receiving always starts from the invoice that actually arrived.
 
 ## Architecture
 
@@ -11,15 +11,20 @@ Admin users with Products access (Shopify Admin on desktop)
    └─> zei-ops app (embedded in Admin)
          ├─ Import invoice ──writes──> supplier offers only, after review
          │     (AI reading planned in the app server; the Python reader stays as an accuracy check)
-         ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices
+         ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, ledger
+         ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
+         ├─ Margins        ──reads───> Shopify revenue + ledger cost
          └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
 All staff (phones) ──> Request form ──writes──> customer_request only (where it runs: open)
 Shopify store: products/stock · orders (POS sales) · metaobjects
    (distributor, supplier_offer, receiving_lot, order_plan, order_plan_line, customer_request)
-Admin users can view and fix any record directly in Admin.
+   ──orders, refunds, on-hand──> app (bookmark pull, webhooks, nightly check) ──> ledger
+App database (Postgres): Shopify sessions + cost ledger (lot balances, sale/return/adjust entries)
+   Reads from Shopify; never changes Shopify inventory. Writes back only "Cost per item".
+Admin users can view and fix any Shopify record directly in Admin.
 ```
 
-The app holds no data of its own. Receive stock writes lots, stock and prices into Shopify. Build order reads them and saves order plans as metaobjects. If the app were removed, every record would still be in Admin.
+Receive stock writes lots, stock and prices into Shopify, and Build order saves order plans as metaobjects, so those records stay in Admin even if the app is removed. The cost ledger is the app's own data: it is derived from Shopify's lots, orders and refunds plus the app's own adjustments, and it lives in the app's database.
 
 ## Code structure
 
@@ -27,7 +32,8 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 
 | Part | Holds | Knows about Shopify | Knows about a store | Open-source candidate |
 | --- | --- | --- | --- | --- |
-| `packages/core` | Domain types (distributor, offer, lot, order plan) and the logic: order suggestions, budget trim, MOQ flags, cheaper-elsewhere flags, and FIFO later. Defines the interfaces below | No | No | Later |
+| `packages/core` | Domain types (distributor, offer, lot, order plan) and the logic: order suggestions, budget trim, MOQ flags, cheaper-elsewhere flags, and FIFO cost assignment. Defines the interfaces below | No | No | Later |
+| `packages/ledger-postgres` | Implements `LedgerStore` with Postgres: lot balances, ledger entries, the sync bookmark and check runs | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
 | `apps/shopify-admin` | The embedded Receive stock and Build order screens (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (free templates now, AI model later) | No | No | First |
@@ -38,9 +44,10 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | Interface | Methods (phase 1) |
 | --- | --- |
 | `CatalogSource` | Find an item by barcode, SKU or text; get an item |
-| `InventoryStore` | Get on-hand quantity; add a received quantity (idempotent, with a reference) |
-| `SalesHistory` | Units sold per item over a date range |
+| `InventoryStore` | Get on-hand quantity; on-hand for every item in one snapshot; add a received quantity or make an adjustment with a reason (idempotent, with a reference); set an item's unit cost |
+| `SalesHistory` | Units sold per item over a date range; orders and refunds updated since a time, with line IDs |
 | `RecordStore` | Upsert and query distributors, offers, lots and order plans by handle |
+| `LedgerStore` | Lot balances and ledger entries (write pending, confirm, cancel), the sync bookmark and check runs |
 
 **Rules:**
 - `core` never imports from an adapter or an app, and its unit tests run against an in-memory adapter.
@@ -97,7 +104,7 @@ Display name: `label` (e.g. "2026-12-10 · Acme Wholesale · INV 88213 · line 4
 | `date_received` | date | Yes | |
 | `invoice_number` | single_line_text_field | No | Admin-filterable |
 | `received_by` | single_line_text_field | Yes | Staff name from the Admin session |
-| `quantity_left` | number_integer | Yes | Starts equal to quantity received; used in phase 2 |
+| `quantity_left` | number_integer | Yes | Not used: what is left of each lot lives in the ledger. Still in the setup code; removed when the ledger is built |
 | `status` | single_line_text_field | Yes | Choices: pending, posted. Pending = stock not yet added |
 | `source` | single_line_text_field | Yes | Choices: receiving, opening |
 | `cost_basis` | single_line_text_field | Yes | Choices: invoice (receiving lots), shopify_cost, offer, first_delivery, pending. Anything but invoice or shopify_cost is an estimate |
@@ -107,7 +114,7 @@ Display name: `label` (e.g. "2026-12-10 · Acme Wholesale · INV 88213 · line 4
 Lots are created in only two ways:
 
 - **Receiving.** The Receive stock flow creates one lot per received line.
-- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no offer, `quantity_received` and `quantity_left` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status posted. **Cost** comes from Shopify's "Cost per item" (`cost_basis` shopify_cost). If a product has no cost, the opening lot takes the newest supplier offer's unit cost (`cost_basis` offer). If there is no offer either, the cost stays empty (`cost_basis` pending) and is filled in from the first delivery received after go-live (`cost_basis` first_delivery). Offer and first-delivery costs are estimates and are flagged as such. Products with zero or negative on-hand get no opening lot; the shelf count at their first receiving fixes the count (below). It makes no inventory change, because that stock is already counted, and a re-run changes nothing.
+- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no offer, `quantity_received` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status posted. **Cost** comes from Shopify's "Cost per item" (`cost_basis` shopify_cost). If a product has no cost, the opening lot takes the newest supplier offer's unit cost (`cost_basis` offer). If there is no offer either, the cost stays empty (`cost_basis` pending) and is filled in from the first delivery received after go-live (`cost_basis` first_delivery). Offer and first-delivery costs are estimates and are flagged as such. Products with zero or negative on-hand get no opening lot; the shelf count at their first receiving fixes the count (below). It makes no inventory change, because that stock is already counted. The ledger starts each opening lot's balance at that quantity, and a re-run changes nothing.
 
 Opening lots are the oldest lots, so FIFO uses them up first and later delivery lots take over as they run out. A later delivery never overwrites an opening lot. On a development store, lots usually come only from receiving, to test that flow.
 
@@ -146,7 +153,7 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 | `unit_cost` | money | Yes | Offer cost at the time of the plan |
 | `below_moq` | boolean | Yes | True if the approved quantity is above 0 but under the offer's MOQ |
 
-In phase 2, a plan marked sent can also seed a receiving draft, the same way an invoice will.
+Order plans never pre-fill receipts. Receiving always starts from the invoice that actually arrived.
 
 ## Receive stock screen
 
@@ -171,16 +178,18 @@ If a product has no offer from this distributor yet, saving creates one from the
 | 1 | `metaobjectUpsert` (supplier_offer, by handle) | Creates the offer, or updates `unit_cost`, `price_date`, `moq` and sets `price_source` to invoice |
 | 2 | `metaobjectUpsert` (receiving_lot, by handle) | Writes the lot with `status` = pending, plus `shelf_count` and `on_hand_before` if a shelf count was entered |
 | 2a | `inventoryAdjustQuantities` with `@idempotent(key: count-<lot handle>)`, only if a shelf count was entered and differs | Changes on-hand by `shelf_count − on_hand_before`, with reason `correction` (more on the shelf) or `shrinkage` (less), and the lot's ID as the reference |
+| 2b | Ledger | Writes the receive entry, and the shelf-count adjust entry if there is one, as pending, with the same keys as steps 2a and 3 |
 | 3 | `inventoryAdjustQuantities` with `@idempotent(key: <lot handle>)` | Adds `quantity_received` to `available` at the store location set in config, with reason `received` and the lot's ID as the reference |
 | 4 | `metaobjectUpdate` (receiving_lot) | Sets `status` = posted |
+| 4a | Ledger, then `inventoryItemUpdate` if needed | Marks the step 2b entries confirmed. If the product had no units left before this delivery, sets Shopify's "Cost per item" to this lot's cost |
 | 5 | `metafieldsSet` (variant) | Adds the offer and the lot to the variant's lists if they're missing |
-| 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this lot's cost and `cost_basis` to first_delivery |
+| 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this lot's cost and `cost_basis` to first_delivery, in Shopify and in the ledger's lot balance |
 
 **Failure handling**
 
 - If any step fails, the line shows "Not saved" with a Retry button, and Retry repeats every step. Steps 1, 2, 5 and 6 are upserts, step 2a uses `count-<lot handle>` and step 3 the lot handle as idempotency keys, so a retry can never correct or add stock twice.
 - A lot left in `pending` means stock may not have been added. The screen lists pending lots when it opens, so none get forgotten.
-- To correct a saved line (for example, a wrong quantity), management edits the lot in Admin and makes a normal Shopify inventory adjustment. Phase 1 has no undo button.
+- To correct a saved line (for example, a wrong quantity), an Admin user edits the lot in Admin and fixes the count with the Adjust stock screen. Lot edits reach the ledger at the next pull; whether sales already made are re-costed is open. Phase 1 has no undo button.
 
 ## Invoice import
 
@@ -195,7 +204,7 @@ No import creates lots. Lots come only from receiving and from the one-time open
 
 **Function A, step by step**
 
-1. **Read the invoice.** A Python service on the server turns the invoice into the sheet format below, using only free open-source tools:
+1. **Read the invoice.** The Python reader, run locally until AI reading is on, turns the invoice into the sheet format below, using only free open-source tools:
    - PDFs with a text layer are read directly with PyMuPDF or pdfplumber. This is exact and needs no OCR.
    - Scans and photos are straightened and their table rules found with OpenCV, then each column is read with Tesseract.
    - A small parsing template for each distributor maps that distributor's columns to the sheet: vendor item ID, barcode if printed, description, quantity, pack size and unit cost.
@@ -242,6 +251,68 @@ distributor,invoice_number,invoice_date,vendor_item_id,barcode,description,quant
 ```
 
 Each line needs at least a `barcode` or a `vendor_item_id`. Quantity is kept on the sheet for function B later; function A ignores it.
+
+## Cost ledger and margins
+
+> FIFO margins are part of phase 1. They are kept separate from order building: Build order does not depend on them, and they can ship before it.
+
+**Who owns what**
+
+- **Shopify is the authority on quantities:** sales, returns and on-hand stock. The ledger reads them and never changes Shopify inventory.
+- **Lots in Shopify** (`receiving_lot`) hold the facts from receiving: what came in, when, from whom and at what cost. They never change because something sold.
+- **The app's own database** (Postgres) holds the cost ledger: how much is left in each lot, and one entry each time units leave or return to a lot.
+- **The rule that ties them together:** for each product, Shopify's on-hand count equals the total left across that product's lots in the ledger (invariant L1).
+
+**Ledger tables**
+
+| Table | One row per | Holds |
+| --- | --- | --- |
+| `lot_balance` | Lot | Lot handle, variant, quantity received, quantity left, unit cost, `cost_basis`, date received |
+| `ledger_entry` | Units moving out of or into one lot | Kind (opening, receive, sale, return, adjust, unexplained), lot, variant, quantity (+ or −), unit cost, sale price (sales only), source key (Shopify order line, refund line or adjustment key), reason, status (pending or confirmed), time |
+| `sync_state` | Data source | Bookmark: the last order and refund update time that was fully read |
+| `check_run` | Nightly check | When it ran, products checked, mismatches found, units booked as unexplained |
+
+**How each change reaches the ledger**
+
+| Change | Comes from | Ledger effect |
+| --- | --- | --- |
+| Sale | Shopify order, read by the bookmark pull (webhooks only make it faster) | Units are taken from the oldest lot with units left. A sale that spans two lots gets one entry per lot |
+| Return or cancellation with restock | Shopify refund or cancellation | Units go back to the lot the sale took them from |
+| Delivery received | Receive stock (this app) | A new lot balance and a receive entry |
+| Shelf count at receiving | Receive stock (this app) | An adjust entry: a decrease comes from the oldest lot, an increase goes into the newest lot |
+| Damaged, lost, stolen or recounted | Adjust stock screen (this app) | An adjust entry with its reason, taken from the oldest lot or added to the newest lot |
+| Count edited directly in Admin or POS | Nightly check | An unexplained entry: an increase goes into the newest lot, a decrease goes into the damaged/stolen catch-all from the oldest lot |
+
+If units appear for a product that has no lot at all, they are held with no cost and flagged on the Margins page until a delivery gives them one.
+
+**Writes to two places.** Receive stock and Adjust stock change both Shopify and the ledger, in this order: (1) save the ledger entry as pending, with a unique key; (2) change Shopify's count with `inventoryAdjustQuantities` using the same key as its `@idempotent` key; (3) mark the entry confirmed. A pending entry counts toward nothing and is retried or cancelled, so the ledger never claims a change Shopify didn't make, and a retry can never apply a change twice. Shopify's own notice of that change arrives later and adds nothing, because the totals already agree.
+
+**Keeping it in sync**
+
+- **Bookmark pull.** The app asks Shopify for every order and refund updated since its bookmark, applies them, then moves the bookmark forward. It runs whenever the app is awake (each webhook wakes it) and at least hourly from a scheduled machine. Each order line and refund line is applied once (keyed by its Shopify ID), so webhooks, pulls and retries can overlap safely. Webhooks (`orders/create`, `orders/cancelled`, `refunds/create`) only make it faster.
+- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads every product's on-hand count in one bulk query, compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`.
+- **Rebuild.** Lots, orders and refunds stay in Shopify, and adjustment reasons are kept in the ledger, so the ledger can be rebuilt from go-live and come out the same (invariant L5). The database is still backed up, because the adjustment reasons live only there.
+
+**Cost per item in Shopify.** The app keeps each product's "Cost per item" equal to the unit cost of its oldest lot with units left. It writes it only when that changes: when a lot runs out, or when a delivery arrives for a product that had none left (`inventoryItemUpdate`). Shopify saves the cost on every sale, so its own profit report stays close to FIFO. The two differ only when a sale spans two lots, or in the short gap before the update. At go-live this also gives products with no cost the estimated cost of their opening lot, flagged as an estimate.
+
+**Margins page** (in the app, inside Admin)
+
+- Revenue from Shopify and FIFO cost from the ledger, per product and in total, for a chosen date range, with margin.
+- Shopify's own cost figure beside it, and the difference.
+- Sales costed from estimated lots (`cost_basis` offer or first_delivery) are flagged.
+- Units and value in the damaged/stolen catch-all, by product, so edits made outside the app are visible.
+- When the nightly check last ran and how many mismatches it found. If it hasn't run, the page says so.
+- **Before go-live (open):** proposed to show Shopify's saved costs for the 2–3 months before go-live and FIFO from go-live on, with the line between them marked. More than 60 days of orders needs `read_all_orders` approval.
+
+## Adjust stock screen
+
+> Manual stock changes happen here, so the reason reaches the ledger. Shopify can't stop a count being edited directly in Admin or POS; those edits still reach the ledger through the nightly check, as unexplained.
+
+One page in the app, on the receiving desktop with the USB scanner. Anyone with Products access in Admin can use it.
+
+1. Scan or search for the product. The screen shows Shopify's on-hand count.
+2. Enter the new count or the change, and pick a reason: **damaged** (Shopify reason `damaged`), **lost or stolen** (`shrinkage`) or **recount** (`correction`). A reason is required.
+3. Save. The app writes to both places in the order above: the ledger entry as pending with key `adj-<id>`, then `inventoryAdjustQuantities` with that key, the reason, the entry as its reference and `changeFromQuantity` set to the count the screen showed, then the entry confirmed. If the count changed in the meantime, Shopify refuses the change and the screen reloads the count.
 
 ## Staff request form
 
