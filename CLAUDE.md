@@ -1,6 +1,6 @@
 # zei-ops
 
-A multi-distributor purchasing and receiving tool for small retailers who buy the same product from several distributors. It stores each distributor's cost for each product, records receiving as cost lots, and helps build supplier orders. The first adapter is Shopify: everything the tool stores lives in Shopify metaobjects, and the app keeps no database of its own.
+A multi-distributor purchasing and receiving tool for small retailers who buy the same product from several distributors. It stores each distributor's cost for each product, records receiving as cost lots, and helps build supplier orders. The first adapter is Shopify: the tool's records live in Shopify metaobjects, except the FIFO cost ledger, which lives in the app's own Postgres database.
 
 This repo is public. It holds product code and product docs only. Each store that uses zei-ops has its own private deployment repo for its config, templates and spec.
 
@@ -16,15 +16,16 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 
 - Shopify app made with Shopify CLI (React Router template, Node 20+), embedded in Shopify Admin.
 - Shopify Admin GraphQL API, version 2026-10.
-- Invoice extraction is a separate Python service using only free tools by default: PyMuPDF/pdfplumber for PDFs with text, and OpenCV (straightening, finding table rules) with the Tesseract command line for scans.
-- Hosting: two Fly.io apps that stop when idle (the Node app, public; the Python extractor, private network only).
+- Invoice extraction: AI reading runs in the app's own server, switched on per distributor in config. The Python reader uses only free tools (PyMuPDF/pdfplumber for PDFs with text, OpenCV for straightening and finding table rules, and the Tesseract command line for scans). It is not deployed: it runs locally as an accuracy check, and its output (.json) can be loaded on the Import invoice screen.
+- Hosting: one Fly.io app (the Node app) that stops when idle, plus Postgres for Shopify sessions and the cost ledger.
 
 ## Code boundaries
 
 - `packages/core`: domain logic with no Shopify and no store config in it. It never imports from an adapter or an app.
 - `packages/adapter-shopify`: the only place that uses Shopify field keys, GIDs and Admin API calls.
+- `packages/ledger-postgres`: the cost ledger's database code. No Shopify and no store config in it.
 - `apps/shopify-admin`: the embedded Admin screens.
-- `services/invoice-extract`: the Python invoice extractor. It runs on its own. All extraction goes through the `Extractor` interface and the `ExtractionResult` JSON Schema; implementations (`TemplateExtractor` now, `VisionModelExtractor` later) are chosen by config. Nothing outside the service may depend on a specific implementation.
+- `services/invoice-extract`: the Python invoice extractor. It runs on its own, locally, and is not deployed. All extraction goes through the `Extractor` interface and the `ExtractionResult` JSON Schema; implementations (`TemplateExtractor` now, `VisionModelExtractor` later) are chosen by config. Nothing outside the service may depend on a specific implementation.
 
 ## Rules
 
@@ -32,7 +33,8 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - **Never commit secrets.** API keys, access tokens and `.env` files stay out of git.
 - **Invariants** are in `docs/invariants.md`. Each needs a test before its feature ships. Never loosen, skip or delete an invariant test to get a green build. Stop and ask instead.
 - **Dev store first.** Tests and local runs use a Shopify development store. The adapter refuses any store domain that is not on the allowlist set by deployment config.
-- **Inventory changes** go only through `inventoryAdjustQuantities`, always with a reference to the lot and an `@idempotent` key. There are two kinds: the received quantity (reason `received`, key = the lot handle), and a shelf-count correction entered at receiving just before it (reason `correction` or `shrinkage`, key = `count-<lot handle>`). The key is required from API 2026-04 onward.
+- **Inventory changes** go only through `inventoryAdjustQuantities`, always with a reference and an `@idempotent` key. There are three kinds: the received quantity (reason `received`, key = the lot handle), a shelf-count correction entered at receiving just before it (reason `correction` or `shrinkage`, key = `count-<lot handle>`), and a change from the Adjust stock screen (reason `damaged`, `shrinkage` or `correction`, key = `adj-<id>`). Each first saves its ledger entry as pending with the same key, then confirms it after Shopify accepts. The key is required from API 2026-04 onward.
+- **The cost ledger never changes Shopify inventory.** Shopify is the authority on quantities; the ledger reads orders, refunds and on-hand counts from it (bookmark pull, webhooks, nightly check). The only thing the ledger writes back is each product's "Cost per item", kept equal to its oldest remaining lot's cost.
 - **All metaobject writes are upserts by handle**, so a retry can never create a duplicate.
 - **Lots come only from receiving and the go-live opening step.** The Receive stock flow creates `receiving_lot` entries, and a one-time opening step at go-live creates one opening lot per product with stock, with no inventory change. Imports create supplier offers only.
 - **MOQ only flags.** It must never change suggested quantities.
