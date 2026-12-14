@@ -6,7 +6,7 @@ overrides:
     default: template
     extractors:
       template: {type: template, templates_dir: extract-templates}
-      # vision: {type: vision, model: ...}   # once VisionModelExtractor exists
+      vision: {type: vision, model: claude-sonnet-5-5}   # see vision.py
     distributors:
       Acme Wholesale: template
 
@@ -41,6 +41,15 @@ def _template(spec: dict[str, Any], base: Path) -> Extractor:
 
 
 register("template", _template)
+
+
+def _vision(spec: dict[str, Any], base: Path) -> Extractor:
+    from .vision import build
+
+    return build(spec, base)
+
+
+register("vision", _vision)
 
 
 class RoutedExtractor(Extractor):

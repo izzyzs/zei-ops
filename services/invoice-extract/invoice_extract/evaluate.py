@@ -1,6 +1,7 @@
 """Score an extractor against a folder of hand-checked invoices.
 
     python -m invoice_extract.evaluate --templates path/to/templates path/to/cases
+    python -m invoice_extract.evaluate --config extract.yaml --extractor sonnet path/to/cases --save runs/sonnet
 
 Each case is `<name>.pdf` (or an image) next to `<name>.expected.json`, which
 holds the hand-checked `header` and `lines`. Real invoices stay in the
@@ -22,7 +23,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from .base import Document, Extractor
+from .config import build_extractor
 from .template import TemplateExtractor, load_templates
 
 
@@ -66,7 +70,7 @@ def score_case(result: dict[str, Any], expected: dict[str, Any], cents: bool = T
     }
 
 
-def evaluate(extractor: Extractor, cases: Path, cents: bool = True) -> dict[str, Any]:
+def evaluate(extractor: Extractor, cases: Path, cents: bool = True, save: Path | None = None) -> dict[str, Any]:
     report: dict[str, Any] = {"extractor": None, "cases": {}}
     for expected_path in sorted(cases.glob("*.expected.json")):
         name = expected_path.name.removesuffix(".expected.json")
@@ -76,9 +80,13 @@ def evaluate(extractor: Extractor, cases: Path, cents: bool = True) -> dict[str,
         expected = json.loads(expected_path.read_text())
         start = time.perf_counter()
         result = extractor.extract(Document(doc.read_bytes(), doc.name))
+        if save is not None:
+            save.mkdir(parents=True, exist_ok=True)
+            (save / f"{name}.result.json").write_text(json.dumps(result, indent=1))
         case = score_case(result, expected, cents)
         case["seconds"] = round(time.perf_counter() - start, 2)
         case["cost_usd"] = result["extractor"]["cost_usd"]
+        case["errors"] = result["errors"]
         report["extractor"] = result["extractor"]
         report["cases"][name] = case
     cs = report["cases"].values()
@@ -97,17 +105,31 @@ def evaluate(extractor: Extractor, cases: Path, cents: bool = True) -> dict[str,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("cases", type=Path, help="folder of <name>.pdf + <name>.expected.json")
-    parser.add_argument("--templates", type=Path, required=True, help="folder of template YAML files")
+    parser.add_argument("--templates", type=Path, help="folder of template YAML files (the template extractor)")
+    parser.add_argument("--config", type=Path, help="deployment extractor config (YAML); use with --extractor")
+    parser.add_argument("--extractor", help="name of the extractor in --config to score")
+    parser.add_argument("--save", type=Path, help="folder to write each result JSON to")
     parser.add_argument("--exact-cost", action="store_true", help="compare unit cost to every printed decimal")
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     args = parser.parse_args(argv)
-    report = evaluate(TemplateExtractor(load_templates(args.templates)), args.cases, cents=not args.exact_cost)
+    if args.config:
+        config = yaml.safe_load(args.config.read_text()) or {}
+        if args.extractor:
+            config = {**config, "default": args.extractor, "distributors": {}}
+        extractor = build_extractor(config, args.config.parent)
+    elif args.templates:
+        extractor = TemplateExtractor(load_templates(args.templates))
+    else:
+        parser.error("give --templates or --config")
+    report = evaluate(extractor, args.cases, cents=not args.exact_cost, save=args.save)
     if args.json:
         print(json.dumps(report, indent=1, default=str))
     else:
         for name, c in report["cases"].items():
             print(f"{name}: {c['lines_exact']}/{c['lines_expected']} lines exact, "
                   f"total check {'passed' if c['total_check_passed'] else 'FAILED'}, {c['seconds']}s")
+            for e in c["errors"]:
+                print(f"    error: {e}")
             for p in c["problems"]:
                 print(f"    got {p['got']}  want {p['want']}")
         print("summary:", json.dumps(report["summary"]))

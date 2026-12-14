@@ -1,12 +1,13 @@
 # invoice-extract
 
-Reads supplier invoices into one `ExtractionResult` (see `schema/extraction-result.schema.json`), whichever extractor ran. It uses free tools only: PyMuPDF opens PDFs, OpenCV straightens scans and finds the table's printed rules, and the Tesseract command line reads the text.
+Reads supplier invoices into one `ExtractionResult` (see `schema/extraction-result.schema.json`), whichever extractor ran. The template reader uses free tools only: PyMuPDF opens PDFs, OpenCV straightens scans and finds the table's printed rules, and the Tesseract command line reads the text. The vision reader sends the invoice to a Claude model and is paid per page.
 
 ## Extractors
 
 | Name | What it does |
 | --- | --- |
 | `TemplateExtractor` | For ruled-table invoices. A YAML template per distributor says where the columns are and how to find the header and totals. PDFs with a text layer are read directly; scans are read column by column with Tesseract. |
+| `VisionModelExtractor` | Sends the whole PDF (or one image) to a Claude model and asks for the header, lines and adjustments in a fixed JSON shape. Model, effort, prices and optional per-distributor notes come from config. Lines carry their page but no position on it. Used to measure AI reading against the template reader before the app server's own AI reading is switched on. |
 
 Every extractor subclasses `Extractor` and implements `_extract`. The base class adds the extractor name and cost, computes `checks` with shared code, turns any failure into an empty result with an error, and validates the result against the schema.
 
@@ -30,5 +31,14 @@ pip install -e '.[test]'
 pytest
 python -m invoice_extract.evaluate --templates <deployment>/extract-templates <deployment>/extract-tests/<distributor>
 ```
+
+To score a model, install the extra, set `ANTHROPIC_API_KEY` in the environment (never in a file in the repo), and name an extractor from the deployment's config. `--save` keeps each result so a paid run is never lost:
+
+```sh
+pip install -e '.[ai]'
+python -m invoice_extract.evaluate --config <deployment>/extract.yaml --extractor haiku <deployment>/extract-tests/<distributor> --save runs/haiku
+```
+
+Each case's cost is computed from the token counts the API returns and the prices in config.
 
 The tests use a synthetic "Acme Wholesale" scan drawn in `tests/synthetic.py`. Real invoices and their hand-checked results stay in the deployment repo.
