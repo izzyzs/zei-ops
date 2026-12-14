@@ -159,6 +159,19 @@ Order plans never pre-fill receipts. Receiving always starts from the invoice th
 
 ## Receive stock screen
 
+> **Redesign approved Dec 14: receiving starts from the imported invoice.** The flow below is replaced; the first receiving PR (spec and setup) rewrites this section. Decided:
+>
+> - A receipt starts from the first scan of the invoice that arrived, read into lines. Staff scan items from the boxes to confirm each line, a digital version of the paper check-off. Order plans never pre-fill receipts.
+> - A line is checked off once a person confirms the extracted price against the page and the count against the invoice. The page's price and the physical count win; a difference between count and invoiced quantity is recorded.
+> - Anyone with Products access in Admin can receive. An unfinished receipt stays open to all of them, at once or over several days.
+> - **Partial receiving:** stock goes up at each count; lines not found yet stay open until a later box or day.
+> - **Shortages at Finish:** a line under count is confirmed short (or over) only when the receipt is finished, and Finish always produces a completion report.
+> - **Received record:** viewable in the app, correctable with history, and exported as a PDF to Shopify Files with a Download PDF button, named like the first scan plus "_2".
+> - **Records:** one `receipt` per invoice received, one `receiving_lot` per invoice line, one `receiving_count` per count (its handle is the stock change's idempotency key).
+> - **A mistyped count** is fixed on the receipt screen; the app records a correcting entry with reason `correction` and lowers stock itself.
+> - The shelf count before receiving (below) stays.
+> - The AI reading accuracy test runs before any receiving build step.
+
 This is one page in the app, used on a receiving desktop with a USB barcode scanner. The scanner types the barcode into the search field and presses Enter, so no camera or scanning API is needed.
 
 **Flow**
@@ -195,12 +208,12 @@ If a product has no offer from this distributor yet, saving creates one from the
 
 ## Invoice import
 
-Invoice import has two functions. Only the first one is in phase 1.
+Invoice import has two functions. Both are in phase 1 (function B moved from phase 2 with the receiving redesign).
 
 | Function | What it creates | Phase |
 | --- | --- | --- |
 | **A. Offers from invoices** | Supplier offers (cost, vendor item ID, date) for every line it can match | 1 |
-| **B. Receiving drafts from invoices** | One draft receipt per invoice, with one line per product, that employees confirm by scanning each product at receiving | 2 |
+| **B. Receiving drafts from invoices** | One draft receipt per invoice, with one line per product, that employees confirm by scanning each product at receiving | 1 (was 2) |
 
 No import creates lots. Lots come only from receiving and from the one-time opening step at go-live.
 

@@ -4,10 +4,12 @@ These must always hold. Each one gets at least one automated test before the fea
 
 **Stock and receiving**
 
+With the receiving redesign (Dec 14), R1, R3 and R5 will be reworded to apply per count entry, and C1 to C3 will be added (a line is checked only when its price is confirmed and its counts equal the invoiced quantity; Finish confirms every line that differs as short or over and lists it in the completion report; a product not on the invoice never adds stock without a decision). They change in the first receiving PR, with their tests.
+
 | ID | Invariant | Test |
 | --- | --- | --- |
 | R1 | Saving a receiving line changes on-hand by exactly `quantity_received`, once, however many times the save is retried | Save the same line 1, 2 and 5 times with injected failures between steps; on-hand delta is always equal to the quantity |
-| R2 | The app's only inventory writes are `inventoryAdjustQuantities` from Receive stock (reason `received` with a positive delta, or a shelf-count correction tied to a receiving lot, reason `correction` or `shrinkage`) and from the Adjust stock screen (reason `damaged`, `shrinkage` or `correction`, tied to a ledger entry). It never changes stock any other way | Adapter call log across all test suites contains no other inventory mutation, and every change references a lot or an adjust entry |
+| R2 | The app's only inventory writes are `inventoryAdjustQuantities` from Receive stock (reason `received` with a positive delta, or a shelf-count correction tied to a receiving lot, reason `correction` or `shrinkage`, or a mistyped count fixed on the receipt screen, reason `correction`, added Dec 14) and from the Adjust stock screen (reason `damaged`, `shrinkage` or `correction`, tied to a ledger entry). It never changes stock any other way | Adapter call log across all test suites contains no other inventory mutation, and every change references a lot or an adjust entry |
 | R8 | A shelf count changes on-hand by exactly `shelf_count − on_hand_before`, once, however many times the save is retried, and only when a count was entered | Save a line with a shelf count 1, 2 and 5 times with injected failures; the correction delta is applied once |
 | R3 | A receiving lot with status `posted` has exactly one matching inventory adjustment that references it. A `pending` lot has none or one, and retrying resolves it to `posted` | Kill the save after each step; after retry, check lot status against adjustments |
 | R4 | Every receiving lot's `offer` belongs to the same variant and distributor as the lot | Property test on generated receipts |
