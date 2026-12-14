@@ -219,11 +219,10 @@ No import creates lots. Lots come only from receiving and from the one-time open
 
 **Function A, step by step**
 
-1. **Read the invoice.** The Python reader, run locally until AI reading is on, turns the invoice into the sheet format below, using only free open-source tools:
-   - PDFs with a text layer are read directly with PyMuPDF or pdfplumber. This is exact and needs no OCR.
-   - Scans and photos are straightened and their table rules found with OpenCV, then each column is read with Tesseract.
-   - A small parsing template for each distributor maps that distributor's columns to the sheet: vendor item ID, barcode if printed, description, quantity, pack size and unit cost.
-   - Handwriting is not supported. Every extraction is reviewed by a person. A paid vision model stays available as an optional fallback for invoices the templates can't read.
+1. **Read the invoice.** AI reading is the main reader (decided Dec 14): the app sends the invoice to a Claude model (Haiku by default, set in deployment config) and gets back the sheet format below.
+   - If AI reading fails, the screen shows the error and offers Retry or entering the sheet by hand. There is no automatic fallback reader for now.
+   - Optionally, a deployment can run the Python template reader locally and load its `.json` output. It uses only free tools: PyMuPDF or pdfplumber for PDFs with text, OpenCV and Tesseract for scans, and a small template per distributor that maps that distributor's columns to the sheet. It reads only distributors someone has written a template for.
+   - Handwriting is not supported. Every extraction is reviewed by a person.
 2. **Review the sheet.** The extracted sheet is shown for checking before anything is written. Lines with low confidence, or totals that don't add up to the invoice total, are highlighted.
 3. **Match.** Each line is matched to a variant by barcode first, then SKU, then an existing offer's vendor item ID. If none of those match, the tool suggests a title match, which a person must confirm.
 4. **Write offers.** Each confirmed line upserts a `supplier_offer` and adds it to the variant's offer list. If the same distributor and item appear more than once, the newest price date wins. A person confirms any distributor that isn't in the list yet before it's created, so typos don't create duplicates.
@@ -233,7 +232,7 @@ Every run starts as a dry run that shows what would change. Re-running the same 
 
 ### Extractor interface
 
-Extraction sits behind one interface, so the method can change without touching anything else: free tools today, an AI model when it's cheap enough or when the free tools fall short.
+Extraction sits behind one interface, so the method can change without touching anything else. AI reading is the main reader; the free template reader is an optional local tool and accuracy check.
 
 **Contract.** Every extractor takes a document (PDF or image bytes, plus an optional distributor hint) and returns the same `ExtractionResult`. The result format is defined once as a JSON Schema in `services/invoice-extract/schema/`. The Python service and the TypeScript `core` both validate against it, so the app never knows which extractor ran.
 
@@ -251,11 +250,12 @@ Extraction sits behind one interface, so the method can change without touching 
 
 | Implementation | How | Phase |
 | --- | --- | --- |
-| `TemplateExtractor` | PyMuPDF for PDFs with text; OpenCV + Tesseract for scans; a template per distributor maps columns and turns on known repairs | 1 |
-| `VisionModelExtractor` | Sends the page images to a vision model with the schema and returns its JSON. Model and API key come from config | When needed |
-| `FallbackExtractor` | Runs one extractor, and if its checks fail or confidence is below a threshold, runs a second one | When needed |
+| `VisionModelExtractor` | Sends the invoice to a Claude model with the schema and returns its JSON. Model, prices and API key come from config; Haiku is the recommended default. The main reader (Dec 14) | 1 |
+| `TemplateExtractor` | PyMuPDF for PDFs with text; OpenCV + Tesseract for scans; a template per distributor maps columns and turns on known repairs. Optional, local | 1 |
 
-**Choosing an extractor is config, not code.** The deployment config names the default extractor and can override it per distributor (for example, templates for a distributor with clean PDFs, and a vision model for one with messy scans).
+A `FallbackExtractor` (run one extractor, and a second if its checks fail) is set aside for now; see Open in `docs/decisions.md`.
+
+**Choosing an extractor is config, not code.** The deployment config names the default extractor (normally the AI reader) and can override it per distributor (for example, a template for a distributor with clean PDFs).
 
 **Comparing extractors.** A folder of real invoices, each with a hand-checked expected result, forms a test set. One command runs any extractor against it and reports line accuracy, total-check pass rate, time and cost per invoice. That gives you the numbers to decide when to switch. Real invoices stay in the deployment repo; this repo keeps only synthetic samples.
 
