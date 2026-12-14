@@ -375,7 +375,7 @@ The form needs the `write_files` access scope for photos, and the `products/crea
 
 ## Build order screen
 
-The screen works on one distributor at a time. It suggests quantities and people decide. Nothing is sent to the distributor and no stock changes.
+The screen works on phones, tablets and laptops. It stays inside Admin, so on a phone it opens through the Shopify app or Admin in the browser. It works on one distributor at a time. It suggests quantities and people decide. Nothing is sent to the distributor and no stock changes.
 
 **Inputs**
 
