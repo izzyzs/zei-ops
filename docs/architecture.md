@@ -15,11 +15,13 @@ Admin users with Products access (Shopify Admin on desktop)
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
          ├─ Margins        ──reads───> Shopify revenue + ledger cost
          └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
-All staff (phones) ──> Request form ──writes──> customer_request only (where it runs: open)
+All staff (phones) ──> Request form (its own page and sign-in, outside Admin)
+   ──writes──> customer_request and its photo only; shows no saved requests back
 Shopify store: products/stock · orders (POS sales) · metaobjects
    (distributor, supplier_offer, receiving_lot, order_plan, order_plan_line, customer_request)
    ──orders, refunds, on-hand──> app (bookmark pull, webhooks, nightly check) ──> ledger
 App database (Postgres): Shopify sessions + cost ledger (lot balances, sale/return/adjust entries)
+   + a search copy of the catalog and the request form's staff list
    Reads from Shopify; never changes Shopify inventory. Writes back only "Cost per item".
 Admin users can view and fix any Shopify record directly in Admin.
 ```
@@ -317,23 +319,59 @@ One page in the app, on the receiving desktop with the USB scanner. Anyone with 
 
 ## Staff request form
 
-Staff log out-of-stock and not-carried customer requests as they happen. The form searches the catalog as they type or scan (name, brand, barcode). Picking a product saves the request against that product right away, with a count and an optional customer contact. Items the store doesn't carry fall back to free text. It should take under 15 seconds.
+Staff log out-of-stock and not-carried customer requests as they happen. It should take under 15 seconds.
+
+**Where it runs and sign-in**
+
+The form is meant for all staff on their phones, and the embedded app only reaches people with Admin access. So the form is its own page, served by the same hosted app outside Shopify Admin, with its own light sign-in. It is not a POS extension: a store may run POS on only one or two devices, and requests come up on the floor.
+
+- A QR code posted in a staff area opens the page. The code's address carries a secret, so it can't be guessed.
+- The first time on a phone, the person picks their name and enters a short PIN. The phone is then remembered for a few months (exact length set at build), so sign-in happens once per phone, not once per request.
+- The staff list and PINs live in the app's database. PINs are stored hashed. A name can be switched off, and a new QR code replaces a leaked one.
+- The sign-in can stay this light because the form is **add-only**: it saves new requests and never shows saved requests or customer contacts back (invariant Q3).
+
+**Finding the product**
+
+- One box at the top: type (name, brand, barcode) or scan the barcode with the phone's camera. Camera scanning is for this form only; receiving stays on the desktop USB scanner.
+- Search runs on the app's own copy of the catalog (name, brand, barcode, variant) in its database, not on Shopify for every keystroke. The copy is refreshed by product webhooks and checked nightly.
+- Picking a product saves the request against that product, with a count and an optional customer contact.
+
+**Items not in the catalog**
+
+When nothing matches, the form switches to "not in our catalog":
+
+- **Photo or upload** (one button: camera or photo library), for a screenshot of the product found online or a photo of the product itself. The phone shrinks the image before sending. It is stored in Shopify Files and linked to the request, so it shows beside the request in Admin. The app runs no file storage of its own.
+- **Description**, a few words.
+- **Link** to the product's page, optional.
+- **Barcode**: if a barcode was scanned and matched nothing, it is kept automatically.
+
+A request needs at least one of: a catalog product, a barcode, a photo, a link or a description.
+
+**Confirmed and unconfirmed**
+
+- A request with a catalog product, a barcode, a photo or a link is **confirmed**. A request with only a description is **unconfirmed**. The app decides this from what was saved; staff tick nothing.
+- Unconfirmed requests are kept so that a rushed moment doesn't lose a request, and because vague requests can add up to a pattern.
+- If the customer comes back with the item, staff log a new, confirmed request. The form does not match it to the earlier one.
+- Only confirmed requests count for ordering. Unconfirmed ones are shown on Build order for information only, and the nightly job sets them to `closed` a set number of days after `requested_at` (deployment config, default 45). Closed records stay in the store.
 
 The form **never changes stock or products**. Each request is saved as its own `customer_request` metaobject, written as an upsert by a handle the form generates before saving:
 
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
-| `variant` | variant_reference | No | Empty when the item isn't carried |
-| `free_text` | single_line_text_field | No | Required by the form when there is no variant |
+| `variant` | variant_reference | No | Empty when the item isn't in the catalog |
+| `barcode` | single_line_text_field | No | A scanned barcode that matched no product |
+| `photo` | file_reference | No | Image in Shopify Files: a screenshot or a photo of the product |
+| `link` | url | No | The product's page |
+| `free_text` | single_line_text_field | No | The description. A request with only this is unconfirmed |
 | `quantity` | number_integer | Yes | Min 1 |
-| `customer_contact` | single_line_text_field | No | |
-| `requested_by` | single_line_text_field | Yes | |
+| `customer_contact` | single_line_text_field | No | Never shown on the form after saving |
+| `requested_by` | single_line_text_field | Yes | The name picked at sign-in |
 | `requested_at` | date_time | Yes | |
 | `status` | single_line_text_field | Yes | Choices: open, ordered, closed |
 
-Build order adds open requests for a variant to its suggested quantity and lists not-carried requests for review.
+Build order adds open requests for a variant to its suggested quantity. It lists confirmed not-in-catalog requests for review, counting together those with the same barcode or the same link. It lists unconfirmed requests separately, for information only; they need no action and close on their own.
 
-Still open: where staff open the form. The embedded app only reaches people with Admin access, and the form is meant for all staff on their phones. Candidates are a Shopify POS UI extension (staff already sign in to POS) or a small page with its own sign-in.
+The form needs the `write_files` access scope for photos, and the `products/create`, `products/update` and `products/delete` webhooks for the catalog copy.
 
 ## Build order screen
 

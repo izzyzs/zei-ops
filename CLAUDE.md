@@ -17,7 +17,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - Shopify app made with Shopify CLI (React Router template, Node 20+), embedded in Shopify Admin.
 - Shopify Admin GraphQL API, version 2026-10.
 - Invoice extraction: AI reading runs in the app's own server, switched on per distributor in config. The Python reader uses only free tools (PyMuPDF/pdfplumber for PDFs with text, OpenCV for straightening and finding table rules, and the Tesseract command line for scans). It is not deployed: it runs locally as an accuracy check, and its output (.json) can be loaded on the Import invoice screen.
-- Hosting: one Fly.io app (the Node app) that stops when idle, plus Postgres for Shopify sessions and the cost ledger.
+- Hosting: one Fly.io app (the Node app) that stops when idle, plus Postgres for Shopify sessions, the cost ledger, and the request form's catalog search copy and staff list.
 
 ## Code boundaries
 
@@ -39,7 +39,8 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - **Lots come only from receiving and the go-live opening step.** The Receive stock flow creates `receiving_lot` entries, and a one-time opening step at go-live creates one opening lot per product with stock, with no inventory change. Imports create supplier offers only.
 - **MOQ only flags.** It must never change suggested quantities.
 - **No new inventory permissions.** Only people who already have Shopify Admin access use the app.
-- **Receiving hardware:** a desktop with a USB barcode scanner, which types the code and presses Enter. Don't add camera scanning.
+- **Receiving hardware:** a desktop with a USB barcode scanner, which types the code and presses Enter. Don't add camera scanning to receiving.
+- **Request form:** its own page on staff phones with its own light sign-in, outside Admin. It is add-only: it saves `customer_request` records and their photos, never changes stock or products, and never shows saved requests or customer contacts back (Q1–Q3). Phone camera scanning is allowed here. A request with only a description is unconfirmed: it never counts for ordering and closes on its own.
 
 ## Working style
 
