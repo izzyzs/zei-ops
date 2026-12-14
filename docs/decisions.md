@@ -4,6 +4,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-14
 
+- **The AI reading accuracy test uses a Python `VisionModelExtractor` in the extractor service.** It plugs into the same `Extractor` contract, checks and scorer as the template reader, so both are scored the same way on a deployment's hand-checked invoices. The production AI reading still runs in the app server (decided Dec 8) and will be ported to TypeScript with the same prompt and output shape once the test picks a model. Why: the scorer, schema and checks already exist in Python, and the test only needs to measure the model.
 - **Staff open the request form as its own page, not a POS extension.** A page on staff phones, served by the same hosted app outside Admin, opened from a posted QR code. Sign-in is light: pick your name and enter a PIN once per phone; a name can be switched off and the QR code replaced. Why: a small store may run POS on one or two devices while requests come up on the floor, and the form only adds requests and shows nothing back, so a light sign-in is enough.
 - **The request form scans barcodes with the phone camera.** The no-camera rule now covers receiving only.
 - **Product search runs on the app's own copy of the catalog** (name, brand, barcode, variant) in its database, refreshed by product webhooks. Why: asking Shopify on every keystroke is too slow for a 15-second form.
