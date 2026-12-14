@@ -189,7 +189,7 @@ If a product has no offer from this distributor yet, saving creates one from the
 
 - If any step fails, the line shows "Not saved" with a Retry button, and Retry repeats every step. Steps 1, 2, 5 and 6 are upserts, step 2a uses `count-<lot handle>` and step 3 the lot handle as idempotency keys, so a retry can never correct or add stock twice.
 - A lot left in `pending` means stock may not have been added. The screen lists pending lots when it opens, so none get forgotten.
-- To correct a saved line (for example, a wrong quantity), an Admin user edits the lot in Admin and fixes the count with the Adjust stock screen. Lot edits reach the ledger at the next pull; whether sales already made are re-costed is open. Phase 1 has no undo button.
+- To correct a saved line (for example, a wrong quantity), an Admin user edits the lot in Admin and fixes the count with the Adjust stock screen. Lot edits reach the ledger at the next pull, and a cost edit re-costs the sales already made from that lot (see the Margins page). Phase 1 has no undo button.
 
 ## Invoice import
 
@@ -302,7 +302,8 @@ If units appear for a product that has no lot at all, they are held with no cost
 - Sales costed from estimated lots (`cost_basis` offer or first_delivery) are flagged.
 - Units and value in the damaged/stolen catch-all, by product, so edits made outside the app are visible.
 - When the nightly check last ran and how many mismatches it found. If it hasn't run, the page says so.
-- **Before go-live (open):** proposed to show Shopify's saved costs for the 2–3 months before go-live and FIFO from go-live on, with the line between them marked. More than 60 days of orders needs `read_all_orders` approval.
+- **Starts at go-live**. The page shows FIFO margins from go-live on and says so. Margins for sales before go-live are read in Shopify's own profit report, which uses the "Cost per item" saved on each sale. The app imports no sales from before go-live, so it doesn't need `read_all_orders`.
+- **Lot cost edited after some of it sold**: the ledger re-costs those sales. When the pull sees a lot's unit cost change, it updates the cost on every ledger entry that used that lot, in one database update, and records a cost-change entry (lot, old cost, new cost, when). If that lot is the oldest with units left, Cost per item is updated too. Shopify's own report keeps the old cost for those sales, so the two differ there. This also keeps a rebuild from go-live (L5) giving the same costs.
 
 ## Adjust stock screen
 
