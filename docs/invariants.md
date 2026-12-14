@@ -58,7 +58,9 @@ These must always hold. Each one gets at least one automated test before the fea
 
 | ID | Invariant | Test |
 | --- | --- | --- |
-| Q1 | The request form writes only `customer_request` records. It never changes stock, products, offers or lots | Call log in the request form's test suite contains no other mutation |
+| Q1 | The request form writes only `customer_request` records and the photo file attached to one. It never changes stock, products, offers or lots | Call log in the request form's test suite contains no other mutation |
+| Q2 | A request with only a description (no product, barcode, photo or link) never adds to a suggested quantity or a not-in-catalog count, and is set to `closed` the configured number of days after `requested_at` | Build order output is the same with and without unconfirmed requests; run the nightly close one day before and on the configured day |
+| Q3 | The request form's pages and responses never return a saved request or a customer contact | Every response in the request form's test suite is checked for saved request data |
 
 **Boundaries and safety**
 

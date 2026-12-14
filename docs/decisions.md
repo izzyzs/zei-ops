@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-14
+
+- **Staff open the request form as its own page, not a POS extension.** A page on staff phones, served by the same hosted app outside Admin, opened from a posted QR code. Sign-in is light: pick your name and enter a PIN once per phone; a name can be switched off and the QR code replaced. Why: a small store may run POS on one or two devices while requests come up on the floor, and the form only adds requests and shows nothing back, so a light sign-in is enough.
+- **The request form scans barcodes with the phone camera.** The no-camera rule now covers receiving only.
+- **Product search runs on the app's own copy of the catalog** (name, brand, barcode, variant) in its database, refreshed by product webhooks. Why: asking Shopify on every keystroke is too slow for a 15-second form.
+- **Items not in the catalog are identified by a photo or upload, a description, an optional link, or a scanned barcode.** Photos are stored in Shopify Files and linked to the request. New fields `barcode`, `photo`, `link`. Why: a picture settles brand, shade and size; a barcode or link lets repeat requests be counted together; Shopify Files avoids separate file storage. Q1 widened to allow the photo file.
+- **A description-only request is unconfirmed.** The app decides this from what was saved. Unconfirmed requests don't count for ordering, are shown on Build order for information only, and close themselves after a number of days set in deployment config (default 45). Why: a rushed moment shouldn't lose a request and vague requests can add up to a pattern, but there is no specific product to order. New invariant Q2.
+- **The form is add-only; a returning customer gets a new request.** The form never shows or edits saved requests and doesn't match a new request to an earlier one. Why: matching adds work on the floor, and showing requests would put customer contacts on staff phones. Self-closing unconfirmed requests mean the person building orders never reconciles the two lists. New invariant Q3.
+- **Direction, not final: no separate front end for the whole app yet.** Receive stock, Adjust stock and Build order stay inside Admin, where Shopify's sign-in decides who can change stock. The Margins page is built so it can also be shown at its own address later, with an owner sign-in. Admin pages are the app's own web pages, so they aren't limited to Shopify's components; that limit applies to POS extensions.
+
 ## 2026-12-10
 
 - **FIFO margins are part of phase 1, kept separate from order building.** Why: accurate product margins help diagnose a store as it is, and they don't depend on Build order.
