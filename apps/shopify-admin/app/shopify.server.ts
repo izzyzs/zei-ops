@@ -16,6 +16,10 @@ const shopify = shopifyApp({
   authPathPrefix: "/auth",
   sessionStorage: new PrismaSessionStorage(prisma),
   distribution: AppDistribution.SingleMerchant,
+  // Online tokens carry the signed-in staff member's name, which stands in for
+  // signatures and initials at receiving. An offline token is still stored for
+  // webhooks and background work.
+  useOnlineTokens: true,
   future: {
     expiringOfflineAccessTokens: true,
   },

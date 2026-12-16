@@ -2,11 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { useAppBridge } from "@shopify/app-bridge-react";
 import {
   planImport,
   reviewInvoice,
-  type InvoiceResult,
   type LineOutcome,
   type ReviewRow,
 } from "@zei-ops/core";
@@ -17,7 +15,8 @@ import {
   writeOffers,
 } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
-import { adminGraphql, assertWritableStore } from "../zei.server";
+import { adminGraphql, assertWritableStore, parseInvoice } from "../zei.server";
+import { LineReview, SKIP, type Picked } from "../components/LineReview";
 
 /**
  * Import invoice (function A): load an extracted invoice, check every line's
@@ -29,14 +28,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const distributors = await loadDistributors(adminGraphql(admin));
   return { distributors: distributors.map(({ handle, name }) => ({ handle, name })) };
 };
-
-function parseInvoice(text: string): InvoiceResult {
-  const data = JSON.parse(text);
-  if (data?.schema_version !== "1" || !Array.isArray(data.lines) || !data.header || !data.checks) {
-    throw new Error("This isn't an extracted invoice file (ExtractionResult version 1).");
-  }
-  return { ...data, adjustments: data.adjustments ?? [] };
-}
 
 type Decision = { lineIndex: number; itemId: string | null };
 
@@ -92,11 +83,8 @@ const OUTCOME_LABEL: Record<LineOutcome, string> = {
   undecided: "not decided",
 };
 
-const SKIP = "__skip";
-
 export default function ImportInvoice() {
   const { distributors } = useLoaderData<typeof loader>();
-  const shopify = useAppBridge();
   const review = useFetcher<typeof action>();
   const save = useFetcher<typeof action>();
 
@@ -104,7 +92,7 @@ export default function ImportInvoice() {
   const [fileText, setFileText] = useState("");
   const [fileName, setFileName] = useState("");
   const [choice, setChoice] = useState<Record<number, string>>({});
-  const [extra, setExtra] = useState<Record<number, { itemId: string; title: string }>>({});
+  const [extra, setExtra] = useState<Record<number, Picked>>({});
   const [totalsConfirmed, setTotalsConfirmed] = useState(false);
   const [filter, setFilter] = useState<"all" | "todo">("todo");
 
@@ -144,19 +132,6 @@ export default function ImportInvoice() {
     review.submit({ intent: "review", distributor, invoice: fileText }, { method: "post" });
   }
 
-  async function pickOther(lineIndex: number) {
-    // The product picker, not the variant picker: products here have one
-    // "Default Title" variant, so the variant picker shows rows with no name.
-    const picked = await shopify.resourcePicker({ type: "product", multiple: false, filter: { variants: false } });
-    const p: any = picked?.[0];
-    const v: any = p?.variants?.[0];
-    if (!v?.id) return;
-    const itemId = String(v.id).split("/").pop()!;
-    const title = [p.title, v.title && v.title !== "Default Title" ? v.title : null].filter(Boolean).join(" · ") || itemId;
-    setExtra((x) => ({ ...x, [lineIndex]: { itemId, title } }));
-    setChoice((c) => ({ ...c, [lineIndex]: itemId }));
-  }
-
   function skipRemaining() {
     setChoice((c) => {
       const next = { ...c };
@@ -171,8 +146,6 @@ export default function ImportInvoice() {
       { method: "post" },
     );
   }
-
-  const visible = rows.filter((r) => filter === "all" || (r.shipped && !r.preselect));
 
   return (
     <s-page heading="Import invoice">
@@ -236,78 +209,18 @@ export default function ImportInvoice() {
             <s-button onClick={skipRemaining}>Skip the rest</s-button>
           </div>
 
-          <style>{`
-            .zei-lines th, .zei-lines td { padding: 10px 14px; }
-            .zei-lines th { font-weight: 600; white-space: nowrap; background: #f7f7f7; }
-            .zei-lines td.num, .zei-lines th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-            .zei-lines td.code { white-space: nowrap; font-family: ui-monospace, monospace; }
-            .zei-lines tbody tr:nth-child(even) { background: #fafafa; }
-            .zei-lines s-badge { display: inline-block; margin-top: 4px; }
-          `}</style>
-          <table className="zei-lines" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-            <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid #ddd" }}>
-                <th>Code</th>
-                <th>Invoice description</th>
-                <th className="num">Qty</th>
-                <th className="num">Price</th>
-                <th className="num">Unit cost</th>
-                <th>Product</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((r) => {
-                const line = invoice.lines[r.lineIndex]!;
-                const options = [...r.candidates];
-                const picked = extra[r.lineIndex];
-                if (picked && !options.some((o) => o.itemId === picked.itemId)) options.push({ ...picked, storeCost: undefined });
-                return (
-                  <tr key={r.lineIndex} style={{ borderBottom: "1px solid #eee", verticalAlign: "top" }}>
-                    <td className="code">{line.vendor_item_id ?? "—"}</td>
-                    <td>
-                      {line.description}
-                      {r.flags.map((f) => (
-                        <div key={f}>
-                          <s-badge tone="warning">{f}</s-badge>
-                        </div>
-                      ))}
-                    </td>
-                    <td className="num">{line.quantity ?? "?"}</td>
-                    <td className="num">{line.unit_cost ?? "?"}</td>
-                    <td className="num">{r.unitCost ?? "—"}</td>
-                    <td>
-                      {!r.shipped ? (
-                        <s-badge>
-                          Not shipped{line.backordered ? ` (${line.backordered} backordered)` : ""}, price ignored
-                        </s-badge>
-                      ) : (
-                        <>
-                          <select
-                            value={choice[r.lineIndex] ?? ""}
-                            onChange={(e) => setChoice((c) => ({ ...c, [r.lineIndex]: e.target.value }))}
-                            style={{ maxWidth: 360, marginRight: 8 }}
-                          >
-                            <option value="">Choose…</option>
-                            {options.map((o) => (
-                              <option key={o.itemId} value={o.itemId}>
-                                {o.title}
-                                {o.storeCost ? ` (cost now ${o.storeCost})` : ""}
-                              </option>
-                            ))}
-                            <option value={SKIP}>Skip this line</option>
-                          </select>{" "}
-                          <s-button variant="tertiary" onClick={() => pickOther(r.lineIndex)}>
-                            Find another
-                          </s-button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {!visible.length ? <s-paragraph>Every line matched for sure. Switch to All lines to see them.</s-paragraph> : null}
+          <LineReview
+            invoice={invoice}
+            rows={rows}
+            filter={filter}
+            choice={choice}
+            onChoice={(i, v) => setChoice((c) => ({ ...c, [i]: v }))}
+            extra={extra}
+            onPicked={(i, picked) => {
+              setExtra((x) => ({ ...x, [i]: picked }));
+              setChoice((c) => ({ ...c, [i]: picked.itemId }));
+            }}
+          />
         </s-section>
       ) : null}
 

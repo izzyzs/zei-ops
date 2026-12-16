@@ -4,6 +4,17 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-16
 
+The third receiving PR (Start receipt) fills in these details:
+
+- **Start receipt loads the reader's `.json` for now.** AI reading in the app server isn't built yet (it is still to do after the Dec 14 accuracy test); when it is, it feeds the same review. Why: one build step per PR, and the receipt only needs an `ExtractionResult`.
+- **The receipt's `lines` json holds a version, the cost factor and the lines,** with each matched product kept as a variant reference. Why: counting needs the same freight and discount spread the import uses, and the receipt definition has no other place for it.
+- **Line numbers are the order of the lines as read, from 1, and the page comes from where the reader found the line.** Read prices and line totals are kept in cents. Why: lot prices, Price OK and the completion report all work in cents, and the reader can return up to 4 decimals.
+- **A matched line whose quantity couldn't be read needs the quantity typed from the page before the receipt starts;** a skipped line doesn't. Why: counts are checked against the invoiced quantity (C1), and the paper wins.
+- **Starting an invoice that already has a receipt opens that receipt unchanged and uploads nothing.** Why: one receipt per invoice, and nothing counted against its lines may be replaced.
+- **The first scan is optional at Start receipt** (a PDF up to 20 MB), and "received at the door by" starts filled with the signed-in name and the stamp date with today. Why: the field is optional in the spec, and a delivery can be started before the scan exists.
+- **The app now uses online access tokens** (an offline token is still stored for webhooks and background work), so the signed-in staff member's name is known; a receipt can't be started without it. Admin API calls from the screens now run with that person's own permissions. Why: the staff name stands in for signatures and initials, and only an online token carries it.
+- **The line review table is shared by Import invoice and Start receipt.** Why: the spec says receipt lines are reviewed the same way as the import (O5).
+
 The second receiving PR (core rules and tests) fills in details the spec left open:
 
 - **C2 reworded (Ismael): a lot for a product not on the invoice stays `not_on_invoice` at Finish,** whatever was received, and the completion report lists it under "not on the invoice". Short and over apply only to invoice lines. This changes the C2 invariant and its test. Why: it keeps the lot's own status saying why it is there, for the call to the distributor. Replaces the earlier Dec 16 entry that made it `over`. Its unit cost is the price the decider enters, with no freight spread in.

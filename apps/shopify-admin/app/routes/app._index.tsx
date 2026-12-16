@@ -15,8 +15,9 @@ export default function Index() {
     <s-page heading="zei-ops">
       <s-section heading="Installed">
         <s-paragraph>
-          The app is connected to {shop}. Receive stock and Build order arrive
-          in later build steps.
+          The app is connected to {shop}. Use Import invoice to load distributor
+          costs and Receive stock to start a receipt from a delivery. Build order
+          arrives in a later build step.
         </s-paragraph>
       </s-section>
     </s-page>

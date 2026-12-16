@@ -1,4 +1,5 @@
 import { assertAllowedStore, parseAllowlist, type AdminGraphql } from "@zei-ops/adapter-shopify";
+import type { InvoiceResult } from "@zei-ops/core";
 
 type AdminContext = { graphql: (query: string, options?: { variables?: Record<string, unknown> }) => Promise<Response> };
 
@@ -19,4 +20,25 @@ export function adminGraphql(admin: AdminContext): AdminGraphql {
  */
 export function assertWritableStore(shop: string): void {
   assertAllowedStore(shop, parseAllowlist(process.env.ZEI_OPS_ALLOWED_STORES));
+}
+
+/** An extracted invoice file (ExtractionResult version 1), checked enough to review. */
+export function parseInvoice(text: string): InvoiceResult {
+  const data = JSON.parse(text);
+  if (data?.schema_version !== "1" || !Array.isArray(data.lines) || !data.header || !data.checks) {
+    throw new Error("This isn't an extracted invoice file (ExtractionResult version 1).");
+  }
+  return { ...data, adjustments: data.adjustments ?? [] };
+}
+
+type SessionUser = { onlineAccessInfo?: { associated_user?: { first_name?: string; last_name?: string; email?: string } } };
+
+/**
+ * The signed-in staff member's name, which stands in for signatures and
+ * initials at receiving. Empty when the session carries no user.
+ */
+export function staffName(session: SessionUser): string {
+  const u = session.onlineAccessInfo?.associated_user;
+  if (!u) return "";
+  return [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.email || "";
 }
