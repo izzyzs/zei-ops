@@ -4,18 +4,19 @@ These must always hold. Each one gets at least one automated test before the fea
 
 **Stock and receiving**
 
-With the receiving redesign (Dec 14), R1, R3 and R5 will be reworded to apply per count entry, and C1 to C3 will be added (a line is checked only when its price is confirmed and its counts equal the invoiced quantity; Finish confirms every line that differs as short or over and lists it in the completion report; a product not on the invoice never adds stock without a decision). They change in the first receiving PR, with their tests.
-
 | ID | Invariant | Test |
 | --- | --- | --- |
-| R1 | Saving a receiving line changes on-hand by exactly `quantity_received`, once, however many times the save is retried | Save the same line 1, 2 and 5 times with injected failures between steps; on-hand delta is always equal to the quantity |
-| R2 | The app's only inventory writes are `inventoryAdjustQuantities` from Receive stock (reason `received` with a positive delta, or a shelf-count correction tied to a receiving lot, reason `correction` or `shrinkage`, or a mistyped count fixed on the receipt screen, reason `correction`, added Dec 14) and from the Adjust stock screen (reason `damaged`, `shrinkage` or `correction`, tied to a ledger entry). It never changes stock any other way | Adapter call log across all test suites contains no other inventory mutation, and every change references a lot or an adjust entry |
+| R1 | Saving a receiving count changes on-hand by exactly its `quantity`, once, however many times the save is retried | Save the same count 1, 2 and 5 times with injected failures between steps; on-hand delta always equals the quantity |
+| R2 | The app's only inventory writes are `inventoryAdjustQuantities` from Receive stock (a count, reason `received` with a positive delta; a shelf-count correction tied to a receiving lot, reason `correction` or `shrinkage`; or a correction count fixing a mistyped count, reason `correction` with a negative delta) and from the Adjust stock screen (reason `damaged`, `shrinkage` or `correction`, tied to a ledger entry). It never changes stock any other way | Adapter call log across all test suites contains no other inventory mutation, and every change references a count, a lot or an adjust entry |
 | R8 | A shelf count changes on-hand by exactly `shelf_count − on_hand_before`, once, however many times the save is retried, and only when a count was entered | Save a line with a shelf count 1, 2 and 5 times with injected failures; the correction delta is applied once |
-| R3 | A receiving lot with status `posted` has exactly one matching inventory adjustment that references it. A `pending` lot has none or one, and retrying resolves it to `posted` | Kill the save after each step; after retry, check lot status against adjustments |
+| R3 | A receiving count with status `posted` has exactly one inventory adjustment that references it. A `pending` count has none or one, and retrying resolves it to `posted`. A `held` count has none | Kill the save after each step; after retry, check each count's status against adjustments |
 | R4 | Every receiving lot's `offer` belongs to the same variant and distributor as the lot | Property test on generated receipts |
-| R5 | A lot's `unit_cost_paid` is empty only on an opening lot with `cost_basis` pending. (What is left of each lot is covered by L4) | Schema check on every lot write |
-| R6 | Only the Receive stock flow and the one-time opening step create lots. Import, setup and order code never do | Call log in import, setup and order test suites contains no lot create |
+| R5 | A receiving lot's `quantity_received` equals the sum of its posted counts, corrections included, and is never negative. A lot's `unit_cost_paid` is empty only on an opening lot with `cost_basis` pending. (What is left of each lot is covered by L4) | After every count, correction and retry in the receiving suite, compare each lot with its counts; schema check on every lot write |
+| R6 | Only the Receive stock flow and the one-time opening step create lots, and only Receive stock creates receipts and counts. Import, setup and order code never do | Call log in import, setup and order test suites contains no lot, receipt or count create |
 | R7 | The opening step makes no inventory change, creates at most one opening lot per variant with `quantity_received` equal to on-hand at the snapshot, and a re-run creates nothing new | Run it twice on test products; the adapter call log has no inventory mutation and the lot count is unchanged |
+| C1 | A lot is `checked` only when its price is confirmed and its `quantity_received` equals `quantity_invoiced` | Property test over random sequences of counts, corrections and price confirmations |
+| C2 | Finish sets every lot whose `quantity_received` differs from `quantity_invoiced` to `short` or `over` and lists it in the completion report. No lot is short or over on an open receipt | Finish receipts with lines under, at and over count; compare statuses and report. Open receipts have no short or over lots |
+| C3 | A product not on the invoice never adds stock until a person allowed by deployment config decides to receive it: its counts stay `held` | Count a product not on the invoice; the call log has no inventory mutation until the decision is recorded |
 
 **Offers and import**
 
