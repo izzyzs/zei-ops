@@ -1,4 +1,4 @@
-import type { Distributor, ReceivingLot, SupplierOffer } from "./types";
+import type { Distributor, Receipt, ReceivingCount, ReceivingLot, SupplierOffer } from "./types";
 
 /** Interfaces each adapter implements (docs/architecture.md, Code structure). */
 
@@ -17,15 +17,23 @@ export interface CatalogSource {
   getItem(itemId: string): Promise<CatalogItem | null>;
 }
 
+/** Why stock changed. Received and correction come from Receive stock; the rest from shelf counts and Adjust stock (R2). */
+export type AdjustReason = "received" | "correction" | "shrinkage" | "damaged";
+
+export interface InventoryChange {
+  itemId: string;
+  /** Change in on-hand. Never 0. */
+  delta: number;
+  reason: AdjustReason;
+  /** Idempotent: the same key never changes stock twice (R1, R8). */
+  idempotencyKey: string;
+  /** The record the change is for: a count, a lot or an adjust entry (R2). */
+  referenceId: string;
+}
+
 export interface InventoryStore {
   onHand(itemId: string): Promise<number>;
-  /** Idempotent: the same key never adds stock twice (R1). Quantity must be > 0 (R2). */
-  addReceived(input: {
-    itemId: string;
-    quantity: number;
-    idempotencyKey: string;
-    referenceId: string;
-  }): Promise<void>;
+  adjust(change: InventoryChange): Promise<void>;
 }
 
 export interface SalesHistory {
@@ -35,7 +43,32 @@ export interface SalesHistory {
 export interface RecordStore {
   upsertDistributor(d: Distributor): Promise<void>;
   upsertOffer(o: SupplierOffer): Promise<void>;
-  upsertLot(l: ReceivingLot): Promise<void>;
   getOffer(handle: string): Promise<SupplierOffer | null>;
+  upsertReceipt(r: Receipt): Promise<void>;
+  getReceipt(handle: string): Promise<Receipt | null>;
+  upsertLot(l: ReceivingLot): Promise<void>;
   getLot(handle: string): Promise<ReceivingLot | null>;
+  lotsForReceipt(receiptHandle: string): Promise<ReceivingLot[]>;
+  upsertCount(c: ReceivingCount): Promise<void>;
+  getCount(handle: string): Promise<ReceivingCount | null>;
+  countsForLot(lotHandle: string): Promise<ReceivingCount[]>;
+}
+
+export interface LedgerEntry {
+  /** The same key as the inventory change it stands for (L2). */
+  key: string;
+  itemId: string;
+  lotHandle: string;
+  delta: number;
+  reason: AdjustReason;
+}
+
+/**
+ * The cost ledger's side of an inventory change (L2): written pending before
+ * the Shopify change, confirmed after. Writing the same key again changes nothing.
+ */
+export interface LedgerStore {
+  writePending(entries: LedgerEntry[]): Promise<void>;
+  confirm(keys: string[]): Promise<void>;
+  cancel(keys: string[]): Promise<void>;
 }

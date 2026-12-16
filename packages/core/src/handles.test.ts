@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { distributorHandle, lotHandle, offerHandle } from "./handles";
+import {
+  countHandle,
+  distributorHandle,
+  lotHandle,
+  notOnInvoiceLotHandle,
+  offerHandle,
+  receiptHandle,
+  shelfCountKey,
+} from "./handles";
 
 describe("distributorHandle", () => {
   it("slugs the name", () => {
@@ -31,12 +39,25 @@ describe("offerHandle (O1: one offer per distributor and item)", () => {
   });
 });
 
-describe("lotHandle", () => {
-  it("is stable for the same receipt line, so a retry upserts the same lot", () => {
-    expect(lotHandle("R-20261210-01", 4)).toBe(lotHandle("R-20261210-01", 4));
-    expect(lotHandle("R-20261210-01", 4)).toBe("lot-r-20261210-01-4");
+describe("receipt, lot and count handles", () => {
+  it("one receipt per distributor and invoice number", () => {
+    expect(receiptHandle("acme-wholesale", "INV 88213")).toBe("receipt-acme-wholesale-inv-88213");
+    expect(receiptHandle("acme-wholesale", " inv-88213 ")).toBe(receiptHandle("acme-wholesale", "INV 88213"));
+  });
+  it("is stable for the same invoice line, so a retry upserts the same lot", () => {
+    expect(lotHandle("acme-wholesale", "88213", 4)).toBe("lot-acme-wholesale-88213-4");
+    expect(lotHandle("acme-wholesale", "88213", 4)).toBe(lotHandle("acme-wholesale", "88213", 4));
   });
   it("rejects line numbers below 1", () => {
-    expect(() => lotHandle("r1", 0)).toThrow();
+    expect(() => lotHandle("a", "1", 0)).toThrow();
+  });
+  it("names a not-on-invoice lot by the product", () => {
+    expect(notOnInvoiceLotHandle("acme-wholesale", "88213", "4471")).toBe("lot-acme-wholesale-88213-x4471");
+    expect(() => notOnInvoiceLotHandle("a", "1", "gid://x")).toThrow();
+  });
+  it("count handles and the shelf-count key", () => {
+    expect(countHandle("01HZX")).toBe("rc-01hzx");
+    expect(shelfCountKey("lot-a-1-2")).toBe("count-lot-a-1-2");
+    expect(() => countHandle(" ")).toThrow();
   });
 });

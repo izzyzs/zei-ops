@@ -35,12 +35,42 @@ export function offerHandle(
   return `${distributor}--v${id}`;
 }
 
-/** `lot-{receipt id}-{line number}`. Generated before the first save attempt. */
-export function lotHandle(receiptId: string, lineNumber: number): string {
+function invoicePart(distributor: string, invoiceNumber: string): string {
+  const dist = slugify(distributor);
+  const invoice = slugify(invoiceNumber);
+  if (!dist) throw new Error("Distributor handle is empty");
+  if (!invoice) throw new Error("Invoice number is empty");
+  return `${dist}-${invoice}`;
+}
+
+/** `receipt-{distributor}-{invoice number}`: the same invoice can only ever have one receipt. */
+export function receiptHandle(distributor: string, invoiceNumber: string): string {
+  return `receipt-${invoicePart(distributor, invoiceNumber)}`;
+}
+
+/** `lot-{distributor}-{invoice number}-{line}`: one lot per invoice line, so a retry upserts the same lot. */
+export function lotHandle(distributor: string, invoiceNumber: string, lineNumber: number): string {
   if (!Number.isInteger(lineNumber) || lineNumber < 1) {
     throw new Error(`Line number must be a positive integer: ${lineNumber}`);
   }
-  const receipt = slugify(receiptId);
-  if (!receipt) throw new Error("Receipt id is empty");
-  return `lot-${receipt}-${lineNumber}`;
+  return `lot-${invoicePart(distributor, invoiceNumber)}-${lineNumber}`;
+}
+
+/** `lot-{distributor}-{invoice number}-x{item id}`, for a product found that isn't on the invoice. */
+export function notOnInvoiceLotHandle(distributor: string, invoiceNumber: string, itemId: string): string {
+  const id = itemId.trim();
+  if (!/^\d+$/.test(id)) throw new Error(`Item id must be numeric: ${itemId}`);
+  return `lot-${invoicePart(distributor, invoiceNumber)}-x${id}`;
+}
+
+/** `rc-{id}`. The id is made on screen before the first save attempt and reused by every retry. */
+export function countHandle(id: string): string {
+  const slug = slugify(id);
+  if (!slug) throw new Error("Count id is empty");
+  return `rc-${slug}`;
+}
+
+/** Idempotency key for a lot's shelf-count correction (R8). */
+export function shelfCountKey(lotHandle: string): string {
+  return `count-${lotHandle}`;
 }

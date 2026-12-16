@@ -2,6 +2,18 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-16
+
+The second receiving PR (core rules and tests) fills in details the spec left open:
+
+- **Ledger entries are written pending before the shelf-count change, not after it.** The "What one count does" table now has the ledger as step 2a and the shelf-count change as 2b. Why: L2 and the inventory rule say every app stock change saves its ledger entry as pending first; the old order put the shelf-count change ahead of its entry.
+- **A count can't be saved on a line whose price couldn't be read** until someone types the price from the page. Why: stock goes up at each count, and R5 needs every receiving lot to have a cost.
+- **A correction** is negative, points at a saved count (not a correction) on the same line, and together with that count's other corrections, pending ones included, never takes back more than the count added. Why: a lot can then never go below 0 (R5), and a pending correction can't be doubled by a second one.
+- **A shelf count is entered only before the line's first count.** The on-hand count it replaces is read once and kept on the lot, so a retry uses the same number, and the change is made with the line's first stock change under the key `count-<lot handle>`. Why: R8; reading on-hand again on a retry would see the count's own stock.
+- **A product not on the invoice stays `not_on_invoice` while the receipt is open. At Finish, if any of it was received, it becomes `over`,** and the completion report lists it under "not on the invoice". Its unit cost is the price the decider enters, with no freight spread in. Why: C2 says every lot whose received quantity differs from the invoiced one (0 here) is short or over at Finish. To be confirmed: keeping `not_on_invoice` at Finish would need C2 reworded.
+- **At Finish, a shipped line nobody counted gets no lot** and is listed short in full in the completion report. A line finished without a confirmed price stays `open` and is listed under "prices not confirmed"; Finish doesn't refuse it. Why: lots are made only on first touch, and the spec doesn't make price confirmation a condition for Finish.
+- **The core receiving code covers the count, Price OK, not-on-invoice and Mark page done sequences, and the Finish plan with its completion report.** Cost per item, the variant's offer and lot lists, the opening lot's first-delivery cost (steps 4b, 5 and 6) and ledger re-costing come with the screens and the ledger. Why: one build step per PR.
+
 ## 2026-12-15
 
 The first receiving PR (spec and setup) writes the receiving design decided Dec 14 into `docs/architecture.md` and `docs/invariants.md`. The details below fill in what that design left to the build.
