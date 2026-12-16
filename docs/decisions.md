@@ -2,6 +2,22 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-15
+
+The first receiving PR (spec and setup) writes the receiving design decided Dec 14 into `docs/architecture.md` and `docs/invariants.md`. The details below fill in what that design left to the build.
+
+- **The Receive stock section of the architecture doc is rewritten** and is now the source of truth for receiving. R1 and R3 apply per count, R5 says a lot's received quantity equals the sum of its posted counts, R6 covers receipts and counts, and C1 to C3 are added. Why: the next PRs build from it.
+- **Receiving records, field by field.** `receipt` holds the delivery stamp, the first scan, the invoice's read lines (json), pages done, status (open, finished), the received record PDF and a corrections log. `receiving_count` holds kind (count or correction), quantity, who and when, and status (pending, posted, held). `receiving_lot` gains receipt, line number, page, quantity invoiced, invoice price, confirmed price and who confirmed it. Why: these are the fields the Dec 14 design lists, in the shapes Shopify supports.
+- **Handles are made from the invoice:** `receipt-{distributor}-{invoice number}`, `lot-{distributor}-{invoice number}-{line}` (or `-x{variant id}` for a product not on the invoice), and `rc-{id}` for a count, with the id made on screen before the first save. Why: starting the same invoice twice opens the same receipt, and every retry reuses the same handle and idempotency key.
+- **Pending and posted move from the lot to each count.** A lot's status is now open, checked, short, over or not_on_invoice (opening lots are checked). Why: stock now changes at each count, not once per lot.
+- **A lot is created the first time a count or Price OK touches its line,** with `quantity_received` 0, so a lot's `quantity_received` minimum drops from 1 to 0. Lines never touched get no lot. Why: lots are created on first touch, and a price can be confirmed before anything is counted.
+- **Until its price is confirmed, a lot's unit cost comes from the price as read.** Confirming re-costs it, and the ledger re-costs any sales already made from it. Why: stock goes up at each count, so the lot needs a cost before someone gets to Price OK.
+- **A product not on the invoice gets its own lot (status not_on_invoice), and its counts are saved as held:** no stock until a person named in deployment config receives it at a price they enter, which posts the held counts. Why: C3, and the count is kept for the call to the distributor.
+- **Finish is refused while any count is still pending.** Why: a short or over decision needs every count's stock change confirmed.
+- **The `offer`, `unit_cost_paid` and `quantity_left` lot fields are optional in Shopify.** The app still requires an offer and a cost on receiving lots. `quantity_left` is no longer used and is removed when the ledger is built. Why: Shopify can't require a field for only some entries, and opening lots have no offer.
+- **The setup script now upgrades existing definitions:** it adds missing fields and updates a field's required flag and validations to match the spec. It never deletes a field or changes a field's type; a type difference stops it. Why: stores that ran an earlier setup already have the older definitions, and setup must bring them up to date without anyone editing them by hand.
+- **The app asks for `write_files`** from this PR on, for the first scans and received record PDFs. A store accepts it the next time the app is opened.
+
 ## 2026-12-14
 
 - **AI reading is the main invoice reader; the template reader is optional.** The recommended default model is Claude Haiku (`claude-haiku-5-5`), set in deployment config. When AI reading fails (no API key, an outage, an error), the Import invoice screen shows the error and offers Retry or entering the sheet by hand; it does not fall back to another reader. The template reader stays an optional local tool: for accuracy checks, and for a deployment that has written templates for its distributors and wants to load their `.json` output. It is still not deployed. Why: a deployment's accuracy test on hand-checked scans found Haiku as accurate as Sonnet (every line exact) at about 1/14 of the cost (about $0.002 an invoice), and more accurate than the template reader; and a new installer has no templates, so the template reader can't serve as everyone's fallback.
