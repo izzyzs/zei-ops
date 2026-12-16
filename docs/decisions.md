@@ -18,6 +18,11 @@ The first receiving PR (spec and setup) writes the receiving design decided Dec 
 - **The setup script now upgrades existing definitions:** it adds missing fields and updates a field's required flag and validations to match the spec. It never deletes a field or changes a field's type; a type difference stops it. Why: stores that ran an earlier setup already have the older definitions, and setup must bring them up to date without anyone editing them by hand.
 - **The app asks for `write_files`** from this PR on, for the first scans and received record PDFs. A store accepts it the next time the app is opened.
 
+Also decided Dec 15, from a discussion on how much checking the build needs:
+
+- **Backups before go-live.** Point-in-time restore plus a nightly `pg_dump` stored with a different provider, a nightly JSON export of the app's metaobjects, a product and inventory snapshot just before the opening step, and one restore test before go-live. Why: the ledger's adjustment reasons and cost history exist only in Postgres, and a rebuild (L5) needs them; Shopify has no undo for metaobject entries; and go-live is the first bulk write of Cost per item, which only the snapshot can undo.
+- **Go-live checks.** The opening step is rehearsed at the store's real catalog size on a development store; the nightly check alerts the owner on any mismatch or missed run; costs are spot-checked against paper invoices for the first weeks; and a PR that changes an invariant test says so in its first line. Why: hand testing covers each feature as it's built, but after go-live nothing tests continuously, and the nightly check compares quantities only.
+
 ## 2026-12-14
 
 - **AI reading is the main invoice reader; the template reader is optional.** The recommended default model is Claude Haiku (`claude-haiku-5-5`), set in deployment config. When AI reading fails (no API key, an outage, an error), the Import invoice screen shows the error and offers Retry or entering the sheet by hand; it does not fall back to another reader. The template reader stays an optional local tool: for accuracy checks, and for a deployment that has written templates for its distributors and wants to load their `.json` output. It is still not deployed. Why: a deployment's accuracy test on hand-checked scans found Haiku as accurate as Sonnet (every line exact) at about 1/14 of the cost (about $0.002 an invoice), and more accurate than the template reader; and a new installer has no templates, so the template reader can't serve as everyone's fallback.
@@ -109,5 +114,6 @@ The first receiving PR (spec and setup) writes the receiving design decided Dec 
 
 ## Open
 
+- Where backups are stored and how the nightly-check alert is sent (each deployment chooses; to be settled before the first go-live).
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
 - Unit cost rules: whether unit cost includes shipping and invoice discounts, and how free goods are handled.
