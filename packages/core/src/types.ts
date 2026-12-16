@@ -35,6 +35,10 @@ export interface Receipt {
   costFactor: string;
   lines: ReceiptLine[];
   pagesDone: PageDone[];
+  /** The delivery stamp, as written on the paper at the door. */
+  stamp?: DeliveryStamp;
+  /** The first-scan file, as the adapter names it. Opaque to core. */
+  firstScanFile?: string;
   status: "open" | "finished";
   startedBy: string;
   startedAt: string; // ISO date-time
@@ -54,6 +58,13 @@ export interface ReceiptLine {
   lineTotal?: string | null;
   /** The matched product. Null for a line skipped at review. */
   itemId: string | null;
+}
+
+export interface DeliveryStamp {
+  boxes?: number;
+  deliveryService?: string;
+  receivedBy?: string;
+  date?: string; // YYYY-MM-DD
 }
 
 export interface PageDone {

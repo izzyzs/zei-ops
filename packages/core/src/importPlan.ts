@@ -23,6 +23,8 @@ export interface InvoiceLine {
   unit_cost: string | null;
   line_total: string | null;
   confidence: number;
+  /** Where the line was read. Receiving shows the page next to each line. */
+  source?: { page: number } | null;
 }
 
 export interface InvoiceResult {
