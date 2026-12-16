@@ -388,8 +388,8 @@ If units appear for a product that has no lot at all, they are held with no cost
 **Keeping it in sync**
 
 - **Bookmark pull.** The app asks Shopify for every order and refund updated since its bookmark, applies them, then moves the bookmark forward. It runs whenever the app is awake (each webhook wakes it) and at least hourly from a scheduled machine. Each order line and refund line is applied once (keyed by its Shopify ID), so webhooks, pulls and retries can overlap safely. Webhooks (`orders/create`, `orders/cancelled`, `refunds/create`) only make it faster.
-- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads every product's on-hand count in one bulk query, compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`.
-- **Rebuild.** Lots, orders and refunds stay in Shopify, and adjustment reasons are kept in the ledger, so the ledger can be rebuilt from go-live and come out the same (invariant L5). The database is still backed up, because the adjustment reasons live only there.
+- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads every product's on-hand count in one bulk query, compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`. If it finds any mismatch, or doesn't run, it alerts the owner named in deployment config.
+- **Rebuild.** Lots, orders and refunds stay in Shopify, and adjustment reasons are kept in the ledger, so the ledger can be rebuilt from go-live and come out the same (invariant L5). The database is still backed up, because the adjustment reasons live only there (see Backups and go-live checks).
 
 **Cost per item in Shopify.** The app keeps each product's "Cost per item" equal to the unit cost of its oldest lot with units left. It writes it only when that changes: when a lot runs out, or when a delivery arrives for a product that had none left (`inventoryItemUpdate`). Shopify saves the cost on every sale, so its own profit report stays close to FIFO. The two differ only when a sale spans two lots, or in the short gap before the update. At go-live this also gives products with no cost the estimated cost of their opening lot, flagged as an estimate.
 
@@ -402,6 +402,29 @@ If units appear for a product that has no lot at all, they are held with no cost
 - When the nightly check last ran and how many mismatches it found. If it hasn't run, the page says so.
 - **Starts at go-live**. The page shows FIFO margins from go-live on and says so. Margins for sales before go-live are read in Shopify's own profit report, which uses the "Cost per item" saved on each sale. The app imports no sales from before go-live, so it doesn't need `read_all_orders`.
 - **Lot cost edited after some of it sold**: the ledger re-costs those sales. When the pull sees a lot's unit cost change, it updates the cost on every ledger entry that used that lot, in one database update, and records a cost-change entry (lot, old cost, new cost, when). If that lot is the oldest with units left, Cost per item is updated too. Shopify's own report keeps the old cost for those sales, so the two differ there. This also keeps a rebuild from go-live (L5) giving the same costs.
+
+## Backups and go-live checks
+
+All of this is in place before a store goes live, except the snapshot, which is taken just before the opening step.
+
+**What is backed up**
+
+| What | Why | How |
+| --- | --- | --- |
+| The app's Postgres database (cost ledger and the request form's staff list) | Adjustment reasons, cost-change history, which lot each sale used, the order bookmark and the staff list exist only here. A rebuild from go-live (L5) needs the adjustment reasons | The host's point-in-time restore, plus a nightly `pg_dump` stored with a different provider |
+| The app's metaobjects: distributors, offers, receipts, lots, counts, requests and order plans | Shopify has no undo for metaobject entries, so a faulty bulk write (for example to offer prices) can't be reversed without a copy | A nightly export to JSON (bulk query), stored with the database dumps |
+| A one-time snapshot just before go-live: Shopify's product export (with Cost per item) and inventory export, for every product | Go-live is the first time the app writes Cost per item in bulk. This snapshot is the only way to undo that | Exported from Admin just before the opening step and kept with the backups |
+
+Not backed up, because they can be rebuilt: Shopify sessions, the catalog search copy, and code and config (in git). Secrets are kept in a password manager as well as on the host.
+
+**Restore test.** Before go-live, one nightly dump is restored into a fresh database and the app is run against it: the ledger's balances and entries must match the original.
+
+**Go-live checks**
+
+- **Rehearsal at full size.** The opening step is run on a development store at the store's real catalog size and timed. It must make no inventory change, and the first nightly check after it must find no mismatches.
+- **The nightly check alerts the owner** whenever it finds a mismatch or doesn't run.
+- **Cost spot-checks for the first weeks.** A few products with lots from receiving are checked each week: the ledger's lot cost against the paper invoice, and Shopify's Cost per item against the ledger. The nightly check compares quantities only, so a wrong cost with the right count would otherwise go unnoticed.
+- **Invariant test changes are flagged.** A PR that changes an invariant test says so in its first line.
 
 ## Adjust stock screen
 
