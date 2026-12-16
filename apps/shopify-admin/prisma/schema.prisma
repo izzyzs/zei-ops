@@ -32,3 +32,20 @@ model Session {
   refreshToken        String?
   refreshTokenExpires DateTime?
 }
+
+// The cost ledger's side of each Receive stock change (L2): written pending
+// before Shopify changes stock, with the same key, and confirmed after.
+// Lot balances, sales and the nightly check come with the ledger build.
+model LedgerEntry {
+  key       String   @id
+  shop      String
+  itemId    String
+  lotHandle String
+  delta     Int
+  reason    String
+  status    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now())
+
+  @@index([shop, status])
+}

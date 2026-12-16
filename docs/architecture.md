@@ -124,7 +124,7 @@ One per invoice line received, and the unit of FIFO cost. A line's lot is create
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
 | `label` | single_line_text_field | Yes | Set automatically |
-| `receipt` | metaobject_reference → receipt | No | Required by the app on receiving lots; empty on opening lots |
+| `receipt` | metaobject_reference → receipt | No | Required by the app on receiving lots; empty on opening lots. Admin-filterable |
 | `line_number` | number_integer | No | Invoice line number. Empty for a product not on the invoice |
 | `page` | number_integer | No | Invoice page the line is on |
 | `variant` | variant_reference | Yes | |
@@ -163,8 +163,8 @@ One per count entry: "this box has 6". Each count changes stock once, and its ha
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
 | `label` | single_line_text_field | Yes | Set automatically |
-| `receipt` | metaobject_reference → receipt | Yes | |
-| `lot` | metaobject_reference → receiving_lot | Yes | |
+| `receipt` | metaobject_reference → receipt | Yes | Admin-filterable |
+| `lot` | metaobject_reference → receiving_lot | Yes | Admin-filterable |
 | `kind` | single_line_text_field | Yes | Choices: count, correction. A count adds stock with reason `received`; a correction fixes a mistyped count and lowers stock with reason `correction` |
 | `quantity` | number_integer | Yes | Positive for a count. Negative for a correction, and never more than the count it corrects |
 | `corrects` | single_line_text_field | No | Corrections only: the handle of the count being corrected |
@@ -272,7 +272,7 @@ A line short but charged in full keeps the invoice price as its unit cost until 
 | 2 | `metaobjectUpsert` (receiving_count, by handle) | Writes the count with status pending (held for a product not on the invoice, which stops here) |
 | 2a | Ledger | Writes the count's entry, and the shelf-count adjust entry if there is one, as pending, with the same keys as steps 2b and 3, before Shopify changes anything (L2); moved ahead of the shelf-count change Dec 16 |
 | 2b | `inventoryAdjustQuantities` with `@idempotent(key: count-<lot handle>)`, only if a shelf count was entered and differs | Changes on-hand by `shelf_count − on_hand_before`, with reason `correction` (more on the shelf) or `shrinkage` (less), and the lot's ID as the reference |
-| 3 | `inventoryAdjustQuantities` with `@idempotent(key: <count handle>)` | Changes `available` at the store location set in config by the count's quantity: reason `received` for a count, `correction` for a correction. The count's ID is the reference |
+| 3 | `inventoryAdjustQuantities` with `@idempotent(key: <count handle>)` | Changes `available` at the store location set in config (`ZEI_OPS_LOCATION`, or the store's only location) by the count's quantity: reason `received` for a count, `correction` for a correction. The count's handle is the reference (`gid://zei-ops/ReceivingCount/<handle>`) |
 | 4 | `metaobjectUpdate` (receiving_count) | Sets the count's status to posted |
 | 4a | `metaobjectUpdate` (receiving_lot) | Sets `quantity_received` to the sum of the lot's posted counts (R5), and status checked when C1 holds (or back to open after a correction) |
 | 4b | Ledger, then `inventoryItemUpdate` if needed | Marks the step 2a entries confirmed. If the product had no units left before this count, sets Shopify's "Cost per item" to this lot's cost |
@@ -287,6 +287,8 @@ A line short but charged in full keeps the invoice price as its unit cost until 
 
 - If any step of a count fails, the count shows "Not saved" with a Retry button, and Retry repeats every step with the same count handle. Steps 1, 2, 4, 4a, 5 and 6 are upserts or set values, step 2b uses `count-<lot handle>` and step 3 the count handle as idempotency keys, so a retry never changes stock twice (R1, R3, R8).
 - A count left pending means its stock change may not have gone through. The receipt lists pending counts when it opens, and Finish is refused until they are posted.
+- Shopify recognizes an idempotency key for 24 hours only, so Retry refuses a count still pending after 23 hours and asks a person to check the product's stock history in Admin first.
+- Shopify's search can lag a write by a moment. The app reads invoice-line lots by handle, finds a lot's counts through search and through the ledger entries written before each stock change, and sets a lot's received quantity again from its counts if they disagree (R5).
 - Fixing a mistyped count is a correction count, saved the same way. Phase 1 has no other undo.
 
 ## Invoice import
