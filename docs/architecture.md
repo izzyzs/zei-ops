@@ -281,7 +281,7 @@ A line short but charged in full keeps the invoice price as its unit cost until 
 
 **What Price OK does:** upserts the line's lot (creating it if this is the first touch, with `quantity_received` 0) with `confirmed_price`, `price_confirmed_by`, `price_confirmed_at` and the new `unit_cost_paid`; then upserts the distributor's offer by handle (creating it if missing) with `unit_cost`, `price_date` = invoice date and `price_source` invoice, unless the offer has a newer `price_date` (O2); then marks the lot checked if C1 now holds. If the lot already has posted counts, the ledger re-costs them.
 
-**What Finish does:** sets each lot whose `quantity_received` differs from `quantity_invoiced` to short or over (C2), builds the completion report, makes the received record PDF and uploads it to Shopify Files, then sets the receipt's `received_record`, `finished_by`, `finished_at` and status finished. Each step is safe to repeat, so a failed Finish is simply pressed again. Finish is refused while any count is still pending.
+**What Finish does:** sets each invoice-line lot whose `quantity_received` differs from `quantity_invoiced` to short or over, leaving lots for products not on the invoice as not_on_invoice (C2), builds the completion report, makes the received record PDF and uploads it to Shopify Files, then sets the receipt's `received_record`, `finished_by`, `finished_at` and status finished. Each step is safe to repeat, so a failed Finish is simply pressed again. Finish is refused while any count is still pending.
 
 **Failure handling**
 

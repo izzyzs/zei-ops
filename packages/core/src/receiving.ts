@@ -41,15 +41,17 @@ export function isDecided(lot: ReceivingLot): boolean {
 /**
  * C1 and C2. While the receipt is open a lot is checked only when its price
  * is confirmed and it has received exactly what was invoiced; it is never
- * short or over. Once finished, a lot whose received quantity differs from the
- * invoiced one is short or over.
+ * short or over. Once finished, an invoice-line lot whose received quantity
+ * differs from the invoiced one is short or over. A lot for a product not on
+ * the invoice is always not_on_invoice.
  */
 export function lotStatus(lot: ReceivingLot, receiptStatus: Receipt["status"]): LotStatus {
+  // A product not on the invoice keeps saying so, open or finished (C2, reworded Dec 16).
+  if (!isOnInvoice(lot)) return "not_on_invoice";
   const matches = lot.quantityReceived === lot.quantityInvoiced;
   if (receiptStatus === "finished" && !matches) {
     return lot.quantityReceived < lot.quantityInvoiced ? "short" : "over";
   }
-  if (!isOnInvoice(lot)) return "not_on_invoice";
   return matches && lot.confirmedPrice ? "checked" : "open";
 }
 
