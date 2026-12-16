@@ -270,12 +270,12 @@ A line short but charged in full keeps the invoice price as its unit cost until 
 | --- | --- | --- |
 | 1 | `metaobjectUpsert` (receiving_lot, by handle), first count on a line only | Creates the line's lot with status open, `quantity_received` 0, `unit_cost_paid` from the read price (or the confirmed price, if already confirmed), plus `shelf_count` and `on_hand_before` if a shelf count was entered |
 | 2 | `metaobjectUpsert` (receiving_count, by handle) | Writes the count with status pending (held for a product not on the invoice, which stops here) |
-| 2a | `inventoryAdjustQuantities` with `@idempotent(key: count-<lot handle>)`, only if a shelf count was entered and differs | Changes on-hand by `shelf_count − on_hand_before`, with reason `correction` (more on the shelf) or `shrinkage` (less), and the lot's ID as the reference |
-| 2b | Ledger | Writes the count's entry, and the shelf-count adjust entry if there is one, as pending, with the same keys as steps 2a and 3 |
+| 2a | Ledger | Writes the count's entry, and the shelf-count adjust entry if there is one, as pending, with the same keys as steps 2b and 3, before Shopify changes anything (L2); moved ahead of the shelf-count change Dec 16 |
+| 2b | `inventoryAdjustQuantities` with `@idempotent(key: count-<lot handle>)`, only if a shelf count was entered and differs | Changes on-hand by `shelf_count − on_hand_before`, with reason `correction` (more on the shelf) or `shrinkage` (less), and the lot's ID as the reference |
 | 3 | `inventoryAdjustQuantities` with `@idempotent(key: <count handle>)` | Changes `available` at the store location set in config by the count's quantity: reason `received` for a count, `correction` for a correction. The count's ID is the reference |
 | 4 | `metaobjectUpdate` (receiving_count) | Sets the count's status to posted |
 | 4a | `metaobjectUpdate` (receiving_lot) | Sets `quantity_received` to the sum of the lot's posted counts (R5), and status checked when C1 holds (or back to open after a correction) |
-| 4b | Ledger, then `inventoryItemUpdate` if needed | Marks the step 2b entries confirmed. If the product had no units left before this count, sets Shopify's "Cost per item" to this lot's cost |
+| 4b | Ledger, then `inventoryItemUpdate` if needed | Marks the step 2a entries confirmed. If the product had no units left before this count, sets Shopify's "Cost per item" to this lot's cost |
 | 5 | `metafieldsSet` (variant) | Adds the offer and the lot to the variant's lists if they're missing |
 | 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this lot's cost and `cost_basis` to first_delivery, in Shopify and in the ledger's lot balance |
 
@@ -285,7 +285,7 @@ A line short but charged in full keeps the invoice price as its unit cost until 
 
 **Failure handling**
 
-- If any step of a count fails, the count shows "Not saved" with a Retry button, and Retry repeats every step with the same count handle. Steps 1, 2, 4, 4a, 5 and 6 are upserts or set values, step 2a uses `count-<lot handle>` and step 3 the count handle as idempotency keys, so a retry never changes stock twice (R1, R3, R8).
+- If any step of a count fails, the count shows "Not saved" with a Retry button, and Retry repeats every step with the same count handle. Steps 1, 2, 4, 4a, 5 and 6 are upserts or set values, step 2b uses `count-<lot handle>` and step 3 the count handle as idempotency keys, so a retry never changes stock twice (R1, R3, R8).
 - A count left pending means its stock change may not have gone through. The receipt lists pending counts when it opens, and Finish is refused until they are posted.
 - Fixing a mistyped count is a correction count, saved the same way. Phase 1 has no other undo.
 

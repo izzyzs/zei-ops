@@ -11,6 +11,8 @@
  * is still an open decision.
  */
 
+import { fromMicros, toMicros } from "./money";
+
 export interface CostLine {
   unitPrice: string; // as printed, e.g. "1.02"
   lineTotal: string | null; // amount charged on this invoice
@@ -23,24 +25,6 @@ export interface LandedCosts {
 }
 
 const SCALE = 1_000_000n;
-
-function toMicros(value: string): bigint {
-  const m = value.trim().match(/^(-?)(\d*)(?:\.(\d*))?$/);
-  if (!m) throw new Error(`Not a decimal amount: ${value}`);
-  const [, sign, whole = "", frac = ""] = m;
-  const micros = BigInt(whole || "0") * SCALE + BigInt((frac + "000000").slice(0, 6));
-  return sign ? -micros : micros;
-}
-
-function fromMicros(micros: bigint, decimals: number): string {
-  const unit = 10n ** BigInt(6 - decimals);
-  const negative = micros < 0n;
-  let abs = negative ? -micros : micros;
-  abs = (abs + unit / 2n) / unit; // round half up
-  const s = abs.toString().padStart(decimals + 1, "0");
-  const out = decimals ? `${s.slice(0, -decimals)}.${s.slice(-decimals)}` : s;
-  return negative && abs !== 0n ? `-${out}` : out;
-}
 
 export function landedUnitCosts(lines: CostLine[], freight: string | null, adjustments: string[]): LandedCosts {
   const linesTotal = lines.reduce((sum, l) => sum + (l.lineTotal ? toMicros(l.lineTotal) : 0n), 0n);
