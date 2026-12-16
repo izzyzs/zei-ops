@@ -72,10 +72,10 @@ describe("C2: short and over only at Finish", () => {
     expect(lotStatus(lot({ ...confirmed, quantityReceived: 14 }), "finished")).toBe("over");
     expect(lotStatus(lot({ ...confirmed, quantityReceived: 12 }), "finished")).toBe("checked");
   });
-  it("a product not on the invoice stays not_on_invoice while open, and is over once received and finished", () => {
-    const extra = lot({ lineNumber: undefined, quantityInvoiced: 0, quantityReceived: 2 });
+  it("a product not on the invoice stays not_on_invoice, open or finished, whatever was received", () => {
+    const extra = lot({ lineNumber: undefined, quantityInvoiced: 0, quantityReceived: 2, ...confirmed });
     expect(lotStatus(extra, "open")).toBe("not_on_invoice");
-    expect(lotStatus(extra, "finished")).toBe("over");
+    expect(lotStatus(extra, "finished")).toBe("not_on_invoice");
     expect(lotStatus({ ...extra, quantityReceived: 0 }, "finished")).toBe("not_on_invoice");
   });
 });
@@ -211,6 +211,7 @@ describe("Finish plan and completion report (C2)", () => {
       [4, "short", -3],
     ]);
     expect(plan.report.notOnInvoice).toEqual([{ itemId: "2001", lotHandle: extra.handle, received: 0, held: 2 }]);
+    expect(plan.report.discrepancies.some((d) => d.lineNumber === undefined)).toBe(false);
     expect(plan.report.priceChanges).toEqual([{ lineNumber: 2, readPrice: "4.00", confirmedPrice: "3.75", by: "Ben" }]);
     expect(plan.report.unconfirmedPrices).toEqual([4]);
     expect(plan.report.totals).toMatchObject({
@@ -221,6 +222,15 @@ describe("Finish plan and completion report (C2)", () => {
       valueInvoiced: "54.00",
       invoiceTotal: "54.00",
     });
+  });
+
+  it("a received product not on the invoice is listed under not on the invoice, never short or over", () => {
+    const got = { ...extra, quantityReceived: 3, confirmedPrice: { amount: "1.10", currencyCode: "USD" as const } };
+    const plan = planFinish(receipt, [got], new Map([[got.handle, [count({ handle: "rc-3", lotHandle: got.handle, quantity: 3 })]]]));
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.lots[0]!.status).toBe("not_on_invoice");
+    expect(plan.report.notOnInvoice).toEqual([{ itemId: "2001", lotHandle: got.handle, received: 3, held: 0 }]);
+    expect(plan.report.totals.unitsReceived).toBe(3);
   });
 
   it("no lot is short or over unless its count differs (property)", () => {
