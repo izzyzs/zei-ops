@@ -5,7 +5,7 @@ export type AdminGraphql = (query: string, variables?: Record<string, unknown>) 
 
 export type SetupReport = {
   created: string[];
-  /** Existing definitions brought up to date: fields added or changed. */
+  /** Existing definitions brought up to date: fields added, changed or removed. */
   updated: string[];
   existing: string[];
 };
@@ -103,12 +103,15 @@ function normalizeValidations(vs: { name: string; value: string }[]): string {
 /**
  * The field operations that bring an existing definition up to the spec:
  * create missing fields, update a field's required flag, validations or
- * admin filter. Never deletes a field; a type difference stops setup, since
- * Shopify can't change a field's type.
+ * admin filter, and delete the fields the data model lists as removed. Never
+ * deletes any other field; a type difference stops setup, since Shopify
+ * can't change a field's type.
  */
-function upgradeOps(type: string, want: FieldDef[], have: ExistingField[], ids: Map<string, string>) {
+function upgradeOps(type: string, want: FieldDef[], have: ExistingField[], ids: Map<string, string>, removed: string[] = []) {
   const byKey = new Map(have.map((f) => [f.key, f]));
   const ops: Record<string, unknown>[] = [];
+  // Only fields the data model has dropped, and only when they are there.
+  for (const key of removed) if (byKey.has(key)) ops.push({ delete: { key } });
   for (const f of want) {
     const input = fieldInput(f, ids);
     const cur = byKey.get(f.key);
@@ -144,8 +147,9 @@ function fail(what: string, errors: { message: string }[]) {
 /**
  * Creates whatever is missing and brings existing metaobject definitions up to
  * the spec (missing fields added; required flags, validations and admin
- * filters updated). Running it twice changes nothing. It never deletes a field
- * or a definition, and it stops on a field whose type differs.
+ * filters updated; fields listed as removed deleted). Running it twice changes
+ * nothing. It never deletes a definition or an unlisted field, and it stops on
+ * a field whose type differs.
  */
 export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
   const report: SetupReport = { created: [], updated: [], existing: [] };
@@ -155,7 +159,7 @@ export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
     const found = (await graphql(FIND_METAOBJECT, { type: def.type })).metaobjectDefinitionByType;
     if (found) {
       ids.set(def.type, found.id);
-      const ops = upgradeOps(def.type, def.fields, found.fieldDefinitions, ids);
+      const ops = upgradeOps(def.type, def.fields, found.fieldDefinitions, ids, def.removedFields);
       if (!ops.length) {
         report.existing.push(`metaobject:${def.type}`);
         continue;

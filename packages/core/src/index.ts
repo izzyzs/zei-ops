@@ -7,4 +7,4 @@ export * from "./importPlan";
 export * from "./money";
 export * from "./receiving";
 export * from "./receivingSave";
-export * from "./startReceipt";
+export * from "./quickAdd";

@@ -1,6 +1,6 @@
 /**
  * Receive stock on Shopify: the `receiving_lot` and `receiving_count`
- * metaobjects, the distributor's offer as Price OK writes it, the variant's
+ * metaobjects, the distributor's offer as each count writes it, the variant's
  * offer and lot lists (step 5), and the stock changes. The only place that
  * knows those field keys and the inventory mutation.
  *
@@ -12,13 +12,13 @@
  * Reads that filter by a field go through Shopify's search, which can lag a
  * write by a moment. So every record found by a search is read again by id,
  * whatever this store wrote itself in the same request is laid over the
- * results, invoice-line lots are read by their handles, and a lot's counts
+ * results, and a lot's counts
  * also include every count the cost ledger knows for it. Every count that
  * changed stock has a ledger entry under its handle, written before the
  * change (L2), so a lot is always summed from all of them (R5).
  */
 
-import { lotHandle as invoiceLotHandle, offerHandle } from "@zei-ops/core";
+import { offerHandle } from "@zei-ops/core";
 import type {
   CatalogItem,
   InventoryChange,
@@ -48,8 +48,8 @@ const FIELDS = `fields { key value reference { ... on Metaobject { handle } } }`
 // ---------------------------------------------------------------- lots
 
 export function lotLabel(lot: ReceivingLot, distributorName: string): string {
-  const where = lot.lineNumber !== undefined ? `line ${lot.lineNumber}` : `not on invoice · variant ${lot.itemId}`;
-  return [lot.dateReceived, distributorName, lot.invoiceNumber ? `INV ${lot.invoiceNumber}` : null, where].filter(Boolean).join(" · ");
+  const what = lot.vendorItemId ?? `variant ${lot.itemId}`;
+  return [lot.dateReceived, distributorName, lot.invoiceNumber ? `INV ${lot.invoiceNumber}` : null, what].filter(Boolean).join(" · ");
 }
 
 export interface LotRefs {
@@ -61,15 +61,12 @@ export interface LotRefs {
 export function lotFields(lot: ReceivingLot, refs: LotRefs) {
   if (lot.distributorHandle !== refs.distributor.handle) throw new Error(`Lot ${lot.handle} is not from ${refs.distributor.handle}`);
   if (lot.quantityReceived < 0 || !Number.isInteger(lot.quantityReceived)) throw new Error(`Lot ${lot.handle} would go below 0`); // R5
-  if (lot.source === "receiving" && !lot.unitCostPaid && lot.lineNumber !== undefined) {
-    throw new Error(`Lot ${lot.handle} has no unit cost`); // R5
-  }
+  if (lot.source === "receiving" && !lot.unitCostPaid) throw new Error(`Lot ${lot.handle} has no unit cost`); // R5
   const fields: { key: string; value: string }[] = [
     { key: "label", value: lotLabel(lot, refs.distributor.name) },
     { key: "variant", value: variantGid(lot.itemId) },
     { key: "distributor", value: refs.distributor.id },
     { key: "quantity_received", value: String(lot.quantityReceived) },
-    { key: "quantity_invoiced", value: String(lot.quantityInvoiced) },
     { key: "date_received", value: lot.dateReceived },
     { key: "received_by", value: lot.receivedBy },
     { key: "status", value: lot.status },
@@ -81,14 +78,9 @@ export function lotFields(lot: ReceivingLot, refs: LotRefs) {
   };
   add("receipt", refs.receiptId);
   add("offer", refs.offerId);
-  add("line_number", lot.lineNumber);
-  add("page", lot.page);
   add("vendor_item_id", lot.vendorItemId);
   add("invoice_number", lot.invoiceNumber);
-  if (lot.invoicePrice) add("invoice_price", money(lot.invoicePrice.amount));
-  if (lot.confirmedPrice) add("confirmed_price", money(lot.confirmedPrice.amount));
-  add("price_confirmed_by", lot.priceConfirmedBy);
-  add("price_confirmed_at", lot.priceConfirmedAt);
+  if (lot.enteredCost) add("entered_cost", money(lot.enteredCost.amount));
   if (lot.unitCostPaid) add("unit_cost_paid", money(lot.unitCostPaid.amount));
   add("shelf_count", lot.shelfCount);
   add("on_hand_before", lot.onHandBefore);
@@ -101,33 +93,27 @@ export function lotFromFields(handle: string, fields: FieldNode[]): ReceivingLot
   const int = (key: string) => (v(key) !== undefined ? Number(v(key)) : undefined);
   const distributorHandle = f.get("distributor")?.reference?.handle ?? "";
   const itemId = numericId(v("variant") ?? "");
-  const lineNumber = int("line_number");
   const vendorItemId = v("vendor_item_id");
-  // An invoice line's offer may not exist yet (Price OK creates it), so its handle comes from the line.
+  const source = (v("source") ?? "receiving") as ReceivingLot["source"];
+  // A receiving lot's offer may not exist yet (the count writes it after the lot), so its handle comes from the lot.
   const offer =
     f.get("offer")?.reference?.handle ??
-    (lineNumber !== undefined && distributorHandle && /^\d+$/.test(itemId) ? offerHandle(distributorHandle, { vendorItemId, itemId }) : undefined);
+    (source === "receiving" && distributorHandle && /^\d+$/.test(itemId) ? offerHandle(distributorHandle, { vendorItemId, itemId }) : undefined);
   return {
     handle,
     receiptHandle: f.get("receipt")?.reference?.handle,
-    lineNumber,
-    page: int("page"),
     itemId,
     distributorHandle,
     offerHandle: offer,
     vendorItemId,
-    quantityInvoiced: int("quantity_invoiced") ?? 0,
-    invoicePrice: readMoney(v("invoice_price")),
-    confirmedPrice: readMoney(v("confirmed_price")),
-    priceConfirmedBy: v("price_confirmed_by"),
-    priceConfirmedAt: v("price_confirmed_at"),
+    enteredCost: readMoney(v("entered_cost")),
     quantityReceived: int("quantity_received") ?? 0,
     unitCostPaid: readMoney(v("unit_cost_paid")),
     dateReceived: v("date_received") ?? "",
     invoiceNumber: v("invoice_number"),
     receivedBy: v("received_by") ?? "",
-    status: (v("status") ?? "open") as ReceivingLot["status"],
-    source: (v("source") ?? "receiving") as ReceivingLot["source"],
+    status: v("status") === "open" ? "open" : "closed",
+    source,
     costBasis: (v("cost_basis") ?? "invoice") as ReceivingLot["costBasis"],
     shelfCount: int("shelf_count"),
     onHandBefore: int("on_hand_before"),
@@ -136,8 +122,8 @@ export function lotFromFields(handle: string, fields: FieldNode[]): ReceivingLot
 
 // ---------------------------------------------------------------- counts
 
-export function countLabel(count: ReceivingCount, lot: Pick<ReceivingLot, "lineNumber" | "invoiceNumber" | "itemId">): string {
-  const where = lot.lineNumber !== undefined ? `line ${lot.lineNumber}` : `variant ${lot.itemId} (not on invoice)`;
+export function countLabel(count: ReceivingCount, lot: Pick<ReceivingLot, "vendorItemId" | "invoiceNumber" | "itemId">): string {
+  const where = lot.vendorItemId ?? `variant ${lot.itemId}`;
   const qty = count.quantity > 0 ? `+${count.quantity}` : String(count.quantity);
   return [lot.invoiceNumber ? `INV ${lot.invoiceNumber}` : null, where, qty, count.enteredBy].filter(Boolean).join(" · ");
 }
@@ -251,7 +237,7 @@ const quoted = (gid: string) => `"${gid.replace(/["\\]/g, "\\$&")}"`;
 
 export interface ReceivingRecords extends RecordStore {
   getReceipt(handle: string): Promise<StoredReceipt | null>;
-  /** Every count on the receipt, held ones included. */
+  /** Every count on the receipt. */
   countsForReceipt(receiptHandle: string): Promise<ReceivingCount[]>;
   /** The record's Shopify id, once read or written. */
   idOf(type: "receiving_lot" | "supplier_offer", handle: string): Promise<string | null>;
@@ -268,6 +254,8 @@ export interface ReceivingRecordsOptions {
   ledgerCounts?: (lotHandle: string) => Promise<string[]>;
   /** Handles of every count with a ledger entry on any lot whose handle starts with this prefix. */
   ledgerCountsByPrefix?: (lotHandlePrefix: string) => Promise<string[]>;
+  /** Handles of every lot with a ledger entry whose handle starts with this prefix. */
+  ledgerLotsByPrefix?: (lotHandlePrefix: string) => Promise<string[]>;
 }
 
 export function receivingRecords(
@@ -332,7 +320,7 @@ export function receivingRecords(
     },
     async upsertLot(lot) {
       const receiptId = lot.receiptHandle ? await need("receipt", lot.receiptHandle) : undefined;
-      // The offer exists once an import or Price OK wrote it; until then the lot is linked on its next write.
+      // The offer exists once an import or a count wrote it; until then the lot is linked on its next write.
       const offerId = lot.offerHandle ? ((await idOf("supplier_offer", lot.offerHandle)) ?? undefined) : undefined;
       const id = await upsert(graphql, "receiving_lot", lot.handle, lotFields(lot, { distributor, receiptId, offerId }));
       ids.set(`receiving_lot:${lot.handle}`, id);
@@ -346,14 +334,16 @@ export function receivingRecords(
     async lotsForReceipt(receiptHandle) {
       const receipt = await store.getReceipt(receiptHandle);
       if (!receipt) return [];
-      // Invoice-line lots by handle, which is always current; lots for products not on the invoice by search.
-      const lineHandles = receipt.lines.map((l) => invoiceLotHandle(receipt.distributorHandle, receipt.invoiceNumber, l.lineNumber));
-      const [lines, searched] = await Promise.all([
-        byHandles(graphql, "receiving_lot", lineHandles),
+      // By search, then by the handles of every lot the ledger knows for this invoice, so a lag can't hide one.
+      const prefix = `lot-${receiptHandle.slice("receipt-".length)}-v`;
+      const [searched, known] = await Promise.all([
         search(graphql, "receiving_lot", `fields.receipt:${quoted(receipt.id)}`),
+        options.ledgerLotsByPrefix ? options.ledgerLotsByPrefix(prefix) : Promise.resolve([]),
       ]);
-      const found = new Map([...searched, ...lines].map((n) => [n.handle, lotOf(n)]));
-      return overlay([...found.values()], writtenLots, (l) => l.receiptHandle === receiptHandle).map((l) => structuredClone(l));
+      const have = new Set(searched.map((n) => n.handle));
+      const missing = known.filter((h) => !have.has(h) && !writtenLots.has(h));
+      const found = [...searched, ...(await byHandles(graphql, "receiving_lot", missing))].map(lotOf);
+      return overlay(found, writtenLots, (l) => l.receiptHandle === receiptHandle).map((l) => structuredClone(l));
     },
     async upsertCount(count) {
       const lot = (await store.getLot(count.lotHandle)) ?? null;

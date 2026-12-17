@@ -1,84 +1,49 @@
 /**
- * The `receipt` metaobject: one per invoice received. The only place that
- * knows its field keys and the shape of its `lines` json. Every write is an
- * upsert by handle (`receipt-{distributor}-{invoice number}`), so the same
- * invoice can only ever have one receipt.
+ * The `receipt` metaobject: one per invoice received (simplified Dec 16). The
+ * only place that knows its field keys and the shape of its `history` json.
+ * Every write is an upsert by handle (`receipt-{distributor}-{invoice number}`),
+ * so the same invoice can only ever have one receipt.
  */
 
-import type { Receipt, ReceiptLine, RecordStore } from "@zei-ops/core";
+import type { HistoryEntry, Receipt, RecordStore } from "@zei-ops/core";
 import { variantGid, type DistributorRecord } from "./offers";
 import type { AdminGraphql } from "./setup/runSetup";
-
-const numericId = (gid: string) => gid.slice(gid.lastIndexOf("/") + 1);
 
 /** Shopify's limit on a json field. */
 const JSON_LIMIT = 128 * 1024;
 
-/** The `lines` field: the cost factor with the invoice's lines as read and reviewed. */
-interface LinesJson {
-  version: 1;
-  cost_factor: string;
-  lines: {
-    line_number: number;
-    page: number | null;
-    vendor_item_id: string | null;
-    description: string;
-    quantity_invoiced: number;
-    price: string | null;
-    line_total: string | null;
-    variant: string | null;
-  }[];
-}
-
-export function receiptLabel(r: Pick<Receipt, "invoiceNumber" | "invoiceDate" | "startedAt">, distributorName: string): string {
-  return `${distributorName} · INV ${r.invoiceNumber} · ${r.invoiceDate ?? r.startedAt.slice(0, 10)}`;
+export function receiptLabel(r: Pick<Receipt, "invoiceNumber" | "invoiceDate">, distributorName: string): string {
+  return `${distributorName} · INV ${r.invoiceNumber} · ${r.invoiceDate}`;
 }
 
 const money = (amount: string) => JSON.stringify({ amount, currency_code: "USD" });
+const readMoney = (value: string | undefined) =>
+  value ? { amount: Number(JSON.parse(value).amount).toFixed(2), currencyCode: "USD" as const } : undefined;
 
 export function receiptFields(r: Receipt, distributor: DistributorRecord) {
   if (r.distributorHandle !== distributor.handle) throw new Error(`Receipt ${r.handle} is not from ${distributor.handle}`);
-  const lines: LinesJson = {
-    version: 1,
-    cost_factor: r.costFactor,
-    lines: r.lines.map((l) => ({
-      line_number: l.lineNumber,
-      page: l.page ?? null,
-      vendor_item_id: l.vendorItemId ?? null,
-      description: l.description,
-      quantity_invoiced: l.quantityInvoiced,
-      price: l.price,
-      line_total: l.lineTotal ?? null,
-      variant: l.itemId ? variantGid(l.itemId) : null,
-    })),
-  };
-  const linesValue = JSON.stringify(lines);
-  if (new TextEncoder().encode(linesValue).length > JSON_LIMIT) {
-    throw new Error(`This invoice has too many lines to keep on one receipt (${r.lines.length}).`);
+  const history = JSON.stringify(r.history);
+  if (new TextEncoder().encode(history).length > JSON_LIMIT) {
+    throw new Error(`Invoice ${r.invoiceNumber} has too much history to keep on one receipt.`);
   }
-
   const fields: { key: string; value: string }[] = [
     { key: "label", value: receiptLabel(r, distributor.name) },
     { key: "distributor", value: distributor.id },
     { key: "invoice_number", value: r.invoiceNumber },
+    { key: "invoice_date", value: r.invoiceDate },
     { key: "started_by", value: r.startedBy },
     { key: "started_at", value: r.startedAt },
-    { key: "lines", value: linesValue },
-    { key: "pages_done", value: JSON.stringify(r.pagesDone) },
     { key: "status", value: r.status },
+    { key: "history", value: history },
   ];
-  const add = (key: string, value: string | number | undefined) => {
-    if (value !== undefined && value !== "") fields.push({ key, value: String(value) });
+  const add = (key: string, value: string | undefined) => {
+    if (value !== undefined && value !== "") fields.push({ key, value });
   };
-  add("invoice_date", r.invoiceDate);
-  if (r.invoiceTotal) add("invoice_total", money(r.invoiceTotal.amount));
-  add("boxes", r.stamp?.boxes);
-  add("delivery_service", r.stamp?.deliveryService);
-  add("stamp_received_by", r.stamp?.receivedBy);
-  add("stamp_date", r.stamp?.date);
   add("first_scan", r.firstScanFile);
-  add("finished_by", r.finishedBy);
-  add("finished_at", r.finishedAt);
+  if (r.freight) add("freight", money(r.freight.amount));
+  if (r.invoiceDiscount) add("invoice_discount", money(r.invoiceDiscount.amount));
+  add("closed_by", r.closedBy);
+  add("closed_at", r.closedAt);
   return fields;
 }
 
@@ -97,43 +62,23 @@ export interface StoredReceipt extends Receipt {
 export function receiptFromFields(id: string, handle: string, fields: FieldNode[]): StoredReceipt {
   const f = new Map(fields.map((x) => [x.key, x]));
   const v = (key: string) => f.get(key)?.value ?? undefined;
-  const lines: LinesJson = JSON.parse(v("lines") ?? '{"version":1,"cost_factor":"1.000000","lines":[]}');
-  const total = v("invoice_total") ? JSON.parse(v("invoice_total")!) : null;
-  const stamp = {
-    boxes: v("boxes") !== undefined ? Number(v("boxes")) : undefined,
-    deliveryService: v("delivery_service"),
-    receivedBy: v("stamp_received_by"),
-    date: v("stamp_date"),
-  };
+  const status = v("status") === "closed" ? "closed" : "open";
   return {
     id,
     handle,
     distributorHandle: f.get("distributor")?.reference?.handle ?? "",
     invoiceNumber: v("invoice_number") ?? "",
-    invoiceDate: v("invoice_date"),
-    invoiceTotal: total ? { amount: Number(total.amount).toFixed(2), currencyCode: "USD" } : undefined,
-    costFactor: lines.cost_factor,
-    lines: lines.lines.map(
-      (l): ReceiptLine => ({
-        lineNumber: l.line_number,
-        page: l.page ?? undefined,
-        vendorItemId: l.vendor_item_id ?? undefined,
-        description: l.description,
-        quantityInvoiced: l.quantity_invoiced,
-        price: l.price,
-        lineTotal: l.line_total,
-        itemId: l.variant ? numericId(l.variant) : null,
-      }),
-    ),
-    pagesDone: v("pages_done") ? JSON.parse(v("pages_done")!) : [],
-    stamp: Object.values(stamp).some((x) => x !== undefined) ? stamp : undefined,
+    invoiceDate: v("invoice_date") ?? "",
     firstScanFile: v("first_scan"),
     firstScanUrl: f.get("first_scan")?.reference?.url ?? undefined,
-    status: (v("status") ?? "open") as Receipt["status"],
+    freight: readMoney(v("freight")),
+    invoiceDiscount: readMoney(v("invoice_discount")),
+    status,
     startedBy: v("started_by") ?? "",
     startedAt: v("started_at") ?? "",
-    finishedBy: v("finished_by"),
-    finishedAt: v("finished_at"),
+    closedBy: v("closed_by"),
+    closedAt: v("closed_at"),
+    history: v("history") ? (JSON.parse(v("history")!) as HistoryEntry[]) : [],
   };
 }
 
@@ -195,22 +140,28 @@ const LOTS = `#graphql
   query LotsForInvoice($query: String!, $after: String) {
     metaobjects(type: "receiving_lot", first: 250, after: $after, query: $query) {
       pageInfo { hasNextPage endCursor }
-      nodes { handle status: field(key: "status") { value } }
+      nodes { handle quantity: field(key: "quantity_received") { value } }
     }
   }`;
 
-/** How many of the receipt's invoice lines are checked (C1), from its lots. */
-export async function checkedLineCount(graphql: AdminGraphql, receipt: Pick<Receipt, "handle" | "invoiceNumber">): Promise<number> {
-  const prefix = `lot-${receipt.handle.slice("receipt-".length)}-`;
+/** Products received on the invoice so far and their units, from its lots (for the open-invoices list). */
+export async function receivedSoFar(
+  graphql: AdminGraphql,
+  receipt: Pick<Receipt, "handle" | "invoiceNumber">,
+): Promise<{ products: number; units: number }> {
+  // Every lot of the receipt has the handle `lot-{distributor}-{invoice}-v{variant id}`.
+  const prefix = `lot-${receipt.handle.slice("receipt-".length)}-v`;
   const query = `fields.invoice_number:"${receipt.invoiceNumber.replace(/["\\]/g, "\\$&")}"`;
-  let checked = 0;
+  let products = 0;
+  let units = 0;
   for (let after: string | null = null; ; ) {
     const page: any = (await graphql(LOTS, { query, after })).metaobjects;
     for (const n of page.nodes) {
-      const rest = n.handle.startsWith(prefix) ? n.handle.slice(prefix.length) : "";
-      if (/^\d+$/.test(rest) && n.status?.value === "checked") checked++;
+      if (!n.handle.startsWith(prefix) || !/^\d+$/.test(n.handle.slice(prefix.length))) continue;
+      products++;
+      units += Number(n.quantity?.value ?? 0);
     }
-    if (!page.pageInfo.hasNextPage) return checked;
+    if (!page.pageInfo.hasNextPage) return { products, units };
     after = page.pageInfo.endCursor;
   }
 }

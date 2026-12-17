@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { startReceipt } from "@zei-ops/core";
+import { openInvoice, type RecordStore } from "@zei-ops/core";
 import { acmeReceipt } from "../../core/src/testing/receiptFixture";
 import type { DistributorRecord } from "./offers";
-import { checkedLineCount, getReceipt, listReceipts, receiptFields, receiptStore } from "./receipts";
+import { getReceipt, listReceipts, receiptFields, receiptStore, receivedSoFar } from "./receipts";
 import { uploadFile } from "./files";
 import type { AdminGraphql } from "./setup/runSetup";
 
@@ -43,10 +43,10 @@ function fakeStore() {
           metaobjects: {
             pageInfo: { hasNextPage: false, endCursor: null },
             nodes: [
-              { handle: "lot-acme-wholesale-88213-1", status: { value: "checked" } },
-              { handle: "lot-acme-wholesale-88213-2", status: { value: "open" } },
-              { handle: "lot-acme-wholesale-88213-x1009", status: { value: "not_on_invoice" } },
-              { handle: "lot-northside-88213-1", status: { value: "checked" } },
+              { handle: "lot-acme-wholesale-88213-v1001", quantity: { value: "12" } },
+              { handle: "lot-acme-wholesale-88213-v1002", quantity: { value: "6" } },
+              { handle: "lot-acme-wholesale-88213-1", quantity: { value: "9" } },
+              { handle: "lot-northside-88213-v1001", quantity: { value: "4" } },
             ],
           },
         };
@@ -60,7 +60,15 @@ function fakeStore() {
 describe("receipt records", () => {
   it("writes every field the spec lists and reads the same receipt back", async () => {
     const { graphql } = fakeStore();
-    const r = acmeReceipt({ stamp: { boxes: 2, deliveryService: "UPS", receivedBy: "Ana", date: "2026-12-15" }, firstScanFile: "gid://shopify/GenericFile/9" });
+    const r = acmeReceipt({
+      firstScanFile: "gid://shopify/GenericFile/9",
+      status: "closed",
+      freight: { amount: "5.40", currencyCode: "USD" },
+      invoiceDiscount: { amount: "1.00", currencyCode: "USD" },
+      closedBy: "Ben",
+      closedAt: "2026-12-16T10:00:00Z",
+      history: [{ what: "close", freight: "5.40", invoiceDiscount: "1.00", by: "Ben", at: "2026-12-16T10:00:00Z" }],
+    });
     await receiptStore(graphql, acme).upsertReceipt(r);
     const back = await getReceipt(graphql, r.handle);
     const { id, firstScanUrl, ...rest } = back!;
@@ -68,26 +76,26 @@ describe("receipt records", () => {
     expect(firstScanUrl).toBe("https://cdn/x.pdf");
   });
 
-  it("keeps matched products as variant references inside the lines json, and labels the receipt", () => {
+  it("labels the receipt and leaves empty fields out", () => {
     const fields = new Map(receiptFields(acmeReceipt(), acme).map((f) => [f.key, f.value]));
     expect(fields.get("label")).toBe("Acme Wholesale · INV 88213 · 2026-12-10");
-    const lines = JSON.parse(fields.get("lines")!);
-    expect(lines.cost_factor).toBe("1.000000");
-    expect(lines.lines[0]).toMatchObject({ line_number: 1, page: 1, variant: "gid://shopify/ProductVariant/1001" });
-    expect(fields.get("invoice_total")).toBe('{"amount":"54.00","currency_code":"USD"}');
-    expect(fields.has("boxes")).toBe(false);
+    expect(fields.get("invoice_date")).toBe("2026-12-10");
+    expect(fields.get("history")).toBe("[]");
+    expect(fields.has("freight")).toBe(false);
+    expect(fields.has("closed_by")).toBe(false);
   });
 
   it("refuses a receipt for another distributor", () => {
     expect(() => receiptFields(acmeReceipt({ distributorHandle: "northside" }), acme)).toThrow();
   });
 
-  it("starting an invoice that already has a receipt opens it and writes nothing", async () => {
+  it("opening an invoice that already has a receipt opens it and writes nothing", async () => {
     const { graphql, calls } = fakeStore();
-    const store = receiptStore(graphql, acme);
-    await startReceipt(store, acmeReceipt({ startedBy: "Ben" }));
+    const store = receiptStore(graphql, acme) as RecordStore;
+    const open = { distributorHandle: "acme-wholesale", invoiceNumber: "88213", invoiceDate: "2026-12-10", at: "t" };
+    await openInvoice(store, { ...open, by: "Ben" });
     calls.length = 0;
-    const again = await startReceipt(store, acmeReceipt({ startedBy: "Ana" }));
+    const again = await openInvoice(store, { ...open, by: "Ana" });
     expect(again.existed).toBe(true);
     expect(again.receipt.startedBy).toBe("Ben");
     expect(calls).toEqual(["ReceiptByHandle"]);
@@ -97,14 +105,14 @@ describe("receipt records", () => {
     const { graphql } = fakeStore();
     const store = receiptStore(graphql, acme);
     await store.upsertReceipt(acmeReceipt());
-    await store.upsertReceipt(acmeReceipt({ handle: "receipt-acme-wholesale-90001", invoiceNumber: "90001", status: "finished" }));
+    await store.upsertReceipt(acmeReceipt({ handle: "receipt-acme-wholesale-90001", invoiceNumber: "90001", status: "closed" }));
     expect((await listReceipts(graphql, "open")).map((r) => r.handle)).toEqual(["receipt-acme-wholesale-88213"]);
-    expect((await listReceipts(graphql, "finished")).map((r) => r.handle)).toEqual(["receipt-acme-wholesale-90001"]);
+    expect((await listReceipts(graphql, "closed")).map((r) => r.handle)).toEqual(["receipt-acme-wholesale-90001"]);
   });
 
-  it("counts only this receipt's checked invoice lines", async () => {
+  it("sums only this receipt's lots for products received so far", async () => {
     const { graphql } = fakeStore();
-    expect(await checkedLineCount(graphql, acmeReceipt())).toBe(1);
+    expect(await receivedSoFar(graphql, acmeReceipt())).toEqual({ products: 2, units: 18 });
   });
 });
 

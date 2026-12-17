@@ -1,8 +1,9 @@
 /**
  * Store setup (build step 2): the metaobject definitions and the two variant
  * metafield definitions from docs/architecture.md, Data model. The receiving
- * records (`receipt`, `receiving_count`) and the per-line lot fields were added
- * by the first receiving PR (Dec 15); runSetup adds them to existing stores.
+ * records (`receipt`, `receiving_count`) were added Dec 15 and simplified
+ * Dec 16 (receiving keeps the paper flow); runSetup brings existing stores up
+ * to date, and deletes only the fields listed in `removedFields`.
  *
  * Merchant-owned (no `$app:` prefix), which Shopify makes read-write in Admin
  * by default (it refuses an explicit admin access setting), so the records
@@ -33,6 +34,11 @@ export type MetaobjectDef = {
   name: string;
   displayNameKey: string;
   fields: FieldDef[];
+  /**
+   * Fields no longer in the data model. runSetup deletes these, and only
+   * these, from an existing definition (with any values stored in them).
+   */
+  removedFields?: string[];
 };
 
 export type VariantMetafieldDef = {
@@ -100,22 +106,20 @@ export const METAOBJECTS: MetaobjectDef[] = [
       { key: "label", name: "Label", type: "single_line_text_field", required: true },
       { key: "distributor", name: "Distributor", type: "metaobject_reference", ref: "distributor", required: true },
       { key: "invoice_number", name: "Invoice number", type: "single_line_text_field", required: true, adminFilterable: true },
-      { key: "invoice_date", name: "Invoice date", type: "date" },
-      { key: "invoice_total", name: "Invoice total", type: "money" },
-      { key: "boxes", name: "Boxes", type: "number_integer", min: 0, description: "Delivery stamp: number of boxes" },
-      { key: "delivery_service", name: "Delivery service", type: "single_line_text_field", description: "Delivery stamp: who delivered" },
-      { key: "stamp_received_by", name: "Received at the door by", type: "single_line_text_field", description: "Delivery stamp" },
-      { key: "stamp_date", name: "Stamp date", type: "date", description: "Delivery stamp" },
-      { key: "started_by", name: "Started by", type: "single_line_text_field", required: true },
-      { key: "started_at", name: "Started at", type: "date_time", required: true },
-      { key: "first_scan", name: "First scan", type: "file_reference", description: "The invoice as it arrived (PDF)" },
-      { key: "lines", name: "Invoice lines", type: "json", required: true, description: "The invoice lines as read and reviewed" },
-      { key: "pages_done", name: "Pages done", type: "json", description: "Page, staff name and time for each page marked done" },
-      { key: "status", name: "Status", type: "single_line_text_field", required: true, choices: ["open", "finished"], adminFilterable: true },
-      { key: "finished_by", name: "Finished by", type: "single_line_text_field" },
-      { key: "finished_at", name: "Finished at", type: "date_time" },
-      { key: "received_record", name: "Received record", type: "file_reference", description: "Latest received record PDF" },
-      { key: "corrections", name: "Corrections", type: "json", description: "Changes after Finish: what, old value, new value, who, when" },
+      { key: "invoice_date", name: "Invoice date", type: "date", required: true },
+      { key: "started_by", name: "Opened by", type: "single_line_text_field", required: true },
+      { key: "started_at", name: "Opened at", type: "date_time", required: true },
+      { key: "first_scan", name: "First scan", type: "file_reference", description: "The invoice as it arrived (PDF), optional" },
+      { key: "freight", name: "Freight", type: "money", description: "Typed at Close; spread into unit costs by value" },
+      { key: "invoice_discount", name: "Invoice discount", type: "money", description: "Typed at Close, only for a discount printed for the whole invoice" },
+      { key: "status", name: "Status", type: "single_line_text_field", required: true, choices: ["open", "closed"], adminFilterable: true },
+      { key: "closed_by", name: "Closed by", type: "single_line_text_field", description: "Latest close" },
+      { key: "closed_at", name: "Closed at", type: "date_time", description: "Latest close" },
+      { key: "history", name: "History", type: "json", description: "Closes, reopens and cost changes: what, old value, new value, who, when" },
+    ],
+    removedFields: [
+      "invoice_total", "boxes", "delivery_service", "stamp_received_by", "stamp_date", "lines", "pages_done",
+      "received_record", "finished_by", "finished_at", "corrections",
     ],
   },
   {
@@ -130,17 +134,16 @@ export const METAOBJECTS: MetaobjectDef[] = [
       { key: "offer", name: "Offer", type: "metaobject_reference", ref: "supplier_offer" },
       { key: "vendor_item_id", name: "Vendor item ID", type: "single_line_text_field" },
       { key: "quantity_received", name: "Quantity received", type: "number_integer", required: true, min: 0, description: "Sum of this lot's posted counts" },
-      { key: "unit_cost_paid", name: "Unit cost paid", type: "money", description: "Empty only on an opening lot whose cost is pending" },
+      { key: "unit_cost_paid", name: "Unit cost paid", type: "money", description: "Entered cost until the invoice is closed, then with freight and discount spread in. Empty only on an opening lot whose cost is pending" },
       { key: "date_received", name: "Date received", type: "date", required: true },
       { key: "invoice_number", name: "Invoice number", type: "single_line_text_field", adminFilterable: true },
       { key: "received_by", name: "Received by", type: "single_line_text_field", required: true },
-      { key: "quantity_left", name: "Quantity left", type: "number_integer", min: 0, description: "Not used: the ledger tracks what is left. Removed with the ledger build" },
       {
         key: "status",
         name: "Status",
         type: "single_line_text_field",
         required: true,
-        choices: ["open", "checked", "short", "over", "not_on_invoice"],
+        choices: ["open", "closed"],
         adminFilterable: true,
       },
       { key: "source", name: "Source", type: "single_line_text_field", required: true, choices: ["receiving", "opening"] },
@@ -151,16 +154,14 @@ export const METAOBJECTS: MetaobjectDef[] = [
         required: true,
         choices: ["invoice", "shopify_cost", "offer", "first_delivery", "pending"],
       },
-      { key: "shelf_count", name: "Shelf count", type: "number_integer", min: 0, description: "Counted on the shelf before this line's first count" },
+      { key: "shelf_count", name: "Shelf count", type: "number_integer", min: 0, description: "Counted on the shelf before this product's first count on the invoice" },
       { key: "on_hand_before", name: "On hand before", type: "number_integer", description: "Shopify's on-hand when the shelf count was saved" },
       { key: "receipt", name: "Receipt", type: "metaobject_reference", ref: "receipt", adminFilterable: true },
-      { key: "line_number", name: "Invoice line", type: "number_integer", min: 1 },
-      { key: "page", name: "Invoice page", type: "number_integer", min: 1 },
-      { key: "quantity_invoiced", name: "Quantity invoiced", type: "number_integer", min: 0 },
-      { key: "invoice_price", name: "Invoice price", type: "money", description: "Per unit, as read from the invoice" },
-      { key: "confirmed_price", name: "Confirmed price", type: "money", description: "Per unit, confirmed against the page" },
-      { key: "price_confirmed_by", name: "Price confirmed by", type: "single_line_text_field" },
-      { key: "price_confirmed_at", name: "Price confirmed at", type: "date_time" },
+      { key: "entered_cost", name: "Entered cost", type: "money", description: "Cost per unit typed at receiving, from the invoice line" },
+    ],
+    removedFields: [
+      "line_number", "page", "quantity_invoiced", "invoice_price", "confirmed_price", "price_confirmed_by",
+      "price_confirmed_at", "quantity_left",
     ],
   },
   {
@@ -181,7 +182,7 @@ export const METAOBJECTS: MetaobjectDef[] = [
         name: "Status",
         type: "single_line_text_field",
         required: true,
-        choices: ["pending", "posted", "held"],
+        choices: ["pending", "posted"],
         adminFilterable: true,
       },
     ],

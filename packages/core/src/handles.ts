@@ -1,7 +1,7 @@
 /**
  * Record handles. Every write is an upsert by handle, so the handle is what
- * guarantees one offer per distributor and item (O1) and one lot per receipt
- * line (R1).
+ * guarantees one offer per distributor and item (O1) and one lot per product
+ * per invoice (C4).
  */
 
 export function slugify(text: string): string {
@@ -48,19 +48,14 @@ export function receiptHandle(distributor: string, invoiceNumber: string): strin
   return `receipt-${invoicePart(distributor, invoiceNumber)}`;
 }
 
-/** `lot-{distributor}-{invoice number}-{line}`: one lot per invoice line, so a retry upserts the same lot. */
-export function lotHandle(distributor: string, invoiceNumber: string, lineNumber: number): string {
-  if (!Number.isInteger(lineNumber) || lineNumber < 1) {
-    throw new Error(`Line number must be a positive integer: ${lineNumber}`);
-  }
-  return `lot-${invoicePart(distributor, invoiceNumber)}-${lineNumber}`;
-}
-
-/** `lot-{distributor}-{invoice number}-x{item id}`, for a product found that isn't on the invoice. */
-export function notOnInvoiceLotHandle(distributor: string, invoiceNumber: string, itemId: string): string {
+/**
+ * `lot-{distributor}-{invoice number}-v{variant id}`: one lot per product per
+ * invoice (C4), so a second box of the same product, or a retry, upserts the same lot.
+ */
+export function lotHandle(distributor: string, invoiceNumber: string, itemId: string): string {
   const id = itemId.trim();
   if (!/^\d+$/.test(id)) throw new Error(`Item id must be numeric: ${itemId}`);
-  return `lot-${invoicePart(distributor, invoiceNumber)}-x${id}`;
+  return `lot-${invoicePart(distributor, invoiceNumber)}-v${id}`;
 }
 
 /** `rc-{id}`. The id is made on screen before the first save attempt and reused by every retry. */

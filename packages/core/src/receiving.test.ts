@@ -1,28 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
-  canMarkPageDone,
   checkCorrection,
   checkReceivingChange,
-  lotStatus,
-  planFinish,
+  invoiceSubtotal,
+  planClose,
+  planReopen,
   quantityReceived,
   shelfAdjustment,
-  unitCostFor,
+  spreadUnitCost,
 } from "./receiving";
 import { acmeReceipt } from "./testing/receiptFixture";
 import type { ReceivingCount, ReceivingLot } from "./types";
 
 function lot(overrides: Partial<ReceivingLot> = {}): ReceivingLot {
   return {
-    handle: "lot-acme-wholesale-88213-1",
+    handle: "lot-acme-wholesale-88213-v1001",
     receiptHandle: "receipt-acme-wholesale-88213",
-    lineNumber: 1,
-    page: 1,
     itemId: "1001",
     distributorHandle: "acme-wholesale",
     offerHandle: "acme-wholesale--d8123",
-    quantityInvoiced: 12,
-    invoicePrice: { amount: "2.50", currencyCode: "USD" },
+    enteredCost: { amount: "2.50", currencyCode: "USD" },
     quantityReceived: 0,
     unitCostPaid: { amount: "2.50", currencyCode: "USD" },
     dateReceived: "2026-12-15",
@@ -38,7 +35,7 @@ function count(overrides: Partial<ReceivingCount> = {}): ReceivingCount {
   return {
     handle: "rc-1",
     receiptHandle: "receipt-acme-wholesale-88213",
-    lotHandle: "lot-acme-wholesale-88213-1",
+    lotHandle: "lot-acme-wholesale-88213-v1001",
     kind: "count",
     quantity: 6,
     enteredBy: "Ana",
@@ -48,46 +45,13 @@ function count(overrides: Partial<ReceivingCount> = {}): ReceivingCount {
   };
 }
 
-const confirmed = { confirmedPrice: { amount: "2.50", currencyCode: "USD" as const }, priceConfirmedBy: "Ben" };
-
-describe("C1: a lot is checked only with its price confirmed and its count equal to the invoice", () => {
-  it("is open until both hold", () => {
-    expect(lotStatus(lot({ quantityReceived: 12 }), "open")).toBe("open");
-    expect(lotStatus(lot({ ...confirmed, quantityReceived: 10 }), "open")).toBe("open");
-    expect(lotStatus(lot({ ...confirmed, quantityReceived: 12 }), "open")).toBe("checked");
-  });
-  it("goes back to open when a count goes over or a correction takes it under", () => {
-    expect(lotStatus(lot({ ...confirmed, quantityReceived: 13 }), "open")).toBe("open");
-  });
-});
-
-describe("C2: short and over only at Finish", () => {
-  it("never short or over on an open receipt", () => {
-    for (const q of [0, 5, 12, 20]) {
-      expect(["short", "over"]).not.toContain(lotStatus(lot({ ...confirmed, quantityReceived: q }), "open"));
-    }
-  });
-  it("finished: under is short, over is over, equal is checked", () => {
-    expect(lotStatus(lot({ ...confirmed, quantityReceived: 10 }), "finished")).toBe("short");
-    expect(lotStatus(lot({ ...confirmed, quantityReceived: 14 }), "finished")).toBe("over");
-    expect(lotStatus(lot({ ...confirmed, quantityReceived: 12 }), "finished")).toBe("checked");
-  });
-  it("a product not on the invoice stays not_on_invoice, open or finished, whatever was received", () => {
-    const extra = lot({ lineNumber: undefined, quantityInvoiced: 0, quantityReceived: 2, ...confirmed });
-    expect(lotStatus(extra, "open")).toBe("not_on_invoice");
-    expect(lotStatus(extra, "finished")).toBe("not_on_invoice");
-    expect(lotStatus({ ...extra, quantityReceived: 0 }, "finished")).toBe("not_on_invoice");
-  });
-});
-
 describe("R5: received is the sum of posted counts", () => {
-  it("counts posted counts and corrections, not pending or held ones", () => {
+  it("counts posted counts and corrections, not pending ones", () => {
     const counts = [
       count({ handle: "rc-1", quantity: 6 }),
       count({ handle: "rc-2", quantity: 60 }),
       count({ handle: "rc-3", kind: "correction", quantity: -54, corrects: "rc-2" }),
       count({ handle: "rc-4", quantity: 5, status: "pending" }),
-      count({ handle: "rc-5", quantity: 5, status: "held" }),
     ];
     expect(quantityReceived(counts)).toBe(12);
   });
@@ -150,96 +114,72 @@ describe("R2: the stock changes receiving may make", () => {
   });
 });
 
-describe("unit cost", () => {
-  it("spreads freight and discounts by the receipt's factor", () => {
-    expect(unitCostFor({ costFactor: "1.100000" }, "2.50")).toBe("2.75");
-    expect(() => unitCostFor({ costFactor: "1" }, "-1.00")).toThrow();
+describe("C6: freight and the invoice discount spread by value", () => {
+  it("scales each entered cost by (subtotal + freight − discount) ÷ subtotal, rounded once to the cent", () => {
+    // 12 × 2.50 + 6 × 4.00 = 54.00; freight 5.40 is 10%.
+    expect(spreadUnitCost("2.50", "54.00", "5.40", "0.00")).toBe("2.75");
+    expect(spreadUnitCost("4.00", "54.00", "5.40", "0.00")).toBe("4.40");
+    expect(spreadUnitCost("4.00", "54.00", "0.00", "5.40")).toBe("3.60");
+    expect(spreadUnitCost("4.00", "54.00", "0.00", "0.00")).toBe("4.00");
+    expect(spreadUnitCost("4.00", "0.00", "0.00", "0.00")).toBe("4.00");
+  });
+  it("the subtotal is entered cost × units received", () => {
+    expect(invoiceSubtotal([lot({ quantityReceived: 12 }), lot({ handle: "b", quantityReceived: 6, enteredCost: { amount: "4.00", currencyCode: "USD" } })])).toBe("54.00");
   });
 });
 
-describe("Mark page done", () => {
-  const receipt = acmeReceipt();
-  it("needs a count on every shipped product on the page", () => {
-    const l1 = lot();
-    const l2 = lot({ handle: "lot-acme-wholesale-88213-2", lineNumber: 2, itemId: "1002" });
-    const counts = new Map([[l1.handle, [count()]]]);
-    expect(canMarkPageDone(receipt, 1, [l1], counts)).toBe(false);
-    expect(canMarkPageDone(receipt, 1, [l1, l2], counts)).toBe(false);
-    counts.set(l2.handle, [count({ handle: "rc-2", lotHandle: l2.handle, status: "pending" })]);
-    expect(canMarkPageDone(receipt, 1, [l1, l2], counts)).toBe(true);
-  });
-  it("ignores lines with nothing shipped", () => {
-    const l4 = lot({ handle: "lot-acme-wholesale-88213-4", lineNumber: 4, page: 2, itemId: "1004" });
-    expect(canMarkPageDone(receipt, 2, [l4], new Map([[l4.handle, [count({ lotHandle: l4.handle })]]]))).toBe(true);
-  });
-});
+describe("Close plan (C5, C6)", () => {
+  const lots = [
+    lot({ quantityReceived: 12 }),
+    lot({ handle: "lot-acme-wholesale-88213-v1002", itemId: "1002", quantityReceived: 6, enteredCost: { amount: "4.00", currencyCode: "USD" }, unitCostPaid: { amount: "4.00", currencyCode: "USD" } }),
+  ];
+  const counts = new Map(lots.map((l) => [l.handle, [count({ lotHandle: l.handle, quantity: l.quantityReceived })]]));
+  const ok = { freight: "5.40", confirmed: true, by: "Ben", at: "2026-12-16T10:00:00Z" };
 
-describe("Finish plan and completion report (C2)", () => {
-  const receipt = acmeReceipt();
-  const l1 = lot({ ...confirmed, quantityReceived: 10 });
-  const l2 = lot({
-    handle: "lot-acme-wholesale-88213-2",
-    lineNumber: 2,
-    itemId: "1002",
-    quantityInvoiced: 6,
-    invoicePrice: { amount: "4.00", currencyCode: "USD" },
-    confirmedPrice: { amount: "3.75", currencyCode: "USD" },
-    priceConfirmedBy: "Ben",
-    quantityReceived: 7,
-  });
-  const extra = lot({ handle: "lot-acme-wholesale-88213-x2001", lineNumber: undefined, itemId: "2001", quantityInvoiced: 0, status: "not_on_invoice" });
-  const counts = new Map([
-    [l1.handle, [count({ quantity: 10 })]],
-    [l2.handle, [count({ handle: "rc-2", lotHandle: l2.handle, quantity: 7 })]],
-    [extra.handle, [count({ handle: "rc-3", lotHandle: extra.handle, quantity: 2, status: "held" })]],
-  ]);
-
-  it("is refused while a count is pending", () => {
-    const pending = new Map(counts).set(l1.handle, [count({ quantity: 10, status: "pending" })]);
-    const plan = planFinish(receipt, [l1, l2, extra], pending);
+  it("is refused without the confirmation", () => {
+    const plan = planClose(acmeReceipt(), lots, counts, { ...ok, confirmed: false });
     expect(plan.ok).toBe(false);
-    if (!plan.ok) expect(plan.pendingCounts).toEqual(["rc-1"]);
   });
-
-  it("sets short and over, and lists every line that is off, untouched lines included", () => {
-    const plan = planFinish(receipt, [l1, l2, extra], counts);
+  it("is refused while a count is pending, and names it", () => {
+    const pending = new Map(counts);
+    pending.set(lots[0]!.handle, [count({ handle: "rc-p", status: "pending" })]);
+    const plan = planClose(acmeReceipt(), lots, pending, ok);
+    expect(plan).toMatchObject({ ok: false, pendingCounts: ["rc-p"] });
+  });
+  it("refuses badly typed money, a discount bigger than the invoice, and freight with nothing to spread over", () => {
+    expect(planClose(acmeReceipt(), lots, counts, { ...ok, freight: "5.4" }).ok).toBe(false);
+    expect(planClose(acmeReceipt(), lots, counts, { ...ok, freight: "0.00", invoiceDiscount: "60.00" }).ok).toBe(false);
+    expect(planClose(acmeReceipt(), [], new Map(), ok).ok).toBe(false);
+    expect(planClose(acmeReceipt(), [], new Map(), { ...ok, freight: "0.00" }).ok).toBe(true);
+  });
+  it("sets unit costs, closes lots and receipt, records who, when and the values", () => {
+    const plan = planClose(acmeReceipt(), lots, counts, { ...ok, invoiceDiscount: "2.70" });
     if (!plan.ok) throw new Error(plan.reason);
-    expect(plan.lots.map((l) => l.status)).toEqual(["short", "over", "not_on_invoice"]);
-    expect(plan.report.discrepancies.map((d) => [d.lineNumber, d.kind, d.difference])).toEqual([
-      [1, "short", -2],
-      [2, "over", 1],
-      [4, "short", -3],
-    ]);
-    expect(plan.report.notOnInvoice).toEqual([{ itemId: "2001", lotHandle: extra.handle, received: 0, held: 2 }]);
-    expect(plan.report.discrepancies.some((d) => d.lineNumber === undefined)).toBe(false);
-    expect(plan.report.priceChanges).toEqual([{ lineNumber: 2, readPrice: "4.00", confirmedPrice: "3.75", by: "Ben" }]);
-    expect(plan.report.unconfirmedPrices).toEqual([4]);
-    expect(plan.report.totals).toMatchObject({
-      lines: 4,
-      unitsInvoiced: 21,
-      unitsReceived: 17,
-      valueReceived: "51.25",
-      valueInvoiced: "54.00",
-      invoiceTotal: "54.00",
-    });
+    expect(plan.lots.map((l) => [l.unitCostPaid?.amount, l.status])).toEqual([["2.63", "closed"], ["4.20", "closed"]]);
+    expect(plan.receipt).toMatchObject({ status: "closed", closedBy: "Ben", freight: { amount: "5.40" }, invoiceDiscount: { amount: "2.70" } });
+    expect(plan.receipt.history.at(-1)).toMatchObject({ what: "close", freight: "5.40", invoiceDiscount: "2.70", by: "Ben" });
+    expect(plan.summary).toMatchObject({ products: 2, units: 18, subtotal: "54.00", total: "56.70" });
   });
-
-  it("a received product not on the invoice is listed under not on the invoice, never short or over", () => {
-    const got = { ...extra, quantityReceived: 3, confirmedPrice: { amount: "1.10", currencyCode: "USD" as const } };
-    const plan = planFinish(receipt, [got], new Map([[got.handle, [count({ handle: "rc-3", lotHandle: got.handle, quantity: 3 })]]]));
-    if (!plan.ok) throw new Error(plan.reason);
-    expect(plan.lots[0]!.status).toBe("not_on_invoice");
-    expect(plan.report.notOnInvoice).toEqual([{ itemId: "2001", lotHandle: got.handle, received: 3, held: 0 }]);
-    expect(plan.report.totals.unitsReceived).toBe(3);
+  it("closing a closed invoice with the same values changes nothing; with other values it's refused", () => {
+    const first = planClose(acmeReceipt(), lots, counts, ok);
+    if (!first.ok) throw new Error(first.reason);
+    const again = planClose(first.receipt, first.lots, counts, ok);
+    expect(again).toMatchObject({ ok: true, changed: false, lots: [] });
+    if (again.ok) expect(again.receipt).toBe(first.receipt);
+    expect(planClose(first.receipt, first.lots, counts, { ...ok, freight: "6.00" }).ok).toBe(false);
   });
+});
 
-  it("no lot is short or over unless its count differs (property)", () => {
-    for (let q = 0; q <= 15; q++) {
-      const plan = planFinish(receipt, [lot({ ...confirmed, quantityReceived: q })], new Map());
-      if (!plan.ok) throw new Error(plan.reason);
-      const status = plan.lots[0]!.status;
-      expect(status).toBe(q < 12 ? "short" : q > 12 ? "over" : "checked");
-      expect(plan.report.discrepancies.some((d) => d.lineNumber === 1)).toBe(q !== 12);
-    }
+describe("Reopen plan", () => {
+  it("opens the receipt and its lots and logs who and when, leaving costs alone", () => {
+    const closed = acmeReceipt({ status: "closed", freight: { amount: "5.40", currencyCode: "USD" } });
+    const plan = planReopen(closed, [lot({ status: "closed", unitCostPaid: { amount: "2.75", currencyCode: "USD" } })], { by: "Cy", at: "t" });
+    expect(plan.receipt.status).toBe("open");
+    expect(plan.receipt.history.at(-1)).toEqual({ what: "reopen", by: "Cy", at: "t" });
+    expect(plan.lots[0]).toMatchObject({ status: "open", unitCostPaid: { amount: "2.75" } });
+  });
+  it("on an open receipt only puts right lots left closed", () => {
+    const plan = planReopen(acmeReceipt(), [lot()], { by: "Cy", at: "t" });
+    expect(plan).toMatchObject({ changed: false, lots: [] });
   });
 });

@@ -3,7 +3,6 @@ import {
   countHandle,
   distributorHandle,
   lotHandle,
-  notOnInvoiceLotHandle,
   offerHandle,
   receiptHandle,
   shelfCountKey,
@@ -44,16 +43,14 @@ describe("receipt, lot and count handles", () => {
     expect(receiptHandle("acme-wholesale", "INV 88213")).toBe("receipt-acme-wholesale-inv-88213");
     expect(receiptHandle("acme-wholesale", " inv-88213 ")).toBe(receiptHandle("acme-wholesale", "INV 88213"));
   });
-  it("is stable for the same invoice line, so a retry upserts the same lot", () => {
-    expect(lotHandle("acme-wholesale", "88213", 4)).toBe("lot-acme-wholesale-88213-4");
-    expect(lotHandle("acme-wholesale", "88213", 4)).toBe(lotHandle("acme-wholesale", "88213", 4));
+  it("one lot per product per invoice (C4), so a second box or a retry upserts the same lot", () => {
+    expect(lotHandle("acme-wholesale", "88213", "4471")).toBe("lot-acme-wholesale-88213-v4471");
+    expect(lotHandle("acme-wholesale", "INV 88213", " 4471 ")).toBe(lotHandle("acme-wholesale", "inv-88213", "4471"));
+    expect(lotHandle("acme-wholesale", "88213", "4471")).not.toBe(lotHandle("acme-wholesale", "88214", "4471"));
   });
-  it("rejects line numbers below 1", () => {
-    expect(() => lotHandle("a", "1", 0)).toThrow();
-  });
-  it("names a not-on-invoice lot by the product", () => {
-    expect(notOnInvoiceLotHandle("acme-wholesale", "88213", "4471")).toBe("lot-acme-wholesale-88213-x4471");
-    expect(() => notOnInvoiceLotHandle("a", "1", "gid://x")).toThrow();
+  it("rejects an item id that isn't a number", () => {
+    expect(() => lotHandle("a", "1", "gid://x")).toThrow();
+    expect(() => lotHandle("a", "1", "")).toThrow();
   });
   it("count handles and the shelf-count key", () => {
     expect(countHandle("01HZX")).toBe("rc-01hzx");

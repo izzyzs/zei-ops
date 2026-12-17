@@ -36,6 +36,29 @@ export interface InventoryStore {
   adjust(change: InventoryChange): Promise<void>;
 }
 
+/** A product as Quick add creates it: no stock, one variant (N1). */
+export interface NewProduct {
+  title: string;
+  /** The invoice's distributor name. */
+  vendor: string;
+  barcode: string;
+  /** The barcode again, for stores whose SKUs are barcodes. */
+  sku: string;
+  /** Retail price. */
+  price: string;
+  cost: string;
+  /** Existing tags, plus new ones only where "Create tag" was chosen. */
+  tags: string[];
+}
+
+/** Creating products, for Quick add at receiving. Only the adapter knows how. */
+export interface ProductStore {
+  /** Products whose barcode or SKU is exactly this code. */
+  findByCode(code: string): Promise<CatalogItem[]>;
+  /** Creates the product with no stock and returns it. */
+  createProduct(product: NewProduct): Promise<CatalogItem>;
+}
+
 export interface SalesHistory {
   unitsSold(itemId: string, from: string, to: string): Promise<number>;
 }
