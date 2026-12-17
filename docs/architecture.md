@@ -387,7 +387,7 @@ If units appear for a product that has no lot at all, they are held with no cost
 **Margins page** (in the app, inside Admin)
 
 - Revenue from Shopify and FIFO cost from the ledger, per product and in total, for a chosen date range, with margin.
-- Shopify's own cost figure beside it, and the difference. (Not built yet: the Admin API keeps no cost on order lines; to decide before go-live whether it comes from Shopify's reports or is recorded at each sale. Until then the page points to Shopify's profit report.)
+- No column for Shopify's own cost (decided Dec 17). The page points to Shopify's own profit report (Analytics → Reports) for that comparison; because the app keeps Cost per item equal to the oldest lot, that report stays close to FIFO.
 - Days are the store's own calendar days; buttons run the sales pull and the stock check by hand.
 - Sales costed from estimated lots (`cost_basis` offer or first_delivery) are flagged.
 - Units and value in the damaged/stolen catch-all, by product, so edits made outside the app are visible.
