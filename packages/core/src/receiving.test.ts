@@ -8,6 +8,7 @@ import {
   quantityReceived,
   shelfAdjustment,
   spreadUnitCost,
+  startingCost,
 } from "./receiving";
 import { acmeReceipt } from "./testing/receiptFixture";
 import type { ReceivingCount, ReceivingLot } from "./types";
@@ -183,5 +184,15 @@ describe("Reopen plan", () => {
   it("on an open receipt only puts right lots left closed", () => {
     const plan = planReopen(acmeReceipt(), [lot()], { by: "Cy", at: "t" });
     expect(plan).toMatchObject({ changed: false, lots: [] });
+  });
+});
+
+describe("starting cost on the Receive product panel", () => {
+  it("takes this invoice's lot cost, then the offer, then Shopify's cost per item, else empty", () => {
+    expect(startingCost({ lotCost: "2.50", offerCost: "2.40", shopifyCost: "2.00" })).toEqual({ cost: "2.50", source: "lot" });
+    expect(startingCost({ offerCost: "2.4", shopifyCost: "2.00" })).toEqual({ cost: "2.40", source: "offer" });
+    expect(startingCost({ offerCost: "0.00", shopifyCost: "2" })).toEqual({ cost: "2.00", source: "shopify" });
+    expect(startingCost({ shopifyCost: "0.00" })).toEqual({ cost: "", source: "none" });
+    expect(startingCost({})).toEqual({ cost: "", source: "none" });
   });
 });

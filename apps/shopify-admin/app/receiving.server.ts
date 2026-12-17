@@ -17,8 +17,10 @@ import {
   linkVariantLists,
   loadDistributors,
   receivingLocation,
+  receivingProduct,
   receivingRecords,
   shopifyInventory,
+  type ReceivingProduct,
   type AdminGraphql,
   type DistributorRecord,
   type ReceivingRecords,
@@ -31,7 +33,8 @@ import { receivingConfig } from "./zei.server";
  * Open invoice, a count or correction with its cost, its Retry, a cost
  * change, Close and Reopen. Each calls the core sequence, then adds the offer
  * and lot to the variant's lists (step 5). Every one is safe to send again
- * with the same input. The screens that call these come in the next PR.
+ * with the same input. A closed invoice is completed, not locked: the same
+ * saves work on it, and core logs each one (C5).
  */
 
 /**
@@ -58,7 +61,8 @@ export type ReceivingAction =
   | { intent: "cost"; lotHandle: string; cost: string }
   | { intent: "close"; freight: string; invoiceDiscount?: string; confirmed: boolean }
   | { intent: "reopen" }
-  | { intent: "lookup"; code: string };
+  | { intent: "lookup"; code: string }
+  | { intent: "product"; itemId: string };
 
 export interface Context {
   graphql: AdminGraphql;
@@ -126,8 +130,17 @@ async function linkLists(graphql: AdminGraphql, records: ReceivingRecords, lot: 
 }
 
 export async function runAction(ctx: Context, a: ReceivingAction) {
-  if (a.intent === "lookup") {
-    return { intent: a.intent, items: await findVariantsByCode(ctx.graphql, a.code) };
+  if (a.intent === "lookup" || a.intent === "product") {
+    // Reads only: what the Receive product panel shows for a scan or a pick.
+    const { distributor } = await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle);
+    const location = await receivingLocation(ctx.graphql, receivingConfig.location());
+    const ids = a.intent === "lookup" ? (await findVariantsByCode(ctx.graphql, a.code)).map((i) => i.itemId) : [a.itemId];
+    const items: ReceivingProduct[] = [];
+    for (const id of ids) {
+      const p = await receivingProduct(ctx.graphql, id, distributor, location.id);
+      if (p) items.push(p);
+    }
+    return { intent: a.intent, items };
   }
   if (!ctx.staff) throw new ReceivingError("Your Shopify sign-in didn't give a staff name. Reload the app.");
   const deps = await depsFor(ctx);
