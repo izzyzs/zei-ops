@@ -213,6 +213,33 @@ describe("runSetup", () => {
     expect((await runSetup(store.graphql)).updated).toEqual([]);
   });
 
+  it("a dry run reports what is out of date and writes nothing", async () => {
+    const empty = fakeStore();
+    const fresh = await runSetup(empty.graphql, { dryRun: true });
+    expect(fresh.created.length).toBe(METAOBJECTS.length + VARIANT_METAFIELDS.length);
+    expect(empty.calls.filter((c) => !c.startsWith("Find"))).toEqual([]);
+    expect(empty.metaobjects.size).toBe(0);
+
+    // A receipt definition from before the rework: required `lines`, no `history`.
+    const store = fakeStore();
+    await runSetup(store.graphql);
+    const receipt = store.metaobjects.get("receipt")!;
+    receipt.fields = receipt.fields.filter((f) => f.key !== "history");
+    receipt.fields.push({ key: "lines", type: "list.metaobject_reference", required: true });
+    store.calls.length = 0;
+    const report = await runSetup(store.graphql, { dryRun: true });
+    expect(report.updated).toEqual(["metaobject:receipt"]);
+    expect(report.created).toEqual([]);
+    expect(store.calls.filter((c) => !c.startsWith("Find"))).toEqual([]);
+    expect(receipt.fields.map((f) => f.key)).toContain("lines");
+
+    // Then the real run fixes it.
+    await runSetup(store.graphql);
+    const keys = receipt.fields.map((f) => f.key);
+    expect(keys).toContain("history");
+    expect(keys).not.toContain("lines");
+  });
+
   it("never lists a removed field that is still in the data model", () => {
     for (const d of METAOBJECTS) {
       for (const key of d.removedFields ?? []) expect(d.fields.some((f) => f.key === key), `${d.type}.${key}`).toBe(false);

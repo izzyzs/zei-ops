@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: Store setup runs from the Home page
+
+- **Home checks the store's setup on every visit and offers "Update store setup" when it is out of date.** The check is a dry run of the setup script (no writes); the button runs it for real, on allowlisted stores only. Why: the setup script existed but nothing in the app ran it, so a store set up before the Dec 16 receiving rework kept the old `receipt` definition (required `lines`, no `history`), and saving an invoice failed with "Field definition "history" does not exist; Invoice lines can't be blank". New builds that add or drop fields now reach a store with one click.
+
 ## 2026-12-17: Margins page (step 5a, part 4)
 
 Details chosen while building the Margins page:

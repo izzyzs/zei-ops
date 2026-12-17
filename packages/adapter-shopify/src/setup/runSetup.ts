@@ -149,9 +149,11 @@ function fail(what: string, errors: { message: string }[]) {
  * the spec (missing fields added; required flags, validations and admin
  * filters updated; fields listed as removed deleted). Running it twice changes
  * nothing. It never deletes a definition or an unlisted field, and it stops on
- * a field whose type differs.
+ * a field whose type differs. With `dryRun` it only reports what it would
+ * create or update, and writes nothing.
  */
-export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
+export async function runSetup(graphql: AdminGraphql, options: { dryRun?: boolean } = {}): Promise<SetupReport> {
+  const dryRun = options.dryRun ?? false;
   const report: SetupReport = { created: [], updated: [], existing: [] };
   const ids = new Map<string, string>();
 
@@ -164,10 +166,20 @@ export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
         report.existing.push(`metaobject:${def.type}`);
         continue;
       }
+      if (dryRun) {
+        report.updated.push(`metaobject:${def.type}`);
+        continue;
+      }
       const res = (await graphql(UPDATE_METAOBJECT, { id: found.id, definition: { fieldDefinitions: ops } }))
         .metaobjectDefinitionUpdate;
       if (res.userErrors.length) fail(`Updating metaobject ${def.type}`, res.userErrors);
       report.updated.push(`metaobject:${def.type}`);
+      continue;
+    }
+    if (dryRun) {
+      // Stands in for the id Shopify would give it, so later definitions can refer to it.
+      ids.set(def.type, `pending:${def.type}`);
+      report.created.push(`metaobject:${def.type}`);
       continue;
     }
     const res = (
@@ -193,6 +205,10 @@ export async function runSetup(graphql: AdminGraphql): Promise<SetupReport> {
       .nodes[0];
     if (found) {
       report.existing.push(`variant:${NAMESPACE}.${mf.key}`);
+      continue;
+    }
+    if (dryRun) {
+      report.created.push(`variant:${NAMESPACE}.${mf.key}`);
       continue;
     }
     const refId = ids.get(mf.ref);
