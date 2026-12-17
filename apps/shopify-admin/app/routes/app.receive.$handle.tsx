@@ -3,7 +3,7 @@ import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "re
 import { useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { startingCost, type HistoryEntry, type ReceivingCount, type ReceivingLot } from "@zei-ops/core";
+import { similarTags, startingCost, tagKey, type HistoryEntry, type ReceivingCount, type ReceivingLot, type TagPick } from "@zei-ops/core";
 import { receivingLocation, stockLevels, variantTitles, type ReceivingProduct } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, assertWritableStore, receivingConfig, staffName } from "../zei.server";
@@ -102,6 +102,7 @@ type Panel =
   | { kind: "product"; product: ReceivingProduct }
   | { kind: "pick"; code: string; items: ReceivingProduct[] }
   | { kind: "notFound"; code: string }
+  | { kind: "quickAdd"; barcode: string }
   | { kind: "fix"; count: ReceivingCount }
   | { kind: "cost"; lot: ReceivingLot };
 
@@ -117,6 +118,8 @@ export default function InvoicePage() {
   const closed = r.status === "closed";
   const revalidator = useRevalidator();
   const lookup = useFetcher<ActionData>();
+  const tagsFetcher = useFetcher<ActionData>();
+  const tags = tagsFetcher.data?.ok && tagsFetcher.data.intent === "tags" && "tags" in tagsFetcher.data ? (tagsFetcher.data.tags as string[]) : null;
   const shopify = useAppBridge();
   const scanRef = useRef<HTMLInputElement>(null);
 
@@ -164,6 +167,13 @@ export default function InvoicePage() {
     else if (items.length === 1) setPanel({ kind: "product", product: items[0]! });
     else setPanel({ kind: "pick", code: lastCode.current, items });
   }, [lookup.state, lookup.data]);
+
+  // The store's tags, loaded once, when Quick add first opens.
+  useEffect(() => {
+    if (panel?.kind === "quickAdd" && !tags && tagsFetcher.state === "idle" && !tagsFetcher.data) {
+      tagsFetcher.submit({ intent: "tags" }, { method: "post", encType: "application/json" });
+    }
+  }, [panel, tags, tagsFetcher]);
 
   function onScan(raw: string) {
     const c = raw.trim();
@@ -283,6 +293,10 @@ export default function InvoicePage() {
             lotByItem={lotByItem}
             countsByLot={countsByLot}
             titleOf={titleOf}
+            distributor={distributor}
+            tags={tags}
+            tagsError={tagsFetcher.data && !tagsFetcher.data.ok ? tagsFetcher.data.error : null}
+            onQuickAdd={(barcode) => setPanel({ kind: "quickAdd", barcode })}
             onPick={(product) => setPanel({ kind: "product", product })}
             onSearch={searchByName}
             onCancel={() => {
@@ -407,6 +421,10 @@ function PanelView(props: {
   lotByItem: Map<string, ReceivingLot>;
   countsByLot: Map<string, ReceivingCount[]>;
   titleOf: (itemId: string) => string;
+  distributor: string;
+  tags: string[] | null;
+  tagsError: string | null;
+  onQuickAdd: (barcode: string) => void;
   onPick: (product: ReceivingProduct) => void;
   onSearch: () => void;
   onCancel: () => void;
@@ -441,6 +459,9 @@ function PanelView(props: {
         <div style={{ fontWeight: 600 }}>No product has the code {panel.code}.</div>
         <div style={small}>If the label didn't scan right, search for the product by name. A product the store doesn't have yet is added with Quick add.</div>
         <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          <s-button variant="primary" onClick={() => props.onQuickAdd(panel.code)}>
+            Quick add
+          </s-button>
           <s-button onClick={props.onSearch}>Search by name</s-button>
           <s-button onClick={props.onCancel}>Cancel</s-button>
         </div>
@@ -448,6 +469,7 @@ function PanelView(props: {
     );
   }
 
+  if (panel.kind === "quickAdd") return <QuickAddPanel barcode={panel.barcode} {...props} keys={keys} />;
   if (panel.kind === "fix") return <FixPanel count={panel.count} {...props} keys={keys} />;
   if (panel.kind === "cost") return <CostPanel lot={panel.lot} {...props} keys={keys} />;
   return <ProductPanel product={panel.product} {...props} keys={keys} />;
@@ -570,6 +592,136 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
           <s-button onClick={onCancel}>Cancel</s-button>
         </form>
       )}
+      {error ? <div style={errorText}>{error}</div> : null}
+    </div>
+  );
+}
+
+function QuickAddPanel({ barcode: scanned, distributor, tags, tagsError, onSend, onCancel, keys }: PanelProps & { barcode: string }) {
+  const [barcode, setBarcode] = useState(scanned);
+  const [title, setTitle] = useState("");
+  const [retail, setRetail] = useState("");
+  const [cost, setCost] = useState("");
+  const [qty, setQty] = useState("");
+  const [picked, setPicked] = useState<TagPick[]>([]);
+  const [typed, setTyped] = useState("");
+  const [error, setError] = useState("");
+  const titleRef = useFocus();
+
+  const pickedKeys = new Set(picked.map((t) => tagKey(t.name)));
+  const suggestions = tags ? similarTags(typed, tags, 8).filter((t) => !pickedKeys.has(tagKey(t))) : [];
+  const exact = tags?.find((t) => tagKey(t) === tagKey(typed));
+  const canCreate = !!typed.trim() && !exact && !pickedKeys.has(tagKey(typed)) && !typed.includes(",");
+  const addTag = (pick: TagPick) => {
+    setPicked((p) => [...p, pick]);
+    setTyped("");
+  };
+
+  const save = () => {
+    if (!barcode.trim()) return setError("Scan or type the barcode.");
+    if (!title.trim()) return setError("Type the product's title.");
+    const r = price(retail);
+    if (!r) return setError("Type the retail price, like 6.99.");
+    const c = price(cost);
+    if (!c) return setError("Type the cost per unit from the invoice line, like 2.50.");
+    const n = Number(qty);
+    if (qty.trim() === "" || !Number.isInteger(n) || n <= 0) return setError("Type how many are in this box: a whole number above 0.");
+    if (typed.trim()) return setError(`Pick "${typed.trim()}" from the tag list, choose Create tag, or clear it.`);
+    onSend(`Quick add ${title.trim()} +${n}`, {
+      intent: "quickAdd",
+      id: newId(),
+      barcode: barcode.trim(),
+      title: title.trim(),
+      price: r,
+      cost: c,
+      quantity: n,
+      tags: picked,
+      today: today(),
+    });
+  };
+
+  const field = { display: "flex", flexDirection: "column", gap: 2, fontSize: 13 } as const;
+  return (
+    <div style={box} onKeyDown={keys}>
+      <div style={{ fontWeight: 600 }}>Quick add a new product</div>
+      <div style={small}>
+        It is created in Shopify with vendor {distributor}, the barcode as its SKU, and no stock, then this box's count is received on this
+        invoice.
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginTop: 8 }}>
+        <label style={field}>
+          Barcode
+          <input value={barcode} onChange={(e) => setBarcode(e.target.value)} style={mono} />
+        </label>
+        <label style={{ ...field, gridColumn: "span 2" }}>
+          Title
+          <input ref={titleRef} value={title} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label style={field}>
+          Retail price ($)
+          <input inputMode="decimal" value={retail} onChange={(e) => setRetail(e.target.value)} />
+        </label>
+        <label style={field}>
+          Cost per unit ($)
+          <input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} />
+        </label>
+        <label style={field}>
+          How many in this box
+          <input type="number" min={1} step={1} value={qty} onChange={(e) => setQty(e.target.value)} />
+        </label>
+      </div>
+      <div style={{ marginTop: 10, fontSize: 13 }}>
+        Tags{" "}
+        {picked.map((t) => (
+          <span key={t.name} style={{ display: "inline-block", background: "#e3e3e3", borderRadius: 10, padding: "1px 8px", margin: "0 4px 4px 0" }}>
+            {t.name}
+            {t.create ? " (new)" : ""}{" "}
+            <button type="button" style={linkButton} onClick={() => setPicked((p) => p.filter((x) => x.name !== t.name))} aria-label={`Remove ${t.name}`}>
+              ×
+            </button>
+          </span>
+        ))}
+        <div style={{ position: "relative", marginTop: 4 }}>
+          <input
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (exact && !pickedKeys.has(tagKey(exact))) addTag({ name: exact });
+              }
+            }}
+            placeholder={tags ? "Type to find a tag" : tagsError ? "Tags couldn't be loaded" : "Loading the store's tags…"}
+            disabled={!tags}
+            style={{ width: 260 }}
+          />
+          {typed.trim() ? (
+            <div style={{ border: "1px solid #ddd", background: "#fff", borderRadius: 6, padding: 6, marginTop: 4, width: 320 }}>
+              {suggestions.map((t) => (
+                <div key={t}>
+                  <button type="button" style={{ ...linkButton, fontSize: 13 }} onClick={() => addTag({ name: t })}>
+                    {t}
+                  </button>
+                </div>
+              ))}
+              {!suggestions.length ? <div style={small}>No tag like that in the store.</div> : null}
+              {canCreate ? (
+                <div style={{ marginTop: 6, borderTop: "1px solid #eee", paddingTop: 6 }}>
+                  {suggestions.length ? <div style={small}>Check the tags above first: a new tag is only for something the store has never tagged.</div> : null}
+                  <s-button onClick={() => addTag({ name: typed.trim().replace(/\s+/g, " "), create: true })}>Create tag "{typed.trim()}"</s-button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {tagsError ? <div style={errorText}>{tagsError}</div> : null}
+      </div>
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        <s-button variant="primary" onClick={save}>
+          Create and receive
+        </s-button>
+        <s-button onClick={onCancel}>Cancel</s-button>
+      </div>
       {error ? <div style={errorText}>{error}</div> : null}
     </div>
   );

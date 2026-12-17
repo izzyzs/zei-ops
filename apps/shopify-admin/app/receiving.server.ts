@@ -3,6 +3,8 @@ import {
   closeInvoice,
   countHandle,
   openInvoice,
+  quickAdd,
+  type TagPick,
   quantityReceived,
   refreshLot,
   reopenInvoice,
@@ -16,6 +18,8 @@ import {
   findVariantsByCode,
   linkVariantLists,
   loadDistributors,
+  loadProductTags,
+  shopifyProducts,
   receivingLocation,
   receivingProduct,
   receivingRecords,
@@ -62,7 +66,19 @@ export type ReceivingAction =
   | { intent: "close"; freight: string; invoiceDiscount?: string; confirmed: boolean }
   | { intent: "reopen" }
   | { intent: "lookup"; code: string }
-  | { intent: "product"; itemId: string };
+  | { intent: "product"; itemId: string }
+  | { intent: "tags" }
+  | {
+      intent: "quickAdd";
+      id: string;
+      barcode: string;
+      title: string;
+      price: string;
+      cost: string;
+      quantity: number;
+      tags: TagPick[];
+      today: string;
+    };
 
 export interface Context {
   graphql: AdminGraphql;
@@ -117,7 +133,7 @@ export async function receivingRecordsFor(graphql: AdminGraphql, shop: string, r
 async function depsFor(ctx: Context) {
   const r = await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle);
   const location = await receivingLocation(ctx.graphql, receivingConfig.location());
-  return { ...r, inventory: shopifyInventory(ctx.graphql, location.id), ledger: appLedger(ctx.shop) };
+  return { ...r, locationId: location.id, inventory: shopifyInventory(ctx.graphql, location.id), ledger: appLedger(ctx.shop) };
 }
 
 /** Step 5, after a count or a cost: the offer and the lot on the variant's lists. */
@@ -141,6 +157,9 @@ export async function runAction(ctx: Context, a: ReceivingAction) {
       if (p) items.push(p);
     }
     return { intent: a.intent, items };
+  }
+  if (a.intent === "tags") {
+    return { intent: a.intent, tags: await loadProductTags(ctx.graphql) };
   }
   if (!ctx.staff) throw new ReceivingError("Your Shopify sign-in didn't give a staff name. Reload the app.");
   const deps = await depsFor(ctx);
@@ -194,6 +213,30 @@ export async function runAction(ctx: Context, a: ReceivingAction) {
         at: now,
       });
       return { intent: a.intent, result: r };
+    }
+    case "quickAdd": {
+      // N1: the barcode is looked up again before creating, and the create is an upsert by handle.
+      const products = shopifyProducts(ctx.graphql, { locationId: deps.locationId, publications: receivingConfig.publications() });
+      const r = await quickAdd(
+        { ...deps, products },
+        {
+          receiptHandle: ctx.receiptHandle,
+          vendorName: deps.distributor.name,
+          barcode: a.barcode,
+          title: a.title,
+          price: normalizePrice(a.price),
+          cost: normalizePrice(a.cost),
+          quantity: a.quantity,
+          tags: a.tags,
+          existingTags: await loadProductTags(ctx.graphql),
+          countHandle: countHandle(a.id),
+          enteredBy: ctx.staff,
+          enteredAt: now,
+          today: a.today,
+        },
+      );
+      if (r.count.status === "posted") await linkLists(ctx.graphql, deps.records, r.lot);
+      return { intent: a.intent, item: r.item, created: r.created, count: r.count, lot: r.lot, offer: r.offer };
     }
     case "reopen": {
       const receipt = await reopenInvoice(deps.records, { receiptHandle: ctx.receiptHandle, by: ctx.staff, at: now });

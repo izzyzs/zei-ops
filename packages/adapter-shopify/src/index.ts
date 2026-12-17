@@ -6,3 +6,4 @@ export * from "./receipts";
 export * from "./files";
 export * from "./receiving";
 export * from "./receivingProduct";
+export * from "./products";
