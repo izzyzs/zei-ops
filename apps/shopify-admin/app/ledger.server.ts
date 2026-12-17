@@ -49,7 +49,7 @@ export function appLedger(shop: string): LedgerStore {
 export async function ledgerCountHandles(shop: string, lotHandle: string): Promise<string[]> {
   const rows = await prisma.$queryRaw<{ key: string }[]>`
     SELECT "key" FROM "LedgerEntry" WHERE "shop" = ${shop} AND "lotHandle" = ${lotHandle} AND "key" LIKE 'rc-%'`;
-  return rows.map((r) => r.key);
+  return rows.map((r: { key: string }) => r.key);
 }
 
 /** The same, for every lot whose handle starts with this prefix (all of a receipt's lots). */
@@ -57,5 +57,5 @@ export async function ledgerCountHandlesByPrefix(shop: string, lotHandlePrefix: 
   const pattern = `${lotHandlePrefix.replace(/[\\%_]/g, "\\$&")}%`;
   const rows = await prisma.$queryRaw<{ key: string }[]>`
     SELECT "key" FROM "LedgerEntry" WHERE "shop" = ${shop} AND "lotHandle" LIKE ${pattern} ESCAPE '\\' AND "key" LIKE 'rc-%'`;
-  return rows.map((r) => r.key);
+  return rows.map((r: { key: string }) => r.key);
 }
