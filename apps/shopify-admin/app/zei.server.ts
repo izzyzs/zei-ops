@@ -42,3 +42,15 @@ export function staffName(session: SessionUser): string {
   if (!u) return "";
   return [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.email || "";
 }
+
+/** Receiving config from the deployment's environment. */
+export const receivingConfig = {
+  /** The location receiving changes stock at, by id or name. Empty: the store's only location. */
+  location: () => process.env.ZEI_OPS_LOCATION || undefined,
+  /** Staff names, as Shopify gives them, who may receive a product that isn't on the invoice (C3). */
+  notOnInvoiceDeciders: () =>
+    (process.env.ZEI_OPS_NOT_ON_INVOICE_DECIDERS ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+};

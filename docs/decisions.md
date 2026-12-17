@@ -4,6 +4,21 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-16
 
+The fourth receiving PR (price check and counting) fills in these details:
+
+- **The USB scanner types into one scan box at the top of the receipt.** A code that matches one line's product (barcode first, then SKU) opens that line's count panel with the cursor in "How many in this box", and Enter saves. A code on more than one line asks which line. A code on no line is looked up in the catalog and counted as not on the invoice (held). Each line also has a Count link for counting without the scanner. Why: the spec's flow, with a way through for a box whose label won't scan.
+- **The shelf count is offered only in the panel for a line's first count,** next to Shopify's current on-hand. Why: R8 and the Dec 16 rule that a shelf count comes before the line's first count.
+- **A mistyped count is fixed with a Fix link next to it:** the person types the right number for that box, and the app saves the difference as a correction. A higher number is refused with "scan the product and add a new count". Why: the spec's correction count, and raising a count is a new count.
+- **Price OK and "Page says different" sit in each line's price cell;** a line whose price couldn't be read shows the typed-price field straight away. Why: the paper wins, and a count can't be saved on that line until its price is typed.
+- **The receipt refreshes every 10 seconds while nobody is typing,** so everyone counting the same receipt sees the others' counts. Why: the spec's "the screen refreshes so everyone sees the others' counts".
+- **Retry stops on a count still pending after 23 hours** and tells the person to check the product's stock history in Admin first. Why: Shopify recognizes a repeated idempotency key for 24 hours only, so a later retry could add the stock twice (R1). How such a count is resolved is still open (see Open).
+- **The cost ledger's pending-then-confirm entries live in a `LedgerEntry` table in the app's database** from this PR on, one row per stock change, keyed like the change. Lot balances, sales and the nightly check come with the ledger build (build step 5a), which takes the table over. Why: L2 needs the entry written before Shopify changes stock, and Receive stock now changes stock.
+- **A lot's counts are read from Shopify's search plus the ledger's keys.** Shopify's search can lag a write by a moment, so every count that changed stock is also found through its ledger entry (written before the change), invoice-line lots are read by handle, and the page sets a lot's received quantity again from its counts if they disagree once the lot has been quiet for 30 seconds. Why: R5 must hold even when two people count the same line at once.
+- **`receipt` on `receiving_lot` and `receipt` and `lot` on `receiving_count` are now Admin-filterable;** setup turns this on for existing stores. Why: the app finds a receipt's lots and a lot's counts by these fields, and Admin users can filter by them too.
+- **Stock changes go to the location named by `ZEI_OPS_LOCATION` (id or name), or the store's only active location if it isn't set;** with more than one location and no setting, counting is refused. **`ZEI_OPS_NOT_ON_INVOICE_DECIDERS`** lists the staff names, as Shopify gives them, who may receive a product that isn't on the invoice (C3). Why: the spec's "store location set in config" and "a person named in deployment config".
+- **The stock change's reference is `gid://zei-ops/ReceivingCount/<count handle>`** (or `ReceivingLot/<lot handle>` for a shelf count). Why: R2 asks for every change to point at its count or lot, and Shopify recommends a URI in that form.
+- **Each count and Price OK adds the offer and the lot to the variant's lists (step 5).** Cost per item (step 4b) and the opening lot's first-delivery cost (step 6) still come with the ledger build. Why: both need the ledger's lot balances, which don't exist yet; on the dev store there are no opening lots.
+
 The third receiving PR (Start receipt) fills in these details:
 
 - **Start receipt loads the reader's `.json` for now.** AI reading in the app server isn't built yet (it is still to do after the Dec 14 accuracy test); when it is, it feeds the same review. Why: one build step per PR, and the receipt only needs an `ExtractionResult`.
@@ -140,3 +155,4 @@ Also decided Dec 15, from a discussion on how much checking the build needs:
 - Where backups are stored and how the nightly-check alert is sent (each deployment chooses; to be settled before the first go-live).
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
 - Unit cost rules: whether unit cost includes shipping and invoice discounts, and how free goods are handled.
+- How a receiving count still pending after 24 hours is resolved (Shopify no longer recognizes its idempotency key), for example a person checks the stock history and marks it posted or cancelled. Retry refuses it for now (Dec 16).

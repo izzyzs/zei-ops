@@ -357,3 +357,34 @@ export async function markPageDone(
   await records.upsertReceipt(next);
   return next;
 }
+
+/**
+ * R5 repair: sets a lot's received quantity and status from its counts again.
+ * The screen calls it when a lot it shows disagrees with its posted counts,
+ * which can happen when two people count the same line at the same moment.
+ * It only sets values, so it is safe to repeat.
+ */
+export async function refreshLot(
+  deps: Pick<ReceivingDeps, "records">,
+  input: { receiptHandle: string; lotHandle: string },
+): Promise<ReceivingLot> {
+  const receipt = await loadReceipt(deps.records, input.receiptHandle);
+  const lot = await deps.records.getLot(input.lotHandle);
+  if (!lot || lot.receiptHandle !== receipt.handle) throw new ReceivingError(`No lot ${input.lotHandle} on this receipt`);
+  return recomputeLot(deps.records, receipt, lot);
+}
+
+/** The input that retries a saved count exactly as it was first sent (Retry on a pending count). */
+export function retryInput(count: ReceivingCount, lot: ReceivingLot, today: string): CountInput {
+  return {
+    receiptHandle: count.receiptHandle,
+    target: lot.lineNumber !== undefined ? { lineNumber: lot.lineNumber } : { notOnInvoice: lot.itemId },
+    countHandle: count.handle,
+    kind: count.kind,
+    quantity: count.quantity,
+    corrects: count.corrects,
+    enteredBy: count.enteredBy,
+    enteredAt: count.enteredAt,
+    today,
+  };
+}
