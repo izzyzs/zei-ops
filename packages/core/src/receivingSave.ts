@@ -273,7 +273,7 @@ async function postCount(
   changes.forEach(checkReceivingChange);
 
   // Step 2a: ledger entries pending, before Shopify changes anything (L2).
-  await ledger.writePending(changes.map((c) => ledgerEntry(c, lot.handle)));
+  await ledger.writePending(changes.map((c) => ledgerEntry(c, lot)));
   // Steps 2b and 3: the stock changes.
   for (const change of changes) await inventory.adjust(change);
   // Step 4: the count is posted.
@@ -296,8 +296,13 @@ async function finishPosting(
   return { count, lot: updated };
 }
 
-function ledgerEntry(change: InventoryChange, lotHandle: string): LedgerEntry {
-  return { key: change.idempotencyKey, itemId: change.itemId, lotHandle, delta: change.delta, reason: change.reason };
+function ledgerEntry(change: InventoryChange, lot: ReceivingLot): LedgerEntry {
+  const entry: LedgerEntry = { key: change.idempotencyKey, itemId: change.itemId, lotHandle: lot.handle, delta: change.delta, reason: change.reason };
+  // A count or correction goes into its lot, so the ledger needs the lot's cost and date (5a).
+  if (change.idempotencyKey === change.referenceId && lot.unitCostPaid) {
+    return { ...entry, unitCost: lot.unitCostPaid.amount, dateReceived: lot.dateReceived };
+  }
+  return entry;
 }
 
 /** R5: the lot's received quantity from its posted counts. Its status follows the receipt. */
