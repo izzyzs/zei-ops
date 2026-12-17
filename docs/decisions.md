@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: Margins page (step 5a, part 4)
+
+Details chosen while building the Margins page:
+
+- **Days are the store's own calendar days** (its time zone from Shopify), and the range defaults to the last 30 days.
+- **The page starts when the app first read sales,** and says so. Before go-live that is the first pull on that store.
+- **Shopify's own cost beside FIFO cost is left out for now.** The Admin API keeps no cost on an order line, so the figure would have to come from Shopify's reports (ShopifyQL, a new `read_reports` scope) or be recorded at each sale. The page points to Shopify's profit report instead. To decide before go-live.
+- **"Read sales now" and "Run the stock check now" buttons** run the pull and the nightly check by hand, so the ledger can be tried on the dev store before a scheduler exists (step 5b). Both may write Cost per item, so they work only on allowlisted stores.
+- **The page shows the top 300 products by revenue;** the totals always cover every product. Losses and units with no cost are listed by product. A warning shows when the stock check hasn't run in 36 hours.
+
 ## 2026-12-17: Adjust stock screen (step 5a, part 3)
 
 Details chosen while building Adjust stock:
