@@ -47,4 +47,13 @@ export function staffName(session: SessionUser): string {
 export const receivingConfig = {
   /** The location receiving changes stock at, by id or name. Empty: the store's only location. */
   location: () => process.env.ZEI_OPS_LOCATION || undefined,
+  /**
+   * Sales channels a product made by Quick add is published to, by name or id,
+   * comma-separated (e.g. "Online Store,Point of Sale"). Empty: not published.
+   */
+  publications: () =>
+    (process.env.ZEI_OPS_PUBLICATIONS ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
 };

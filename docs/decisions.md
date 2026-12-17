@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: Quick add and the tag picker (rework PR d)
+
+Details chosen while building Quick add:
+
+- **The product is created with `productSet`, upserted by a handle made from the title and the barcode,** instead of `productCreate`. Why: Shopify's search can take a moment to show a new product, so looking the barcode up again isn't enough on its own to stop a retry from making a second product. Reading by handle is immediate. A handle that another product (with a different barcode) already holds is refused, never overwritten. The product's handle is therefore `{title}-{barcode}`, which also shows in its web address.
+- **The new product is tracked and stocked at the receiving location with quantity 0** in the same call, as Admin does. The count that follows is its first stock change (N1, R2).
+- **Sales channels come from `ZEI_OPS_PUBLICATIONS`** (names or ids, comma-separated, e.g. "Online Store,Point of Sale"). If it is empty, the product is published nowhere and shows only in Admin. The app now asks for the `read_publications` and `write_publications` scopes, so the app has to be approved again on each store.
+- **The tag picker loads every product tag once, when Quick add first opens.** It suggests tags that are the same apart from capitals or spaces, close in spelling, or contain what was typed. "Create tag" is a separate button, and its box first asks the receiver to check the close matches. On save, the server loads the tags again and checks every tag against them, so a tag that wasn't picked from the store's list or created on purpose is refused (N1).
+- **Quick add opens from "No product has this code"** with the scanned barcode filled in, and the barcode can be edited.
+
 ## 2026-12-17: receiving screens, Open invoice and Receive product (rework PR c)
 
 Details chosen while building the screens:
