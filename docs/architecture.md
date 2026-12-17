@@ -217,7 +217,7 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 
 | Paper today | With the app |
 | --- | --- |
-| delivery stamp, 1st scan, PDF named supplier + invoice number | Unchanged, on paper. Then someone opens the invoice in the app; attaching the first-scan PDF is optional |
+| Delivery stamp, first scan, PDF named supplier + invoice number | Unchanged, on paper. Then someone opens the invoice in the app; attaching the first-scan PDF is optional |
 | Scan into the POS, edit the count, tag "inventory received" | Scan the product in the app's open invoice and type the count (and the cost, if it differs). Stock goes up with reason `received`, tied to that invoice |
 | Product not in the POS yet | Quick add in the app: a short form creates the product and receives it in one save |
 | Initials, ink check, "6+", page sign-off, second scan | Unchanged, on paper. The app also shows who counted what on each product |
