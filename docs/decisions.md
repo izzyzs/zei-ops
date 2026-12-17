@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: Adjust stock screen (step 5a, part 3)
+
+Details chosen while building Adjust stock:
+
+- **The compare-and-swap count is the available count, and a new count is turned into a change from the on-hand count.** Shopify compares `changeFromQuantity` against the quantity being changed (available), while a shelf count matches on-hand (units on open orders are still on the shelf). So the screen shows both and sends each where it belongs. One gap remains: fulfilling an open order lowers on-hand without changing available, so a recount saved in that moment would be off by those units. It is rare, and the nightly check doesn't hide it.
+- **Shopify answering with errors cancels the entry; no answer leaves it pending.** A refused change changed nothing, so it is cancelled and shown as "Not saved". A change with no answer may have been made, so it is retried with the same request, never cancelled. Retry is refused after 23 hours, as for receiving counts.
+- **Damaged and lost or stolen only remove units; only Recount adds.** A change can't take on-hand below 0.
+- **Who saved a change and an optional note (up to 500 characters) are kept on its ledger entry,** and the page lists the latest 30 changes. The ledger already keeps the reason.
+- **A failed stock change from Shopify now throws `StockChangeRefused`** in the adapter. Receiving treats it as before (the count stays unconfirmed for Retry).
+
 ## 2026-12-17: cost ledger database, sales pull and nightly check (step 5a, part 2)
 
 Details chosen while connecting the ledger to the app:

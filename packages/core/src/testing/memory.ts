@@ -6,6 +6,7 @@
  * effect, to stand in for a lost request or a lost response.
  */
 
+import { StockChangeRefused } from "../ports";
 import type { CatalogItem, InventoryChange, InventoryStore, LedgerEntry, LedgerStore, NewProduct, ProductStore, RecordStore } from "../ports";
 import type { Distributor, Receipt, ReceivingCount, ReceivingLot, SupplierOffer } from "../types";
 
@@ -108,6 +109,11 @@ export class MemoryInventory implements InventoryStore {
         // Shopify answers a repeated key with the first result, and refuses a different request under the same key.
         if (JSON.stringify(before) !== JSON.stringify(change)) throw new Error(`Key reused: ${change.idempotencyKey}`);
         return;
+      }
+      // Compare and swap, as Shopify does on the available count (here the same as on-hand).
+      const now = this.onHandByItem.get(change.itemId) ?? 0;
+      if (change.changeFromQuantity !== undefined && change.changeFromQuantity !== now) {
+        throw new StockChangeRefused(`The count is now ${now}, not ${change.changeFromQuantity}.`, true);
       }
       this.byKey.set(change.idempotencyKey, clone(change));
       this.applied.push(clone(change));
