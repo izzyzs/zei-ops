@@ -2,6 +2,15 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: Close and Reopen on the invoice page (rework PR e)
+
+Details chosen while building Close and Reopen:
+
+- **Close sits at the bottom of the invoice page,** under the list of products received. It shows the units, the product total and the invoice total as freight and the discount are typed. An empty freight box means $0.00. Close stays disabled while any count is unconfirmed, and the page says which counts to retry.
+- **On a closed invoice, "Change freight or discount" is Close pressed again with new values.** It is allowed and logged with the values it replaced (C5), and it starts from the values used last time.
+- **Reopen is labelled "Reopen (move back to open invoices)",** since a closed invoice can already be edited without it.
+- **Left for the ledger build (step 5a):** re-costing ledger entries already taken from a lot when Close changes its unit cost, and the Cost per item update that L6 needs. Until then, Close sets the lots' unit costs and the offers only.
+
 ## 2026-12-17: Quick add and the tag picker (rework PR d)
 
 Details chosen while building Quick add:

@@ -353,6 +353,8 @@ export default function InvoicePage() {
         )}
       </s-section>
 
+      <CloseSection data={data} onDone={() => revalidator.revalidate()} />
+
       {r.history.length ? (
         <s-section heading="History">
           <s-unordered-list>
@@ -887,6 +889,130 @@ function ReceivedTable(props: {
         </tbody>
       </table>
     </>
+  );
+}
+
+/**
+ * Close invoice (flow step 5) and Reopen (step 6). Close asks for freight and
+ * an optional invoice discount, spreads them over the lots by value, and
+ * needs the paper confirmation. On a closed invoice the same form changes
+ * freight or the discount (logged with the values replaced, C5).
+ */
+function CloseSection({ data, onDone }: { data: Data; onDone: () => void }) {
+  const { receipt: r, lots, staff } = data;
+  const closed = r.status === "closed";
+  const fetcher = useFetcher<ActionData>();
+  const reopen = useFetcher<ActionData>();
+  const [freight, setFreight] = useState(r.freight?.amount ?? "");
+  const [discount, setDiscount] = useState(r.invoiceDiscount?.amount ?? "");
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+
+  const units = lots.reduce((s, l) => s + l.quantityReceived, 0);
+  const subtotal = lots.reduce((s, l) => s + l.quantityReceived * Number(l.enteredCost?.amount ?? 0), 0);
+  const f = price(freight || "0");
+  const d = discount.trim() ? price(discount) : "0.00";
+  const total = f && d ? subtotal + Number(f) - Number(d) : null;
+  const pendingCount = data.counts.filter((c) => c.status === "pending").length;
+
+  useEffect(() => {
+    const out = fetcher.data;
+    if (fetcher.state !== "idle" || !out) return;
+    if (!out.ok) return setError(out.error);
+    const result = out.intent === "close" && "result" in out ? out.result : null;
+    if (result && !result.ok) return setError(result.reason);
+    setError("");
+    setConfirmed(false);
+    setEditing(false);
+    onDone();
+  }, [fetcher.state, fetcher.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (reopen.state === "idle" && reopen.data?.ok) onDone();
+  }, [reopen.state, reopen.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const submit = () => {
+    if (!f) return setError("Type the freight like 12.50, or 0 when there is none.");
+    if (!d) return setError("Type the invoice discount like 5.00, or leave it empty.");
+    if (!confirmed) return setError("Tick the box to confirm the paper invoice is checked.");
+    setError("");
+    const body: ReceivingAction = { intent: "close", freight: f, invoiceDiscount: d === "0.00" ? "" : d, confirmed };
+    fetcher.submit(body as never, { method: "post", encType: "application/json" });
+  };
+
+  const form = (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 13 }}>
+          Freight on the invoice ($)
+          <input inputMode="decimal" value={freight} placeholder="0.00" onChange={(e) => setFreight(e.target.value)} style={{ width: 110 }} />
+        </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 13 }} title="Only for a discount printed for the whole invoice, not per line">
+          Invoice discount ($, optional)
+          <input inputMode="decimal" value={discount} placeholder="0.00" onChange={(e) => setDiscount(e.target.value)} style={{ width: 110 }} />
+        </label>
+        <div style={{ fontSize: 13, fontVariantNumeric: "tabular-nums" }}>
+          {lots.length} product{lots.length === 1 ? "" : "s"} · {units} units · products ${subtotal.toFixed(2)}
+          {total !== null ? ` · total $${total.toFixed(2)}` : ""}
+        </div>
+      </div>
+      <div style={small}>
+        Freight and the discount are spread over the products by line value (cost × units) into each unit cost. Most discounts are already
+        in the line prices; use the discount box only for one printed for the whole invoice.
+      </div>
+      <label style={{ display: "block", marginTop: 8, fontSize: 13 }}>
+        <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I've checked the paper invoice and
+        everything physically received has been received here.
+      </label>
+      {pendingCount ? (
+        <div style={errorText}>
+          {pendingCount} count{pendingCount === 1 ? " is" : "s are"} not confirmed yet. Retry {pendingCount === 1 ? "it" : "them"} above
+          before closing.
+        </div>
+      ) : null}
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <s-button variant="primary" onClick={submit} disabled={fetcher.state !== "idle" || !staff || !!pendingCount}>
+          {fetcher.state !== "idle" ? "Saving…" : closed ? "Save freight and discount" : "Close invoice"}
+        </s-button>
+        {closed ? <s-button onClick={() => setEditing(false)}>Cancel</s-button> : null}
+      </div>
+      {error ? <div style={errorText}>{error}</div> : null}
+    </div>
+  );
+
+  if (!closed) {
+    return (
+      <s-section heading="Close invoice">
+        <s-paragraph>When every box is done and the paper invoice is checked off, close the invoice. Closing adds no stock.</s-paragraph>
+        {form}
+      </s-section>
+    );
+  }
+  return (
+    <s-section heading="Closed">
+      <s-paragraph>
+        Closed by {r.closedBy ?? "?"}
+        {r.closedAt ? ` on ${when(r.closedAt)}` : ""} with freight ${r.freight?.amount ?? "0.00"}
+        {r.invoiceDiscount ? ` and invoice discount $${r.invoiceDiscount.amount}` : ""}. Counts, fixes and cost changes can still be made
+        above; each one is logged.
+      </s-paragraph>
+      {editing ? (
+        form
+      ) : (
+        <div style={{ display: "flex", gap: 8 }}>
+          <s-button onClick={() => setEditing(true)} disabled={!staff}>
+            Change freight or discount
+          </s-button>
+          <s-button
+            onClick={() => reopen.submit({ intent: "reopen" } as never, { method: "post", encType: "application/json" })}
+            disabled={!staff || reopen.state !== "idle"}
+          >
+            {reopen.state !== "idle" ? "Reopening…" : "Reopen (move back to open invoices)"}
+          </s-button>
+        </div>
+      )}
+      {reopen.data && !reopen.data.ok ? <div style={errorText}>{reopen.data.error}</div> : null}
+    </s-section>
   );
 }
 
