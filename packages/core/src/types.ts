@@ -36,20 +36,36 @@ export interface Receipt {
   freight?: Money;
   /** Typed at Close, only for a discount printed for the whole invoice. */
   invoiceDiscount?: Money;
+  /** Closed = completed, not locked: later edits are saved and logged in `history` (C5). */
   status: "open" | "closed";
   startedBy: string;
   startedAt: string; // ISO date-time
   /** Latest close. */
   closedBy?: string;
   closedAt?: string;
-  /** Closes, reopens and cost changes, oldest first. */
+  /** Closes, reopens, cost changes and edits after close, oldest first (C5). */
   history: HistoryEntry[];
 }
 
+/**
+ * The receipt's audit trail (C5). Closes (with the values they replaced, when
+ * a closed invoice's freight or discount is changed), reopens, every cost
+ * change, and every count or correction saved after the invoice was closed.
+ */
 export type HistoryEntry =
-  | { what: "close"; freight: string; invoiceDiscount: string; by: string; at: string }
+  | {
+      what: "close";
+      freight: string;
+      invoiceDiscount: string;
+      /** Set when a closed invoice was closed again with other values: what they replaced. */
+      previous?: { freight: string; invoiceDiscount: string };
+      by: string;
+      at: string;
+    }
   | { what: "reopen"; by: string; at: string }
-  | { what: "cost"; lotHandle: string; old: string; new: string; by: string; at: string };
+  | { what: "cost"; lotHandle: string; old: string; new: string; by: string; at: string }
+  /** A count or correction saved on a closed invoice: the lot's units received before and after. */
+  | { what: "count"; lotHandle: string; countHandle: string; kind: "count" | "correction"; old: number; new: number; by: string; at: string };
 
 /** Receiving lots follow their receipt (open or closed); opening lots are closed. */
 export type LotStatus = "open" | "closed";

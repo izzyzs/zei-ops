@@ -10,7 +10,7 @@
  */
 
 import type { CatalogItem, ProductStore } from "./ports";
-import { assertOpen, checkPrice, ReceivingError } from "./receiving";
+import { checkPrice, ReceivingError } from "./receiving";
 import { saveCount, type CountResult, type ReceivingDeps } from "./receivingSave";
 
 // ---------------------------------------------------------------- tags
@@ -130,7 +130,7 @@ function withBarcode(items: CatalogItem[], barcode: string): CatalogItem | undef
 export async function quickAdd(deps: ReceivingDeps & { products: ProductStore }, input: QuickAddInput): Promise<QuickAddResult> {
   const receipt = await deps.records.getReceipt(input.receiptHandle);
   if (!receipt) throw new ReceivingError(`No invoice ${input.receiptHandle}`);
-  assertOpen(receipt); // C5
+  // A closed invoice is completed, not locked: the count is saved and logged (C5).
   const barcode = input.barcode.trim();
   const title = input.title.trim();
   if (!barcode) throw new ReceivingError("Scan or type the barcode.");

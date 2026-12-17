@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: a closed invoice is completed, not locked (C5 reworded)
+
+- **Closing an invoice marks it completed; it does not lock it.** Counts, corrections, cost changes and freight or discount changes can still be saved on a closed invoice by anyone who can receive, without reopening it. Each one is recorded in the invoice's history with what changed, the old and new values, who and when. Why: Ismael never wanted a closed invoice locked; edits after close happen (a late box, a mistyped count, a wrong cost) and must stay possible, with an audit trail. Close and Reopen still never change stock by themselves. Approved by Ismael Dec 17.
+- **After every edit to a closed invoice, freight and the invoice discount are spread over its lots again,** and the offers follow, so C6 keeps holding. Details chosen in the build: a count saved after close is logged with the product's units received on the invoice before and after; a cost change is logged as before (old and new cost); pressing Close again with other freight or discount is allowed and logged with the values it replaced; a product first counted after close gets a lot that starts closed.
+- **Opening an invoice that is already closed opens it as it is,** instead of reopening it. Reopen stays as a separate, logged action for moving an invoice back to the open list when it wasn't really done.
+- **Invariant test change:** the C5 test that expected counts and cost changes on a closed invoice to be refused is replaced by tests that save them, retry them and kill them at every write, and check each is logged once with old and new values. The Quick add test that expected a closed invoice to refuse it now expects it to work and be logged. C6 adds "after every later edit to a closed invoice".
+
 ## 2026-12-17: receiving rework, core rules and setup (rework PR b)
 
 Details chosen while writing the simplified receiving rules; flagged for review.

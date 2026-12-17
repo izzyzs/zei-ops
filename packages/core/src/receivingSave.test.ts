@@ -114,19 +114,20 @@ describe("Open invoice", () => {
   it("saves an open receipt with nothing else, and opens the same one again", async () => {
     const deps = memoryDeps();
     const first = await openInvoice(deps.records, open);
-    expect(first).toMatchObject({ existed: false, reopened: false, receipt: { handle: "receipt-acme-wholesale-inv-7", status: "open", startedBy: "Ana", history: [] } });
+    expect(first).toMatchObject({ existed: false, receipt: { handle: "receipt-acme-wholesale-inv-7", status: "open", startedBy: "Ana", history: [] } });
     const again = await openInvoice(deps.records, { ...open, invoiceNumber: "inv-7", by: "Ben", at: "t2" });
-    expect(again).toMatchObject({ existed: true, reopened: false, receipt: { startedBy: "Ana" } });
+    expect(again).toMatchObject({ existed: true, receipt: { startedBy: "Ana" } });
     expect(deps.faults.events).toEqual(["receipt:receipt-acme-wholesale-inv-7"]); // R6: no lot, count or stock
   });
 
-  it("reopens a closed one", async () => {
+  it("opens a closed one as it is, without reopening it (C5)", async () => {
     const deps = await setup();
     await saveCount(deps, input());
     await closeInvoice(deps, close);
     const r = await openInvoice(deps.records, { ...open, invoiceNumber: "88213", by: "Cy" });
-    expect(r).toMatchObject({ existed: true, reopened: true, receipt: { status: "open" } });
-    expect(deps.records.lots.get(LOT1)?.status).toBe("open");
+    expect(r).toMatchObject({ existed: true, receipt: { status: "closed" } });
+    expect(deps.records.lots.get(LOT1)?.status).toBe("closed");
+    expect(deps.records.receipts.get(RECEIPT)!.history.map((h) => h.what)).toEqual(["close"]);
   });
 
   it("needs the invoice number, a real date and a staff name", async () => {
@@ -355,17 +356,99 @@ describe("mistyped counts are fixed with a correction count", () => {
   });
 });
 
-describe("C5: counts and costs only on an open invoice; Close and Reopen change no stock", () => {
-  it("refuses counts, corrections and cost changes on a closed invoice, and accepts them after Reopen", async () => {
-    const deps = await setup();
-    await saveCount(deps, input());
+describe("C5: a closed invoice is completed, not locked; edits after close are logged; Close and Reopen change no stock", () => {
+  it("saves a count, a correction and a cost change on a closed invoice, each logged once with old and new values, who and when", async () => {
+    const deps = await setup({ "1001": 0, "1002": 0 });
+    await saveCount(deps, input({ quantity: 12 }));
+    await saveCount(deps, input({ itemId: "1002", vendorItemId: "N440", countHandle: "rc-b1", quantity: 6, cost: "4.00" }));
     expect((await closeInvoice(deps, close)).ok).toBe(true);
-    await expect(saveCount(deps, input({ countHandle: "rc-b1" }))).rejects.toThrow(/closed/);
-    await expect(saveCount(deps, input({ countHandle: "rc-fix", kind: "correction", quantity: -1, corrects: "rc-a1" }))).rejects.toThrow(/closed/);
-    await expect(changeCost(deps, { receiptHandle: RECEIPT, lotHandle: LOT1, cost: "9.99", by: "Cy", at: "t" })).rejects.toThrow(/closed/);
-    await reopenInvoice(deps.records, { receiptHandle: RECEIPT, by: "Cy", at: "t" });
-    await saveCount(deps, input({ countHandle: "rc-b1", quantity: 1 }));
-    expect(deps.records.lots.get(LOT1)?.quantityReceived).toBe(7);
+
+    // A late box of a product already on the invoice, retried.
+    const late = input({ countHandle: "rc-late", quantity: 3, enteredBy: "Dee", enteredAt: "2026-12-18T09:00:00Z" });
+    await saveCount(deps, late);
+    await saveCount(deps, late);
+    // A mistyped count fixed after close.
+    const fix = input({ countHandle: "rc-fix", kind: "correction", quantity: -2, corrects: "rc-late", cost: undefined, enteredBy: "Eve", enteredAt: "2026-12-18T09:05:00Z" });
+    await saveCount(deps, fix);
+    await saveCount(deps, fix);
+    // A cost fixed after close, retried.
+    const cost = { receiptHandle: RECEIPT, lotHandle: LOT2, cost: "3.80", by: "Fay", at: "2026-12-18T09:10:00Z" };
+    await changeCost(deps, cost);
+    await changeCost(deps, cost);
+
+    expect(deps.inventory.onHandByItem.get("1001")).toBe(13);
+    const receipt = deps.records.receipts.get(RECEIPT)!;
+    expect(receipt.status).toBe("closed");
+    expect(receipt.history.slice(1)).toEqual([
+      { what: "count", lotHandle: LOT1, countHandle: "rc-late", kind: "count", old: 12, new: 15, by: "Dee", at: "2026-12-18T09:00:00Z" },
+      { what: "count", lotHandle: LOT1, countHandle: "rc-fix", kind: "correction", old: 15, new: 13, by: "Eve", at: "2026-12-18T09:05:00Z" },
+      { what: "cost", lotHandle: LOT2, old: "4.00", new: "3.80", by: "Fay", at: "2026-12-18T09:10:00Z" },
+    ]);
+    expect(deps.records.lots.get(LOT1)?.status).toBe("closed");
+    // C6 still holds after the edits: freight is spread again over what the invoice now has.
+    const lots = [...deps.records.lots.values()];
+    const subtotal = lots.reduce((s, l) => s + BigInt(l.quantityReceived) * toMicros(l.enteredCost!.amount), 0n);
+    const paid = lots.reduce((s, l) => s + BigInt(l.quantityReceived) * toMicros(l.unitCostPaid!.amount), 0n);
+    const units = lots.reduce((s, l) => s + l.quantityReceived, 0);
+    const diff = paid - (subtotal + toMicros("5.40"));
+    expect(diff < 0n ? -diff : diff).toBeLessThanOrEqual(BigInt(units) * 5000n);
+    expect(deps.records.offers.get("acme-wholesale--n440")?.unitCost.amount).toBe(deps.records.lots.get(LOT2)?.unitCostPaid?.amount);
+    expectR3(deps);
+    expectR5(deps);
+  });
+
+  it("a product first counted after close gets a closed lot, logged from 0", async () => {
+    const deps = await setup({ "1001": 0, "1002": 0 });
+    await saveCount(deps, input());
+    await closeInvoice(deps, close);
+    await saveCount(deps, input({ itemId: "1002", vendorItemId: "N440", countHandle: "rc-b1", quantity: 4, cost: "4.00", enteredBy: "Dee" }));
+    expect(deps.records.lots.get(LOT2)).toMatchObject({ status: "closed", quantityReceived: 4 });
+    expect(deps.records.receipts.get(RECEIPT)!.history.at(-1)).toMatchObject({ what: "count", lotHandle: LOT2, old: 0, new: 4, by: "Dee" });
+  });
+
+  it("changing freight or the discount on a closed invoice is allowed and logged with the values it replaces", async () => {
+    const deps = await setup();
+    await saveCount(deps, input({ quantity: 10 }));
+    await closeInvoice(deps, close);
+    const r = await closeInvoice(deps, { ...close, freight: "0.00", invoiceDiscount: "2.50", by: "Gus", at: "t2" });
+    expect(r).toMatchObject({ ok: true, changed: true });
+    const receipt = deps.records.receipts.get(RECEIPT)!;
+    expect(receipt).toMatchObject({ status: "closed", freight: { amount: "0.00" }, invoiceDiscount: { amount: "2.50" }, closedBy: "Gus" });
+    expect(receipt.history.at(-1)).toEqual({
+      what: "close",
+      freight: "0.00",
+      invoiceDiscount: "2.50",
+      previous: { freight: "5.40", invoiceDiscount: "0.00" },
+      by: "Gus",
+      at: "t2",
+    });
+    expect(deps.records.lots.get(LOT1)?.unitCostPaid?.amount).toBe("2.25");
+  });
+
+  it("an edit after close killed at every write, then retried: logged once, same result as a clean run", async () => {
+    const prepare = async (deps: Deps) => {
+      await saveCount(deps, input({ quantity: 12 }));
+      await saveCount(deps, input({ itemId: "1002", vendorItemId: "N440", countHandle: "rc-b1", quantity: 6, cost: "4.00" }));
+      await closeInvoice(deps, close);
+    };
+    const late = input({ countHandle: "rc-late", quantity: 3, cost: "2.40", enteredBy: "Dee" });
+    const clean = await setup();
+    await prepare(clean);
+    await saveCount(clean, late);
+    const n = await writesFor((deps) => saveCount(deps, late), prepare);
+    for (const mode of modes) {
+      for (let k = 1; k <= n; k++) {
+        const deps = await setup();
+        await prepare(deps);
+        deps.faults.failAt(k, mode);
+        await expect(saveCount(deps, late)).rejects.toThrow(/Injected/);
+        deps.faults.clear();
+        await saveCount(deps, late);
+        expect([...deps.records.lots.values()], `${mode} write ${k}`).toEqual([...clean.records.lots.values()]);
+        expect(deps.records.receipts.get(RECEIPT)!.history, `${mode} write ${k}`).toEqual(clean.records.receipts.get(RECEIPT)!.history);
+        expect(deps.inventory.onHandByItem.get("1001")).toBe(clean.inventory.onHandByItem.get("1001"));
+      }
+    }
   });
 
   it("refuses Close without the confirmation, and while a count is pending", async () => {
