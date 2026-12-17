@@ -82,7 +82,7 @@ function recordsFor(graphql: AdminGraphql, shop: string, distributor: Distributo
   });
 }
 
-/** Open invoice (flow step 2): a new open receipt, or the existing one, reopened if it was closed. */
+/** Open invoice (flow step 2): a new open receipt, or the existing one as it is (a closed one stays editable, C5). */
 export async function openInvoiceFor(
   graphql: AdminGraphql,
   shop: string,

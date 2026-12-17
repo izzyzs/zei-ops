@@ -19,7 +19,6 @@ import { lotHandle, offerHandle, receiptHandle, shelfCountKey } from "./handles"
 import { toMicros } from "./money";
 import type { InventoryChange, InventoryStore, LedgerEntry, LedgerStore, RecordStore } from "./ports";
 import {
-  assertOpen,
   checkCorrection,
   checkPrice,
   checkReceivingChange,
@@ -28,6 +27,7 @@ import {
   quantityReceived,
   ReceivingError,
   shelfAdjustment,
+  spreadLots,
   usd,
   type CloseInput,
   type CloseSummary,
@@ -59,12 +59,12 @@ export interface OpenInvoiceInput {
   at: string; // ISO date-time
 }
 
-export type OpenInvoiceResult = { receipt: Receipt; existed: boolean; reopened: boolean };
+export type OpenInvoiceResult = { receipt: Receipt; existed: boolean };
 
 /**
  * Open invoice (flow step 2). Saves a new open receipt, or opens the one this
- * distributor and invoice number already have, reopening it if it was
- * closed. Writes only the receipt (and lot statuses on a reopen) (R6).
+ * distributor and invoice number already have, as it is. Writes only the
+ * receipt (R6).
  */
 export async function openInvoice(records: RecordStore, input: OpenInvoiceInput): Promise<OpenInvoiceResult> {
   const invoiceNumber = input.invoiceNumber.trim();
@@ -81,12 +81,9 @@ export async function openInvoice(records: RecordStore, input: OpenInvoiceInput)
   }
   if (!input.by.trim()) throw new ReceivingError("No staff name came with your Shopify sign-in.");
 
+  // The same invoice has one receipt. A closed one opens as it is: it can be edited, and edits are logged (C5).
   const existing = await records.getReceipt(handle);
-  if (existing) {
-    if (existing.status === "open") return { receipt: existing, existed: true, reopened: false };
-    const receipt = await reopenInvoice(records, { receiptHandle: handle, by: input.by, at: input.at });
-    return { receipt, existed: true, reopened: true };
-  }
+  if (existing) return { receipt: existing, existed: true };
   const receipt: Receipt = {
     handle,
     distributorHandle: input.distributorHandle,
@@ -99,7 +96,7 @@ export async function openInvoice(records: RecordStore, input: OpenInvoiceInput)
     history: [],
   };
   await records.upsertReceipt(receipt);
-  return { receipt, existed: false, reopened: false };
+  return { receipt, existed: false };
 }
 
 // ---------------------------------------------------------------- Receive product
@@ -153,7 +150,7 @@ function newLot(receipt: Receipt, input: CountInput, cost: string): ReceivingLot
     dateReceived: input.today,
     invoiceNumber: receipt.invoiceNumber,
     receivedBy: input.enteredBy,
-    status: "open",
+    status: receipt.status === "closed" ? "closed" : "open",
     source: "receiving",
     costBasis: "invoice",
   };
@@ -179,7 +176,7 @@ async function logCostChange(records: RecordStore, receipt: Receipt, entry: Extr
 export async function saveCount(deps: ReceivingDeps, input: CountInput): Promise<CountResult> {
   const { records, inventory } = deps;
   let receipt = await loadReceipt(records, input.receiptHandle);
-  assertOpen(receipt); // C5
+  // A closed invoice is completed, not locked: the count is saved and logged (C5).
   if (input.kind === "count" && (!Number.isInteger(input.quantity) || input.quantity <= 0)) {
     throw new ReceivingError("A count is a whole number above 0.");
   }
@@ -238,6 +235,11 @@ export async function saveCount(deps: ReceivingDeps, input: CountInput): Promise
     checkCorrection(count, lotCounts);
     if (!saved) await records.upsertCount(count);
     result = await postCount(deps, receipt, lot, saved ?? count);
+  }
+  if (receipt.status === "closed") {
+    // C5: an edit to a completed invoice is logged, then its freight is spread again (C6).
+    receipt = await logCountAfterClose(records, receipt, result.count, result.lot);
+    result = { ...result, lot: await respread(records, receipt, result.lot.handle) };
   }
   // Step 5: the distributor's offer takes the lot's cost, unless it has a newer price (O2).
   const offer = await updateOffer(records, receipt, result.lot);
@@ -306,6 +308,45 @@ async function recomputeLot(records: RecordStore, receipt: Receipt, lot: Receivi
   return next;
 }
 
+/**
+ * C5: a count or correction saved on a closed invoice goes in its history,
+ * with the lot's units before and after, who and when. A retry finds it
+ * already logged by the count's handle and doesn't log it twice.
+ */
+async function logCountAfterClose(records: RecordStore, receipt: Receipt, count: ReceivingCount, lot: ReceivingLot): Promise<Receipt> {
+  if (count.status !== "posted") return receipt;
+  if (receipt.history.some((h) => h.what === "count" && h.countHandle === count.handle)) return receipt;
+  const entry: HistoryEntry = {
+    what: "count",
+    lotHandle: lot.handle,
+    countHandle: count.handle,
+    kind: count.kind,
+    old: lot.quantityReceived - count.quantity,
+    new: lot.quantityReceived,
+    by: count.enteredBy,
+    at: count.enteredAt,
+  };
+  const next = { ...receipt, history: [...receipt.history, entry] };
+  await records.upsertReceipt(next);
+  return next;
+}
+
+/**
+ * After an edit to a closed invoice: every lot's unit cost with the
+ * receipt's freight and discount spread in again, and their offers (C6).
+ * Sets values only, so it is safe to repeat. Returns the named lot.
+ */
+async function respread(records: RecordStore, receipt: Receipt, lotHandle: string): Promise<ReceivingLot> {
+  const lots = await records.lotsForReceipt(receipt.handle);
+  const changed = spreadLots(lots, receipt.freight?.amount ?? "0.00", receipt.invoiceDiscount?.amount ?? "0.00", "closed");
+  for (const lot of changed) await records.upsertLot(lot);
+  for (const lot of changed) if (lot.handle !== lotHandle) await updateOffer(records, receipt, lot);
+  const all = lots.map((l) => changed.find((c) => c.handle === l.handle) ?? l);
+  const mine = all.find((l) => l.handle === lotHandle);
+  if (!mine) throw new ReceivingError(`No lot ${lotHandle} on this invoice`);
+  return mine;
+}
+
 /** created: the distributor had no offer for the product yet. */
 export type OfferOutcome = "created" | "written" | "unchanged" | "older";
 
@@ -333,7 +374,7 @@ async function updateOffer(records: RecordStore, receipt: Receipt, lot: Receivin
 
 /**
  * A cost typed on a product already received on this invoice, without a new
- * count (fixing a cost on a reopened invoice). Logged with who and when.
+ * count. Logged with who and when, open or closed (C5).
  */
 export async function changeCost(
   deps: Pick<ReceivingDeps, "records">,
@@ -341,12 +382,13 @@ export async function changeCost(
 ): Promise<{ lot: ReceivingLot; offer: OfferOutcome }> {
   const { records } = deps;
   let receipt = await loadReceipt(records, input.receiptHandle);
-  assertOpen(receipt); // C5
   const cost = checkPrice(input.cost);
   const lot = await records.getLot(input.lotHandle);
   if (!lot || lot.receiptHandle !== receipt.handle) throw new ReceivingError(`No lot ${input.lotHandle} on this invoice`);
   if (lot.enteredCost && toMicros(lot.enteredCost.amount) === toMicros(cost)) {
-    return { lot, offer: await updateOffer(records, receipt, lot) };
+    // A retry after a failure part way: finish the spread a closed invoice needs.
+    const same = receipt.status === "closed" ? await respread(records, receipt, lot.handle) : lot;
+    return { lot: same, offer: await updateOffer(records, receipt, same) };
   }
   receipt = await logCostChange(records, receipt, {
     what: "cost",
@@ -356,8 +398,10 @@ export async function changeCost(
     by: input.by,
     at: input.at,
   });
-  const next = { ...lot, enteredCost: usd(cost), unitCostPaid: usd(cost) };
+  let next: ReceivingLot = { ...lot, enteredCost: usd(cost), unitCostPaid: usd(cost) };
   await records.upsertLot(next);
+  // On a closed invoice the change is logged above, and freight is spread again (C5, C6).
+  if (receipt.status === "closed") next = await respread(records, receipt, next.handle);
   return { lot: next, offer: await updateOffer(records, receipt, next) };
 }
 

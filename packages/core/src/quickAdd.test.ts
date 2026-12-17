@@ -116,8 +116,14 @@ describe("N1: Quick add creates at most one product per barcode, with no stock, 
     await expect(quickAdd(deps, input({ price: "6.9" }))).rejects.toThrow(ReceivingError);
     await expect(quickAdd(deps, input({ cost: "" }))).rejects.toThrow(ReceivingError);
     await expect(quickAdd(deps, input({ quantity: 0 }))).rejects.toThrow(ReceivingError);
-    await closeInvoice(deps, { receiptHandle: RECEIPT, freight: "0.00", confirmed: true, by: "Ben", at: "t" });
-    await expect(quickAdd(deps, input())).rejects.toThrow(/closed/);
     expect(deps.products.created).toHaveLength(0);
+  });
+
+  it("works on a closed invoice too, and the count is logged (C5)", async () => {
+    const deps = setup();
+    await closeInvoice(deps, { receiptHandle: RECEIPT, freight: "0.00", confirmed: true, by: "Ben", at: "t" });
+    await quickAdd(deps, input());
+    expect(deps.products.created).toHaveLength(1);
+    expect(deps.records.receipts.get(RECEIPT)!.history.at(-1)).toMatchObject({ what: "count", old: 0 });
   });
 });

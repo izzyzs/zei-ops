@@ -106,10 +106,10 @@ One per invoice received (added Dec 14; simplified Dec 16). It is what the open-
 | `first_scan` | file_reference | No | The first-scan PDF, optional, uploaded to Shopify Files |
 | `freight` | money | No | Typed at Close; spread into unit costs (added Dec 16) |
 | `invoice_discount` | money | No | Typed at Close, only for a discount printed for the whole invoice; spread into unit costs (added Dec 16) |
-| `status` | single_line_text_field | Yes | Choices: open, closed (was open, finished until Dec 16). Admin-filterable |
+| `status` | single_line_text_field | Yes | Choices: open, closed (was open, finished until Dec 16). Closed means completed, not locked: it can still be edited, and every edit is logged in `history` (C5, Dec 17). Admin-filterable |
 | `closed_by` | single_line_text_field | No | Latest close (renamed from `finished_by` Dec 16) |
 | `closed_at` | date_time | No | Latest close (renamed from `finished_at` Dec 16) |
-| `history` | json | No | Log of closes, reopens and cost changes: what, old value, new value, staff name, time (replaces `corrections`, Dec 16) |
+| `history` | json | No | Audit trail: closes (with the freight and discount they replaced, when a closed invoice is closed again with other values), reopens, every cost change, and every count or correction saved after close (the product's units received before and after): what, old value, new value, staff name, time (replaces `corrections`, Dec 16; edits after close added Dec 17) |
 
 Not used since Dec 16, removed by setup in the receiving rework: `invoice_total`, `boxes`, `delivery_service`, `stamp_received_by`, `stamp_date` (the delivery stamp stays on paper), `lines`, `pages_done`, `received_record`, `finished_by`, `finished_at`, `corrections`.
 
@@ -127,11 +127,11 @@ One per product per invoice, and the unit of FIFO cost (simplified Dec 16; was o
 | `vendor_item_id` | single_line_text_field | No | Copied from the offer when it has one |
 | `entered_cost` | money | No | Receiving lots: the cost per unit typed at receiving, from the invoice line (added Dec 16; replaces `invoice_price` and `confirmed_price`) |
 | `quantity_received` | number_integer | Yes | Sum of the lot's posted counts (R5). Min 0 |
-| `unit_cost_paid` | money | No | Unit cost: `entered_cost` until the invoice is closed, then with freight and any invoice discount spread in. Empty only on an opening lot whose `cost_basis` is pending |
+| `unit_cost_paid` | money | No | Unit cost: `entered_cost` until the invoice is closed, then with freight and any invoice discount spread in, spread again after every edit to the closed invoice. Empty only on an opening lot whose `cost_basis` is pending |
 | `date_received` | date | Yes | Date of the lot's first count |
 | `invoice_number` | single_line_text_field | No | Admin-filterable |
 | `received_by` | single_line_text_field | Yes | Staff name of whoever made the first count; each count keeps its own name. "Opening stock" on opening lots |
-| `status` | single_line_text_field | Yes | Choices: open, closed. Follows the receipt: closed when the invoice is closed, open again if it is reopened. Opening lots are closed. Admin-filterable (simplified Dec 16; was open, checked, short, over, not_on_invoice) |
+| `status` | single_line_text_field | Yes | Choices: open, closed. Follows the receipt: closed when the invoice is closed (a lot first counted on a closed invoice starts closed), open again if it is reopened. Opening lots are closed. Admin-filterable (simplified Dec 16; was open, checked, short, over, not_on_invoice) |
 | `source` | single_line_text_field | Yes | Choices: receiving, opening |
 | `cost_basis` | single_line_text_field | Yes | Choices: invoice (receiving lots), shopify_cost, offer, first_delivery, pending. Anything but invoice or shopify_cost is an estimate |
 | `shelf_count` | number_integer | No | Receiving lots only: what the receiver counted on the shelf before the product's first count on this invoice |
@@ -212,6 +212,7 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 - The paper stays the record staff check against. The app does not compare counts with the invoice or flag short and over; people do that on paper, as today.
 - Receiving is partial, box by box. Each count adds its stock as soon as it is saved, so the item can be priced and put out. An open invoice stays open to everyone who can receive, at once or over several days. Each count is its own record with its person, so nobody overwrites anybody.
 - The signed-in Shopify staff name and the time are kept on the invoice at open, on every count, on each cost change, at close and at reopen.
+- A closed invoice is completed, not locked (Dec 17). Anyone who can receive can still add a count, fix a count, change a cost or change freight and discount on it, without reopening it. Each such edit is recorded in the invoice's history: what changed, the old and new values, who and when (C5).
 
 **Paper step and the app**
 
@@ -226,7 +227,7 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 **Flow**
 
 1. **Open invoices.** The page opens on the list of open invoices: distributor, invoice number, invoice date, who opened it and when, and products received so far. Pick one to keep receiving, or open a new one. Closed invoices are listed separately by distributor, invoice number and date.
-2. **Open invoice.** After the delivery stamp and the first scan are done on paper, a person picks the distributor, types the invoice number and the invoice date, and optionally attaches the first-scan PDF. The invoice is saved as open. If this distributor and invoice number already have one, that one opens instead, reopened if it was closed (step 6).
+2. **Open invoice.** After the delivery stamp and the first scan are done on paper, a person picks the distributor, types the invoice number and the invoice date, and optionally attaches the first-scan PDF. The invoice is saved as open. If this distributor and invoice number already have one, that one opens instead, as it is: a closed one stays closed, and edits to it are logged (C5).
 3. **Receive product.** Scan a product from a box. The app finds it by barcode, then SKU.
    - **Found:** a panel shows the product, Shopify's on-hand count, what this invoice has received of it so far (who and how many), and the cost. The cost starts as the lot's cost if this product was already received on this invoice, else this distributor's current offer cost, else Shopify's "Cost per item", else empty. The receiver types how many are in this box, changes the cost if the invoice line says otherwise, and saves (Enter). Stock goes up right away.
    - **Counts add up:** a second box of the same product on the same invoice adds to the same lot (6 + 4 = 10), like "6+4" on paper.
@@ -242,7 +243,7 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
    - **Freight** on the invoice (0 if none), and an optional **invoice discount** for the rare discount printed for the whole invoice rather than per line. Both are spread over the invoice's lots by line value (cost × units received) into each lot's unit cost.
    - A confirmation: "I've checked the paper invoice and everything physically received has been received here." Close is refused without it, and while any count is still pending.
    Closing records who and when, sets each lot's unit cost, and adds no stock.
-6. **Reopen.** A closed invoice can be reopened by anyone who can receive, to add a missed product or fix a count or cost. Reopening is logged (who, when). Closing again asks for freight again, showing the values used last time.
+6. **Edits after close, and Reopen.** A closed invoice is completed, not locked (Dec 17). A missed product, a late box, a mistyped count or a wrong cost is fixed right on the closed invoice: the count, correction or cost change is saved as usual and also recorded in the invoice's history with the old and new values, who and when, and the freight and discount are spread again over the lots so unit costs stay right (C6). Freight or the discount can be changed by pressing Close again with the new values; the history keeps the values they replaced. Reopen is still there, to move an invoice back to the open list when it wasn't really done; it is logged (who, when). Closing again shows the values used last time.
 
 **What one count does, in order**
 
@@ -261,7 +262,9 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 
 **What Quick add does before the count:** looks the barcode up again; if no product has it, calls `productCreate` (title, vendor = the distributor's name, status active, tags, one variant with the barcode, SKU = barcode, retail price, cost, inventory tracked at the receiving location with quantity 0) with the receipt and barcode as its reference, then publishes it to the configured channels. A retry first looks the barcode up again, so it finds the product the first try made. Stock is added only by the count that follows (R2).
 
-**What Close does:** computes each lot's `unit_cost_paid` = `entered_cost` × (1 + (freight − invoice discount) ÷ invoice subtotal), where the subtotal is the sum of cost × units received over the invoice's lots; writes it to each lot; updates each lot's distributor offer to that unit cost unless the offer has a newer price date (O2); re-costs any ledger entries already taken from those lots and updates Shopify's "Cost per item" where L6 needs it; then sets the receipt's `freight`, `invoice_discount`, `closed_by`, `closed_at` and status closed. Each step sets values, so a failed Close is simply pressed again. Reopen sets the receipt's and its lots' status to open and logs who and when; it changes no cost and no stock until someone counts or changes a cost.
+**What Close does:** computes each lot's `unit_cost_paid` = `entered_cost` × (1 + (freight − invoice discount) ÷ invoice subtotal), where the subtotal is the sum of cost × units received over the invoice's lots; writes it to each lot; updates each lot's distributor offer to that unit cost unless the offer has a newer price date (O2); re-costs any ledger entries already taken from those lots and updates Shopify's "Cost per item" where L6 needs it; then sets the receipt's `freight`, `invoice_discount`, `closed_by`, `closed_at` and status closed. Each step sets values, so a failed Close is simply pressed again. Close on a closed invoice with other freight or discount writes the new values, spreads them again and logs the values replaced; with the same values it changes nothing. Reopen sets the receipt's and its lots' status to open and logs who and when; it changes no cost and no stock until someone counts or changes a cost.
+
+**What an edit to a closed invoice adds:** after a count or correction is posted (steps 1–4b), it is written to the receipt's history with the lot's units before and after (keyed by the count handle, so a retry doesn't log it twice); after a cost change, the change is logged as on an open invoice. Then every lot's `unit_cost_paid` is set again from the receipt's freight and discount, and the offers follow (step 5). All of these set values, so Retry repeats them safely.
 
 **Failure handling**
 

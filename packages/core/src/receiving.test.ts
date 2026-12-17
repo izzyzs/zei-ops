@@ -160,13 +160,15 @@ describe("Close plan (C5, C6)", () => {
     expect(plan.receipt.history.at(-1)).toMatchObject({ what: "close", freight: "5.40", invoiceDiscount: "2.70", by: "Ben" });
     expect(plan.summary).toMatchObject({ products: 2, units: 18, subtotal: "54.00", total: "56.70" });
   });
-  it("closing a closed invoice with the same values changes nothing; with other values it's refused", () => {
+  it("closing a closed invoice with the same values changes nothing; with other values it's an edit, logged (C5)", () => {
     const first = planClose(acmeReceipt(), lots, counts, ok);
     if (!first.ok) throw new Error(first.reason);
     const again = planClose(first.receipt, first.lots, counts, ok);
     expect(again).toMatchObject({ ok: true, changed: false, lots: [] });
     if (again.ok) expect(again.receipt).toBe(first.receipt);
-    expect(planClose(first.receipt, first.lots, counts, { ...ok, freight: "6.00" }).ok).toBe(false);
+    const edit = planClose(first.receipt, first.lots, counts, { ...ok, freight: "6.00", by: "Cy" });
+    expect(edit).toMatchObject({ ok: true, changed: true, receipt: { status: "closed", freight: { amount: "6.00" }, closedBy: "Cy" } });
+    if (edit.ok) expect(edit.receipt.history.at(-1)).toMatchObject({ what: "close", freight: "6.00", previous: { freight: "5.40", invoiceDiscount: "0.00" }, by: "Cy" });
   });
 });
 

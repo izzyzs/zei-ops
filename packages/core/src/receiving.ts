@@ -4,7 +4,8 @@
  *
  * The pure rules: prices, what a lot has received (R5), corrections, shelf
  * counts (R8), which inventory changes receiving may make (R2), and the
- * Close and Reopen plans with the freight spread (C5, C6). The save
+ * Close and Reopen plans with the freight spread (C5, C6). A closed invoice
+ * is completed, not locked: edits to it are saved and logged (C5, Dec 17). The save
  * sequences that use them are in receivingSave.ts.
  */
 
@@ -27,12 +28,7 @@ export function checkPrice(price: string): string {
 
 export const usd = (amount: string): Money => ({ amount, currencyCode: "USD" });
 
-/** C5: counts, cost changes and corrections are saved only on an open receipt. */
-export function assertOpen(receipt: Pick<Receipt, "status" | "invoiceNumber">): void {
-  if (receipt.status !== "open") {
-    throw new ReceivingError(`Invoice ${receipt.invoiceNumber} is closed. Reopen it to receive or change anything.`);
-  }
-}
+const sameMoney = (a: Money | undefined, b: string) => !!a && toMicros(a.amount) === toMicros(b);
 
 /** R5: a lot has received the sum of its posted counts, corrections included. */
 export function quantityReceived(counts: ReceivingCount[]): number {
@@ -113,6 +109,21 @@ export function spreadUnitCost(enteredCost: string, subtotal: string, freight: s
   return fromMicros((entered * total) / sub, 2);
 }
 
+/**
+ * C6: every lot's unit cost with the receipt's freight and invoice discount
+ * spread in, and its status following the receipt. Returns only the lots
+ * whose values change. Used by Close, and after every edit to a closed
+ * invoice, so its lots always add up to the invoice (C5, C6).
+ */
+export function spreadLots(lots: ReceivingLot[], freight: string, discount: string, status: ReceivingLot["status"]): ReceivingLot[] {
+  const subtotal = invoiceSubtotal(lots);
+  return lots
+    .filter((l) => l.enteredCost)
+    .map((l) => ({ before: l, next: { ...l, unitCostPaid: usd(spreadUnitCost(l.enteredCost!.amount, subtotal, freight, discount)), status } }))
+    .filter(({ before, next }) => before.status !== next.status || !sameMoney(before.unitCostPaid, next.unitCostPaid.amount))
+    .map(({ next }) => next);
+}
+
 export interface CloseInput {
   /** Freight on the invoice: "0.00" when none. */
   freight: string;
@@ -148,12 +159,12 @@ export type ClosePlan =
 
 const refuse = (reason: string, pendingCounts: string[] = []): ClosePlan => ({ ok: false, reason, pendingCounts });
 
-const sameMoney = (a: Money | undefined, b: string) => !!a && toMicros(a.amount) === toMicros(b);
 
 /**
- * What Close does (C5, C6). Refused without the confirmation, while any count
- * is pending, or on a receipt already closed with other values (reopen it
- * first). It sets each lot's unit cost from its entered cost, never from its
+ * What Close does (C5, C6). Refused without the confirmation or while any
+ * count is pending. Closing a closed invoice again with other freight or
+ * discount is an edit: it is allowed and logged with the values it replaces
+ * (C5; a closed invoice is completed, not locked). It sets each lot's unit cost from its entered cost, never from its
  * previous unit cost, so a Close pressed again after a failure gives the same
  * result. It changes no stock.
  */
@@ -202,21 +213,28 @@ export function planClose(
     total,
   };
 
-  const closedLots = lots.map((l) => ({
-    ...l,
-    unitCostPaid: usd(spreadUnitCost(l.enteredCost!.amount, subtotal, freight, discount)),
-    status: "closed" as const,
-  }));
-  const changedLots = closedLots.filter((next, i) => {
-    const before = lots[i]!;
-    return before.status !== "closed" || !sameMoney(before.unitCostPaid, next.unitCostPaid.amount);
-  });
+  const changedLots = spreadLots(lots, freight, discount, "closed");
+  const by = input.by.trim();
 
   if (receipt.status === "closed") {
-    const same = sameMoney(receipt.freight, freight) && sameMoney(receipt.invoiceDiscount ?? usd("0.00"), discount);
-    if (!same) return refuse("This invoice is already closed with other values. Reopen it first.");
+    const oldFreight = receipt.freight?.amount ?? "0.00";
+    const oldDiscount = receipt.invoiceDiscount?.amount ?? "0.00";
+    const same = sameMoney(receipt.freight ?? usd("0.00"), freight) && sameMoney(receipt.invoiceDiscount ?? usd("0.00"), discount);
     // Same values: put right any lot a failed Close left behind, and write nothing else.
-    return { ok: true, changed: changedLots.length > 0, receipt, lots: changedLots, summary };
+    if (same) return { ok: true, changed: changedLots.length > 0, receipt, lots: changedLots, summary };
+    // Other values on a completed invoice: an edit, logged with what it replaces.
+    const edited: Receipt = {
+      ...receipt,
+      freight: usd(freight),
+      invoiceDiscount: toMicros(discount) > 0n ? usd(discount) : undefined,
+      closedBy: by,
+      closedAt: input.at,
+      history: [
+        ...receipt.history,
+        { what: "close", freight, invoiceDiscount: discount, previous: { freight: oldFreight, invoiceDiscount: oldDiscount }, by, at: input.at },
+      ],
+    };
+    return { ok: true, changed: true, receipt: edited, lots: changedLots, summary };
   }
 
   const closed: Receipt = {
@@ -224,9 +242,9 @@ export function planClose(
     freight: usd(freight),
     invoiceDiscount: toMicros(discount) > 0n ? usd(discount) : undefined,
     status: "closed",
-    closedBy: input.by.trim(),
+    closedBy: by,
     closedAt: input.at,
-    history: [...receipt.history, { what: "close", freight, invoiceDiscount: discount, by: input.by.trim(), at: input.at }],
+    history: [...receipt.history, { what: "close", freight, invoiceDiscount: discount, by, at: input.at }],
   };
   return { ok: true, changed: true, receipt: closed, lots: changedLots, summary };
 }
