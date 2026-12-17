@@ -2,6 +2,18 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: receiving screens, Open invoice and Receive product (rework PR c)
+
+Details chosen while building the screens:
+
+- **The cost on the panel skips $0.00.** It starts from this invoice's lot cost, then the distributor's offer, then Shopify's "Cost per item", and a $0.00 offer or Cost per item counts as no cost, so the field is left empty for the receiver to type. The panel says where the cost came from.
+- **Search by name uses Shopify's own product picker,** the same one Import invoice uses, for labels that won't scan.
+- **A product that Shopify doesn't track, or that isn't stocked at the receiving location, can't be counted.** The panel says what to fix in Admin. Receiving never turns tracking on by itself.
+- **The invoice page refreshes every 10 seconds** while nobody is typing, so people receiving the same invoice see each other's counts.
+- **The invoice page shows the history** (closes, reopens, cost changes and edits after close), newest first.
+- **Open invoice checks for the invoice before uploading the first scan,** so opening an invoice that already exists never uploads a second copy.
+- **Not built yet, left for the ledger build (step 5a):** step 4b ("Cost per item" when a product had no units left) and step 6 (the opening lot's first-delivery cost). Both depend on the ledger's lot balances and opening lots.
+
 ## 2026-12-17: a closed invoice is completed, not locked (C5 reworded)
 
 - **Closing an invoice marks it completed; it does not lock it.** Counts, corrections, cost changes and freight or discount changes can still be saved on a closed invoice by anyone who can receive, without reopening it. Each one is recorded in the invoice's history with what changed, the old and new values, who and when. Why: Ismael never wanted a closed invoice locked; edits after close happen (a late box, a mistyped count, a wrong cost) and must stay possible, with an audit trail. Close and Reopen still never change stock by themselves. Approved by Ismael Dec 17.

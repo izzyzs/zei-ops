@@ -7,8 +7,8 @@ import { adminGraphql } from "../zei.server";
 
 /**
  * Receive stock, flow step 1: open invoices to keep receiving, closed ones by
- * distributor. Open invoice and the receive screen are rebuilt for the
- * simplified flow (Dec 16) in the next PR.
+ * distributor, and Open invoice for a new delivery. A closed invoice still
+ * opens and can be changed; changes are logged (C5).
  */
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -48,9 +48,9 @@ export default function ReceiveStock() {
   const { open, closed } = useLoaderData<typeof loader>();
   return (
     <s-page heading="Receive stock">
-      <s-banner tone="info">
-        Receiving is being rebuilt to keep the paper flow. Opening an invoice and scanning products into it come in the next update.
-      </s-banner>
+      <s-button slot="primary-action" variant="primary" href="/app/receive/new">
+        Open invoice
+      </s-button>
       <s-section heading="Open invoices">
         {open.length ? (
           <table className="zei-list" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
@@ -68,7 +68,9 @@ export default function ReceiveStock() {
               {open.map((r) => (
                 <tr key={r.handle} style={{ borderBottom: "1px solid #eee" }}>
                   <td style={{ padding: "10px 14px 10px 0" }}>{r.distributor}</td>
-                  <td>INV {r.invoiceNumber}</td>
+                  <td>
+                    <s-link href={`/app/receive/${r.handle}`}>INV {r.invoiceNumber}</s-link>
+                  </td>
                   <td>{r.invoiceDate}</td>
                   <td>{when(r.startedAt)}</td>
                   <td>{r.startedBy}</td>
@@ -80,7 +82,7 @@ export default function ReceiveStock() {
             </tbody>
           </table>
         ) : (
-          <s-paragraph>No open invoices.</s-paragraph>
+          <s-paragraph>No open invoices. After the delivery stamp and first scan, press Open invoice.</s-paragraph>
         )}
       </s-section>
       <s-section heading="Closed invoices">
@@ -88,7 +90,9 @@ export default function ReceiveStock() {
           <s-unordered-list>
             {closed.map((r) => (
               <s-list-item key={r.handle}>
-                {r.distributor} · INV {r.invoiceNumber} · {r.date}
+                <s-link href={`/app/receive/${r.handle}`}>
+                  {r.distributor} · INV {r.invoiceNumber} · {r.date}
+                </s-link>
               </s-list-item>
             ))}
           </s-unordered-list>
