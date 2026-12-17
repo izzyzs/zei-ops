@@ -2,6 +2,18 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: cost ledger rules (step 5a, part 1)
+
+Details chosen while writing the FIFO ledger rules in core:
+
+- **Units with no lot are held in an "unlotted" pool per product,** as the spec's "held with no cost" units. They count toward the product's units in the ledger (L1). They are the oldest stock, so sales take them first, costed at the oldest lot's cost and flagged as an estimate (no cost at all if the product has no lot). The pool can go below 0 when more is sold than the ledger holds, and the nightly check settles it. Before go-live's opening lots exist (for example on a dev store), a product's earlier stock shows up here.
+- **An increase (a recount, a shelf count, an unexplained increase, a return the ledger can't match) refills lots newest first, up to what each received, and holds the rest unlotted.** Why: the spec says increases go into the newest lot, but L4 requires every lot to keep 0 ≤ left ≤ received. Refilling the most recently emptied lots is the closest rule that keeps L4.
+- **A mistyped count fixed after some of its units sold** takes back what is still in that lot, and the rest FIFO from the other lots, because the units that sold were really other units.
+- **Sales are counted when an order line is fulfilled,** which is when Shopify's on-hand count goes down (a POS sale is fulfilled at once). So the ledger matches on-hand (L1) without having to subtract open orders. Cancelling an unfulfilled line changes nothing.
+- **Returns:** restocked units go back to the lots their sale took them from, the last taken first. A refund with no restock only takes back revenue. A return of a sale the ledger never saw (one from before the ledger started) goes back in as found units.
+- **Every applied event is logged in the order it was applied,** and a rebuild replays that log, so the rebuild comes out the same (L5). An event key that is already in the log is never applied again (L3).
+- **Margins:** revenue is what each order line brought in after its discounts, split over the lots its units came from. Cost is FIFO cost less restocked returns. Refunds take back revenue.
+
 ## 2026-12-17: Close and Reopen on the invoice page (rework PR e)
 
 Details chosen while building Close and Reopen:

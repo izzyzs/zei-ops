@@ -84,6 +84,9 @@ export interface LedgerEntry {
   lotHandle: string;
   delta: number;
   reason: AdjustReason;
+  /** Counts and corrections: the lot's unit cost and date received, for its ledger balance. */
+  unitCost?: string;
+  dateReceived?: string;
 }
 
 /**
