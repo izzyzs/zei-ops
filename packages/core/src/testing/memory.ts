@@ -6,7 +6,7 @@
  * effect, to stand in for a lost request or a lost response.
  */
 
-import type { InventoryChange, InventoryStore, LedgerEntry, LedgerStore, RecordStore } from "../ports";
+import type { CatalogItem, InventoryChange, InventoryStore, LedgerEntry, LedgerStore, NewProduct, ProductStore, RecordStore } from "../ports";
 import type { Distributor, Receipt, ReceivingCount, ReceivingLot, SupplierOffer } from "../types";
 
 export type FaultMode = "before" | "after";
@@ -147,6 +147,30 @@ export class MemoryLedger implements LedgerStore {
   }
 }
 
+/** Products as Quick add sees them. A created product starts with no stock, like Shopify's productCreate with quantity 0. */
+export class MemoryProducts implements ProductStore {
+  readonly items: (CatalogItem & { product: NewProduct })[] = [];
+  /** Every create sent, with its tags, in order. */
+  readonly created: NewProduct[] = [];
+  private nextId = 9000;
+
+  constructor(private readonly faults = new Faults()) {}
+
+  async findByCode(code: string) {
+    return this.items.filter((i) => i.barcodes.includes(code) || i.sku === code).map(clone);
+  }
+
+  async createProduct(product: NewProduct) {
+    let item!: CatalogItem & { product: NewProduct };
+    this.faults.write(`product:${product.barcode}`, () => {
+      item = { itemId: String(this.nextId++), title: product.title, sku: product.sku, barcodes: [product.barcode], unitCost: product.cost, product: clone(product) };
+      this.items.push(item);
+      this.created.push(clone(product));
+    });
+    return clone(item);
+  }
+}
+
 export function memoryDeps() {
   const faults = new Faults();
   return {
@@ -154,6 +178,7 @@ export function memoryDeps() {
     records: new MemoryRecords(faults),
     inventory: new MemoryInventory(faults),
     ledger: new MemoryLedger(faults),
+    products: new MemoryProducts(faults),
   };
 }
 

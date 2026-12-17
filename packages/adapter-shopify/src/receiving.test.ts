@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmPrice, lotHandle, markPageDone, receiveNotOnInvoice, saveCount, type CountInput } from "@zei-ops/core";
+import { closeInvoice, lotHandle, reopenInvoice, saveCount, type CountInput } from "@zei-ops/core";
 import { MemoryLedger } from "../../core/src/testing/memory";
 import { acmeReceipt } from "../../core/src/testing/receiptFixture";
 import type { DistributorRecord } from "./offers";
@@ -20,7 +20,8 @@ import type { AdminGraphql } from "./setup/runSetup";
 
 const acme: DistributorRecord = { id: "gid://shopify/Metaobject/1", handle: "acme-wholesale", name: "Acme Wholesale" };
 const RECEIPT = "receipt-acme-wholesale-88213";
-const LOT1 = lotHandle("acme-wholesale", "88213", 1);
+const LOT1 = lotHandle("acme-wholesale", "88213", "1001");
+const LOT2 = lotHandle("acme-wholesale", "88213", "1002");
 const LOCATION = "gid://shopify/Location/9";
 
 type Obj = { id: string; type: string; handle: string; fields: { key: string; value: string }[]; seq: number };
@@ -210,17 +211,20 @@ async function setup(opts: Parameters<typeof fakeShopify>[0] = {}) {
   );
   const ledger = new MemoryLedger();
   const ledgerCounts = async (lot: string) => [...ledger.entries.values()].filter((e) => e.lotHandle === lot && e.key.startsWith("rc-")).map((e) => e.key);
-  const deps = () => ({ records: receivingRecords(shop.graphql, acme, { ledgerCounts }), inventory: shopifyInventory(shop.graphql, LOCATION), ledger });
+  const ledgerLotsByPrefix = async (prefix: string) => [...new Set([...ledger.entries.values()].map((e) => e.lotHandle).filter((l) => l.startsWith(prefix)))];
+  const deps = () => ({ records: receivingRecords(shop.graphql, acme, { ledgerCounts, ledgerLotsByPrefix }), inventory: shopifyInventory(shop.graphql, LOCATION), ledger });
   return { shop, ledger, deps };
 }
 
 function input(overrides: Partial<CountInput> = {}): CountInput {
   return {
     receiptHandle: RECEIPT,
-    target: { lineNumber: 1 },
+    itemId: "1001",
+    vendorItemId: "D8123",
     countHandle: "rc-a1",
     kind: "count",
     quantity: 6,
+    cost: "2.50",
     enteredBy: "Ana",
     enteredAt: "2026-12-15T14:05:00Z",
     today: "2026-12-15",
@@ -249,13 +253,11 @@ describe("lot and count fields", () => {
     expect(lot).toMatchObject({
       handle: LOT1,
       receiptHandle: RECEIPT,
-      lineNumber: 1,
-      page: 1,
       itemId: "1001",
       distributorHandle: "acme-wholesale",
+      offerHandle: "acme-wholesale--d8123",
       vendorItemId: "D8123",
-      quantityInvoiced: 12,
-      invoicePrice: { amount: "2.50", currencyCode: "USD" },
+      enteredCost: { amount: "2.50", currencyCode: "USD" },
       unitCostPaid: { amount: "2.50", currencyCode: "USD" },
       quantityReceived: 6,
       dateReceived: "2026-12-15",
@@ -267,7 +269,9 @@ describe("lot and count fields", () => {
       shelfCount: 3,
       onHandBefore: 4,
     });
-    expect(fieldsOf(shop.find("receiving_lot", LOT1)).label).toBe("2026-12-15 · Acme Wholesale · INV 88213 · line 1");
+    expect(fieldsOf(shop.find("receiving_lot", LOT1)).label).toBe("2026-12-15 · Acme Wholesale · INV 88213 · D8123");
+    // The offer the count created is linked on the lot.
+    expect(fieldsOf(shop.find("receiving_lot", LOT1)).offer).toBe(shop.find("supplier_offer", "acme-wholesale--d8123")!.id);
   });
 
   it("a count reads back as it was written, with its label", async () => {
@@ -285,7 +289,7 @@ describe("lot and count fields", () => {
       enteredAt: "2026-12-15T14:05:00Z",
       status: "posted",
     });
-    expect(fieldsOf(node).label).toBe("INV 88213 · line 1 · +6 · Ana");
+    expect(fieldsOf(node).label).toBe("INV 88213 · D8123 · +6 · Ana");
   });
 
   it("refuses to write a lot below 0 or a count on another lot", () => {
@@ -336,15 +340,22 @@ describe("R1, R3 and R8 on Shopify: a retried count changes stock once", () => {
     });
   }
 
-  it("a held count of a product not on the invoice changes no stock until it is received (C3)", async () => {
-    const { shop, deps } = await setup({ onHand: { "1009": 2 } });
-    await saveCount(deps(), input({ target: { notOnInvoice: "1009" }, countHandle: "rc-n1", quantity: 2 }));
-    expect(shop.adjustments).toHaveLength(0);
-    expect(fieldsOf(shop.find("receiving_count", "rc-n1")).status).toBe("held");
-    await receiveNotOnInvoice(deps(), { receiptHandle: RECEIPT, itemId: "1009", price: "1.25", decidedBy: "Owner", allowed: ["Owner"], at: "2026-12-15T15:00:00Z" });
-    expect(shop.onHand.get("1009")).toBe(4);
-    expect(fieldsOf(shop.find("receiving_count", "rc-n1")).status).toBe("posted");
-    expect(fieldsOf(shop.find("receiving_lot", "lot-acme-wholesale-88213-x1009")).status).toBe("not_on_invoice");
+  it("Close and Reopen write unit costs and statuses and change no stock (C5, C6)", async () => {
+    const { shop, deps } = await setup({ onHand: { "1001": 0, "1002": 0 } });
+    await saveCount(deps(), input({ quantity: 12 }));
+    await saveCount(deps(), input({ itemId: "1002", vendorItemId: "N440", countHandle: "rc-b1", quantity: 6, cost: "4.00" }));
+    const before = shop.adjustments.length;
+    const r = await closeInvoice(deps(), { receiptHandle: RECEIPT, freight: "5.40", confirmed: true, by: "Ben", at: "2026-12-16T10:00:00Z" });
+    expect(r.ok).toBe(true);
+    expect(fieldsOf(shop.find("receiving_lot", LOT1))).toMatchObject({ unit_cost_paid: JSON.stringify({ amount: "2.75", currency_code: "USD" }), status: "closed" });
+    expect(fieldsOf(shop.find("receiving_lot", LOT2)).unit_cost_paid).toBe(JSON.stringify({ amount: "4.40", currency_code: "USD" }));
+    expect(fieldsOf(shop.find("receipt", RECEIPT))).toMatchObject({ status: "closed", closed_by: "Ben", freight: JSON.stringify({ amount: "5.40", currency_code: "USD" }) });
+    expect(fieldsOf(shop.find("supplier_offer", "acme-wholesale--d8123")).unit_cost).toBe(JSON.stringify({ amount: "2.75", currency_code: "USD" }));
+    await reopenInvoice(deps().records, { receiptHandle: RECEIPT, by: "Cy", at: "t" });
+    expect(fieldsOf(shop.find("receipt", RECEIPT)).status).toBe("open");
+    expect(fieldsOf(shop.find("receiving_lot", LOT1)).status).toBe("open");
+    expect(JSON.parse(fieldsOf(shop.find("receipt", RECEIPT)).history!).map((h: { what: string }) => h.what)).toEqual(["close", "reopen"]);
+    expect(shop.adjustments).toHaveLength(before);
   });
 });
 
@@ -354,7 +365,7 @@ describe("R2 on Shopify: receiving makes only idempotent, referenced stock chang
     await saveCount(deps(), input({ shelfCount: 1 }));
     await saveCount(deps(), input({ countHandle: "rc-a2", quantity: 60 }));
     await saveCount(deps(), input({ countHandle: "rc-a3", kind: "correction", quantity: -54, corrects: "rc-a2" }));
-    await confirmPrice(deps(), { receiptHandle: RECEIPT, lineNumber: 1, by: "Ben", at: "2026-12-15T15:00:00Z", today: "2026-12-15" });
+    await closeInvoice(deps(), { receiptHandle: RECEIPT, freight: "1.00", confirmed: true, by: "Ben", at: "2026-12-15T15:00:00Z" });
 
     const inventoryOps = shop.mutations.filter((m) => /inventory/i.test(m) || /Adjust/.test(m));
     expect(new Set(inventoryOps)).toEqual(new Set(["ReceivingAdjust"]));
@@ -403,42 +414,16 @@ describe("R5 when Shopify's search lags", () => {
       ledger,
     });
     await saveCount(deps(), input());
-    await saveCount(deps(), input({ target: { lineNumber: 2 }, countHandle: "rc-b1", quantity: 2 }));
+    await saveCount(deps(), input({ itemId: "1002", vendorItemId: "N440", countHandle: "rc-b1", quantity: 2, cost: "4.00" }));
     const counts = await deps().records.countsForReceipt(RECEIPT);
     expect(counts.map((c) => c.handle).sort()).toEqual(["rc-a1", "rc-b1"]);
   });
 
-  it("invoice-line lots are found by handle before search shows them", async () => {
+  it("the invoice's lots are found through the ledger before search shows them", async () => {
     const { deps } = await setup({ lag: 10 });
     await saveCount(deps(), input());
     const lots = await deps().records.lotsForReceipt(RECEIPT);
     expect(lots.map((l) => [l.handle, l.quantityReceived])).toEqual([[LOT1, 6]]);
-  });
-});
-
-describe("Price OK on Shopify", () => {
-  it("writes the confirmed price to the lot and the offer, and links the lot to its offer", async () => {
-    const { shop, deps } = await setup();
-    await saveCount(deps(), input({ quantity: 12 }));
-    expect(fieldsOf(shop.find("receiving_lot", LOT1)).offer).toBeUndefined(); // no offer yet
-    const r = await confirmPrice(deps(), { receiptHandle: RECEIPT, lineNumber: 1, typedPrice: "2.75", by: "Ben", at: "2026-12-15T15:00:00Z", today: "2026-12-15" });
-    expect(r.offer).toBe("written");
-    expect(r.lot.status).toBe("checked");
-    const offer = shop.find("supplier_offer", "acme-wholesale--d8123")!;
-    expect(fieldsOf(offer)).toMatchObject({ unit_cost: JSON.stringify({ amount: "2.75", currency_code: "USD" }), price_source: "invoice", price_date: "2026-12-10" });
-    const lot = fieldsOf(shop.find("receiving_lot", LOT1));
-    expect(lot.offer).toBe(offer.id);
-    expect(lot.confirmed_price).toBe(JSON.stringify({ amount: "2.75", currency_code: "USD" }));
-    expect(lot.status).toBe("checked");
-    expect(shop.adjustments).toHaveLength(1); // a price never changes stock
-  });
-
-  it("Mark page done saves who and when on the receipt", async () => {
-    const { shop, deps } = await setup();
-    await saveCount(deps(), input());
-    await saveCount(deps(), input({ target: { lineNumber: 2 }, countHandle: "rc-b1", quantity: 1 }));
-    await markPageDone(deps(), { receiptHandle: RECEIPT, page: 1, by: "Ana", at: "2026-12-15T16:00:00Z" });
-    expect(JSON.parse(fieldsOf(shop.find("receipt", RECEIPT)).pages_done!)).toEqual([{ page: 1, by: "Ana", at: "2026-12-15T16:00:00Z" }]);
   });
 });
 

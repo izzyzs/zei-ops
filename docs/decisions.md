@@ -2,6 +2,20 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: receiving rework, core rules and setup (rework PR b)
+
+Details chosen while writing the simplified receiving rules; flagged for review.
+
+- **C6 is worded "within half a cent per unit received"** instead of "within $0.01 per lot". Why: unit costs are kept in cents, so a lot of 100 units can be up to 50 cents off its exact share; the rule now says what rounding once per lot actually guarantees. The test is a property test over random invoices.
+- **Close also updates each product's distributor offer to the closed unit cost** (freight and discount spread in), unless the offer has a newer price date (O2). Why: offers hold the landed unit cost, the same rule as invoice imports.
+- **Every saved count creates or updates the distributor's offer for the product** with the lot's cost and the invoice date (step 5), so offers fill in from new receiving from day one. When a count creates a new offer, the lot is written once more so it links to that offer.
+- **Reopen sets the lots back to open as well as the receipt,** following the lot status rule; costs and stock stay as they are.
+- **Cost changes are logged on the receipt before the lot takes the new cost,** and a retry doesn't log the same change twice.
+- **A count needs a cost on a product's first count on an invoice;** later counts may leave it out and keep the lot's cost.
+- **Quick add's rules live in core now** (one product per barcode, no stock at creation, tags only from the store or by explicit Create tag, close spellings shown first). Creating the product in Shopify (`productCreate`) and loading the store's tags come with the Quick add screen PR.
+- **Setup deletes the fields the data model has dropped** (listed per type in setup's definitions) and never any other field. On a store that already has receiving records, their values in those fields go with them.
+- **The old invoice-first receive screens (Start receipt, the receipt page) are removed** in this PR; the open-invoices list stays. Open invoice and the receive page come back, simplified, in the next PR. `ZEI_OPS_NOT_ON_INVOICE_DECIDERS` is no longer read.
+
 ## 2026-12-16 (later): receiving simplified
 
 - **The app replaces only the POS step of receiving; the store's paper flow stays.** Delivery stamps, first and second scans, ink check-offs, page sign-offs and settling short or over with the distributor stay manual. Why: asking staff to change their whole receiving routine at once was too much; this still gets lots tied to invoices and distributors.

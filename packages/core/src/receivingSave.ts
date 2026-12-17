@@ -1,35 +1,38 @@
 /**
- * Receive stock save sequences (docs/architecture.md, "What one count does,
- * in order", "What Price OK does"). Each one is safe to repeat with the same
- * input: every record write is an upsert by handle and every stock change
- * carries an idempotency key, so Retry repeats the whole sequence (R1, R3, R8).
+ * Receive stock save sequences (docs/architecture.md, "Receive stock screen":
+ * "What one count does, in order", "What Close does"; simplified Dec 16).
+ * Each one is safe to repeat with the same input: every record write is an
+ * upsert by handle or sets values, and every stock change carries an
+ * idempotency key, so Retry repeats the whole sequence (R1, R3, R8).
  *
- * Order for a count: lot (first count only), count as pending (or held),
+ * Order for a count: lot (one per product per invoice, C4), count as pending,
  * ledger entries as pending, shelf-count change, count change, count posted,
- * lot recomputed, ledger confirmed. The ledger entries are written before the
- * stock changes they stand for (L2).
+ * lot recomputed, ledger confirmed, offer. The ledger entries are written
+ * before the stock changes they stand for (L2).
  *
- * Not here yet: the variant's offer and lot lists, Cost per item, the opening
- * lot's first-delivery cost (steps 4b, 5 and 6) and ledger re-costing. They
- * belong to the screens and the ledger build.
+ * Not here yet: the variant's offer and lot lists (the adapter), Cost per
+ * item, the opening lot's first-delivery cost, and ledger re-costing at
+ * Close. They belong to the screens and the ledger build.
  */
 
-import { notOnInvoiceLotHandle, lotHandle, offerHandle, shelfCountKey } from "./handles";
+import { lotHandle, offerHandle, receiptHandle, shelfCountKey } from "./handles";
+import { toMicros } from "./money";
 import type { InventoryChange, InventoryStore, LedgerEntry, LedgerStore, RecordStore } from "./ports";
 import {
-  canMarkPageDone,
+  assertOpen,
   checkCorrection,
   checkPrice,
   checkReceivingChange,
-  isDecided,
-  isOnInvoice,
-  lotStatus,
+  planClose,
+  planReopen,
   quantityReceived,
   ReceivingError,
   shelfAdjustment,
-  unitCostFor,
+  usd,
+  type CloseInput,
+  type CloseSummary,
 } from "./receiving";
-import type { Receipt, ReceiptLine, ReceivingCount, ReceivingLot, SupplierOffer } from "./types";
+import type { HistoryEntry, Receipt, ReceivingCount, ReceivingLot, SupplierOffer } from "./types";
 
 export interface ReceivingDeps {
   records: RecordStore;
@@ -37,78 +40,122 @@ export interface ReceivingDeps {
   ledger: LedgerStore;
 }
 
-/** The invoice line being counted, or a scanned product that isn't on the invoice. */
-export type CountTarget = { lineNumber: number } | { notOnInvoice: string };
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+async function loadReceipt(records: RecordStore, handle: string): Promise<Receipt> {
+  const receipt = await records.getReceipt(handle);
+  if (!receipt) throw new ReceivingError(`No invoice ${handle}`);
+  return receipt;
+}
+
+// ---------------------------------------------------------------- Open invoice
+
+export interface OpenInvoiceInput {
+  distributorHandle: string;
+  invoiceNumber: string;
+  invoiceDate: string; // YYYY-MM-DD
+  firstScanFile?: string;
+  by: string;
+  at: string; // ISO date-time
+}
+
+export type OpenInvoiceResult = { receipt: Receipt; existed: boolean; reopened: boolean };
+
+/**
+ * Open invoice (flow step 2). Saves a new open receipt, or opens the one this
+ * distributor and invoice number already have, reopening it if it was
+ * closed. Writes only the receipt (and lot statuses on a reopen) (R6).
+ */
+export async function openInvoice(records: RecordStore, input: OpenInvoiceInput): Promise<OpenInvoiceResult> {
+  const invoiceNumber = input.invoiceNumber.trim();
+  if (!invoiceNumber) throw new ReceivingError("Type the invoice number.");
+  let handle: string;
+  try {
+    handle = receiptHandle(input.distributorHandle, invoiceNumber);
+  } catch {
+    throw new ReceivingError("Pick the distributor, and type an invoice number with at least one letter or digit.");
+  }
+  const invoiceDate = input.invoiceDate.trim();
+  if (!DATE.test(invoiceDate) || Number.isNaN(Date.parse(invoiceDate))) {
+    throw new ReceivingError("The invoice date must look like 2026-12-15.");
+  }
+  if (!input.by.trim()) throw new ReceivingError("No staff name came with your Shopify sign-in.");
+
+  const existing = await records.getReceipt(handle);
+  if (existing) {
+    if (existing.status === "open") return { receipt: existing, existed: true, reopened: false };
+    const receipt = await reopenInvoice(records, { receiptHandle: handle, by: input.by, at: input.at });
+    return { receipt, existed: true, reopened: true };
+  }
+  const receipt: Receipt = {
+    handle,
+    distributorHandle: input.distributorHandle,
+    invoiceNumber,
+    invoiceDate,
+    firstScanFile: input.firstScanFile,
+    status: "open",
+    startedBy: input.by.trim(),
+    startedAt: input.at,
+    history: [],
+  };
+  await records.upsertReceipt(receipt);
+  return { receipt, existed: false, reopened: false };
+}
+
+// ---------------------------------------------------------------- Receive product
 
 export interface CountInput {
   receiptHandle: string;
-  target: CountTarget;
+  /** The scanned product. */
+  itemId: string;
+  /**
+   * The distributor's code for the product. Pass the code of the
+   * distributor's existing offer for this product, when there is one, so the
+   * count updates that offer and never makes a second one (O1).
+   */
+  vendorItemId?: string;
   /** Made on screen before the first attempt and reused by every retry. */
   countHandle: string;
   kind: "count" | "correction";
   quantity: number;
   corrects?: string;
+  /**
+   * Cost per unit from the invoice line. Required on a product's first count
+   * on an invoice; when it differs from the lot's, the lot and offer take it.
+   */
+  cost?: string;
   enteredBy: string;
   enteredAt: string; // ISO date-time
   today: string; // YYYY-MM-DD, the store's date
-  /** Optional, before a line's first count: what is on the shelf now (R8). */
+  /** Optional, before a product's first count on this invoice: what is on the shelf now (R8). */
   shelfCount?: number;
 }
 
 export interface CountResult {
   count: ReceivingCount;
   lot: ReceivingLot;
+  offer: OfferOutcome;
 }
 
-async function loadReceipt(records: RecordStore, handle: string): Promise<Receipt> {
-  const receipt = await records.getReceipt(handle);
-  if (!receipt) throw new ReceivingError(`No receipt ${handle}`);
-  return receipt;
-}
-
-function findLine(receipt: Receipt, lineNumber: number): ReceiptLine & { itemId: string } {
-  const line = receipt.lines.find((l) => l.lineNumber === lineNumber);
-  if (!line) throw new ReceivingError(`The invoice has no line ${lineNumber}`);
-  if (!line.itemId) throw new ReceivingError(`Line ${lineNumber} isn't matched to a product`);
-  return line as ReceiptLine & { itemId: string };
-}
-
-function targetLotHandle(receipt: Receipt, target: CountTarget): string {
-  return "lineNumber" in target
-    ? lotHandle(receipt.distributorHandle, receipt.invoiceNumber, target.lineNumber)
-    : notOnInvoiceLotHandle(receipt.distributorHandle, receipt.invoiceNumber, target.notOnInvoice);
-}
-
-/** A lot as made the first time a count or Price OK touches its line. */
-function newLot(receipt: Receipt, target: CountTarget, by: string, today: string): ReceivingLot {
-  const base = {
-    handle: targetLotHandle(receipt, target),
-    receiptHandle: receipt.handle,
-    distributorHandle: receipt.distributorHandle,
-    quantityReceived: 0,
-    dateReceived: today,
-    invoiceNumber: receipt.invoiceNumber,
-    receivedBy: by,
-    source: "receiving" as const,
-    costBasis: "invoice" as const,
-  };
-  if ("notOnInvoice" in target) {
-    return { ...base, itemId: target.notOnInvoice, quantityInvoiced: 0, status: "not_on_invoice" };
-  }
-  const line = findLine(receipt, target.lineNumber);
-  const vendorItemId = line.vendorItemId?.trim().toUpperCase() || undefined;
+function newLot(receipt: Receipt, input: CountInput, cost: string): ReceivingLot {
+  const vendorItemId = input.vendorItemId?.trim().toUpperCase() || undefined;
   return {
-    ...base,
-    lineNumber: line.lineNumber,
-    page: line.page,
-    itemId: line.itemId,
+    handle: lotHandle(receipt.distributorHandle, receipt.invoiceNumber, input.itemId),
+    receiptHandle: receipt.handle,
+    itemId: input.itemId.trim(),
+    distributorHandle: receipt.distributorHandle,
+    offerHandle: offerHandle(receipt.distributorHandle, { vendorItemId, itemId: input.itemId.trim() }),
     vendorItemId,
-    offerHandle: offerHandle(receipt.distributorHandle, { vendorItemId, itemId: line.itemId }),
-    quantityInvoiced: line.quantityInvoiced,
-    invoicePrice: line.price === null ? undefined : { amount: checkPrice(line.price), currencyCode: "USD" },
-    // Until the price is confirmed, the cost comes from the price as read.
-    unitCostPaid: line.price === null ? undefined : { amount: unitCostFor(receipt, line.price), currencyCode: "USD" },
+    enteredCost: usd(cost),
+    // Until the invoice is closed, the unit cost is the cost as typed.
+    unitCostPaid: usd(cost),
+    quantityReceived: 0,
+    dateReceived: input.today,
+    invoiceNumber: receipt.invoiceNumber,
+    receivedBy: input.enteredBy,
     status: "open",
+    source: "receiving",
+    costBasis: "invoice",
   };
 }
 
@@ -116,37 +163,61 @@ function sameCount(a: ReceivingCount, b: ReceivingCount): boolean {
   return a.lotHandle === b.lotHandle && a.kind === b.kind && a.quantity === b.quantity && a.corrects === b.corrects;
 }
 
+/**
+ * The cost change, logged on the receipt before the lot takes it. A retry
+ * finds the same change already logged as the lot's latest and doesn't log it twice.
+ */
+async function logCostChange(records: RecordStore, receipt: Receipt, entry: Extract<HistoryEntry, { what: "cost" }>): Promise<Receipt> {
+  const latest = [...receipt.history].reverse().find((h) => h.what === "cost" && h.lotHandle === entry.lotHandle);
+  if (latest && latest.what === "cost" && latest.old === entry.old && latest.new === entry.new) return receipt;
+  const next = { ...receipt, history: [...receipt.history, entry] };
+  await records.upsertReceipt(next);
+  return next;
+}
+
 /** Save one count or correction. Call again with the same input to retry. */
 export async function saveCount(deps: ReceivingDeps, input: CountInput): Promise<CountResult> {
   const { records, inventory } = deps;
-  const receipt = await loadReceipt(records, input.receiptHandle);
-  const handle = targetLotHandle(receipt, input.target);
+  let receipt = await loadReceipt(records, input.receiptHandle);
+  assertOpen(receipt); // C5
   if (input.kind === "count" && (!Number.isInteger(input.quantity) || input.quantity <= 0)) {
     throw new ReceivingError("A count is a whole number above 0.");
   }
+  const cost = input.cost === undefined || input.cost.trim() === "" ? undefined : checkPrice(input.cost);
+  const handle = lotHandle(receipt.distributorHandle, receipt.invoiceNumber, input.itemId);
 
-  // Step 1: the line's lot, on its first touch.
+  // Step 1: the product's lot on this invoice (C4), created by its first count.
   let lot = await records.getLot(handle);
   const lotCounts = lot ? await records.countsForLot(handle) : [];
   const otherCounts = lotCounts.filter((c) => c.handle !== input.countHandle);
   if (!lot) {
-    if (input.kind === "correction") throw new ReceivingError("There is no count on this line to correct.");
-    lot = newLot(receipt, input.target, input.enteredBy, input.today);
+    if (input.kind === "correction") throw new ReceivingError("This product has no count on this invoice to correct.");
+    if (!cost) throw new ReceivingError("Type the cost from the invoice line before saving the count.");
+    lot = newLot(receipt, input, cost);
+  } else if (lot.receiptHandle !== receipt.handle) {
+    throw new ReceivingError(`Lot ${handle} belongs to another invoice.`);
+  } else if (cost && (!lot.enteredCost || toMicros(lot.enteredCost.amount) !== toMicros(cost))) {
+    receipt = await logCostChange(records, receipt, {
+      what: "cost",
+      lotHandle: handle,
+      old: lot.enteredCost?.amount ?? "",
+      new: cost,
+      by: input.enteredBy,
+      at: input.enteredAt,
+    });
+    lot = { ...lot, enteredCost: usd(cost), unitCostPaid: usd(cost) };
   }
   if (input.shelfCount !== undefined && lot.shelfCount === undefined) {
-    if (otherCounts.length) throw new ReceivingError("A shelf count is entered before the line's first count.");
+    if (otherCounts.length) throw new ReceivingError("A shelf count is entered before the product's first count on this invoice.");
     if (!Number.isInteger(input.shelfCount) || input.shelfCount < 0) {
       throw new ReceivingError("A shelf count is a whole number, 0 or more.");
     }
     // Kept on the lot, so a retry uses the same on-hand count it replaced (R8).
     lot = { ...lot, shelfCount: input.shelfCount, onHandBefore: await inventory.onHand(lot.itemId) };
   }
-  if (isOnInvoice(lot) && !lot.unitCostPaid) {
-    throw new ReceivingError("This line's price couldn't be read. Enter the price from the page first.");
-  }
   await records.upsertLot(lot);
 
-  // Step 2: the count, pending (or held for an undecided product not on the invoice, C3).
+  // Step 2: the count, pending.
   const count: ReceivingCount = {
     handle: input.countHandle,
     receiptHandle: receipt.handle,
@@ -156,29 +227,35 @@ export async function saveCount(deps: ReceivingDeps, input: CountInput): Promise
     corrects: input.corrects,
     enteredBy: input.enteredBy,
     enteredAt: input.enteredAt,
-    status: isDecided(lot) ? "pending" : "held",
+    status: "pending",
   };
   const saved = lotCounts.find((c) => c.handle === count.handle) ?? (await records.getCount(count.handle));
   if (saved && !sameCount(saved, count)) throw new ReceivingError(`Count ${count.handle} was already saved differently.`);
-  if (saved?.status === "posted") return finishPosting(deps, receipt, lot, saved);
-  if (saved?.status === "held" && count.status === "held") return { count: saved, lot };
-  checkCorrection(count, lotCounts);
-  await records.upsertCount(saved ? { ...saved, status: count.status } : count);
-  if (count.status === "held") return { count, lot };
-
-  return postCount(deps, receipt, lot, { ...(saved ?? count), status: "pending" });
+  let result: { count: ReceivingCount; lot: ReceivingLot };
+  if (saved?.status === "posted") {
+    result = await finishPosting(deps, receipt, lot, saved);
+  } else {
+    checkCorrection(count, lotCounts);
+    if (!saved) await records.upsertCount(count);
+    result = await postCount(deps, receipt, lot, saved ?? count);
+  }
+  // Step 5: the distributor's offer takes the lot's cost, unless it has a newer price (O2).
+  const offer = await updateOffer(records, receipt, result.lot);
+  // A new offer: write the lot again so the store can link it to the offer that now exists.
+  if (offer === "created") await records.upsertLot(result.lot);
+  return { ...result, offer };
 }
 
-/** Steps 2b to 4b for a pending count. */
+/** Steps 2a to 4b for a pending count. */
 async function postCount(
   deps: ReceivingDeps,
   receipt: Receipt,
   lot: ReceivingLot,
   count: ReceivingCount,
-): Promise<CountResult> {
+): Promise<{ count: ReceivingCount; lot: ReceivingLot }> {
   const { records, inventory, ledger } = deps;
   const others = (await records.countsForLot(lot.handle)).filter((c) => c.handle !== count.handle);
-  // The shelf count is applied with the line's first stock change, keyed by the lot so it happens once.
+  // The shelf count is applied with the lot's first stock change, keyed by the lot so it happens once.
   const shelf = others.some((c) => c.status === "posted") ? null : shelfAdjustment(lot);
   const changes: InventoryChange[] = [];
   if (shelf) {
@@ -193,9 +270,9 @@ async function postCount(
   });
   changes.forEach(checkReceivingChange);
 
-  // Step 2b: ledger entries pending, before Shopify changes anything (L2).
+  // Step 2a: ledger entries pending, before Shopify changes anything (L2).
   await ledger.writePending(changes.map((c) => ledgerEntry(c, lot.handle)));
-  // Steps 2a and 3: the stock changes.
+  // Steps 2b and 3: the stock changes.
   for (const change of changes) await inventory.adjust(change);
   // Step 4: the count is posted.
   const posted = { ...count, status: "posted" as const };
@@ -209,9 +286,9 @@ async function finishPosting(
   receipt: Receipt,
   lot: ReceivingLot,
   count: ReceivingCount,
-): Promise<CountResult> {
+): Promise<{ count: ReceivingCount; lot: ReceivingLot }> {
   const updated = await recomputeLot(deps.records, receipt, lot);
-  // The shelf entry was written with the line's first posted count; confirming it again changes nothing.
+  // The shelf entry was written with the lot's first posted count; confirming it again changes nothing.
   const keys = shelfAdjustment(lot) ? [shelfCountKey(lot.handle), count.handle] : [count.handle];
   await deps.ledger.confirm(keys);
   return { count, lot: updated };
@@ -221,148 +298,120 @@ function ledgerEntry(change: InventoryChange, lotHandle: string): LedgerEntry {
   return { key: change.idempotencyKey, itemId: change.itemId, lotHandle, delta: change.delta, reason: change.reason };
 }
 
-/** R5 and C1: the lot's received quantity from its posted counts, and its status from that. */
+/** R5: the lot's received quantity from its posted counts. Its status follows the receipt. */
 async function recomputeLot(records: RecordStore, receipt: Receipt, lot: ReceivingLot): Promise<ReceivingLot> {
   const received = quantityReceived(await records.countsForLot(lot.handle));
-  const next = { ...lot, quantityReceived: received };
-  next.status = lotStatus(next, receipt.status);
-  await records.upsertLot(next);
+  const next: ReceivingLot = { ...lot, quantityReceived: received, status: receipt.status === "closed" ? "closed" : "open" };
+  if (next.quantityReceived !== lot.quantityReceived || next.status !== lot.status) await records.upsertLot(next);
   return next;
 }
 
-export type OfferOutcome = "written" | "older" | "no_invoice_date";
+/** created: the distributor had no offer for the product yet. */
+export type OfferOutcome = "created" | "written" | "unchanged" | "older";
 
-/** Confirmed price → the distributor's offer, unless the offer has a newer price (O2). */
+/** The lot's unit cost → the distributor's offer, unless the offer has a newer price (O2). */
 async function updateOffer(records: RecordStore, receipt: Receipt, lot: ReceivingLot): Promise<OfferOutcome> {
-  if (!receipt.invoiceDate) return "no_invoice_date";
-  const handle = lot.offerHandle!;
-  const before = await records.getOffer(handle);
+  if (!lot.offerHandle || !lot.unitCostPaid) return "unchanged";
+  const before = await records.getOffer(lot.offerHandle);
   if (before && before.priceDate > receipt.invoiceDate) return "older";
   const offer: SupplierOffer = {
-    handle,
+    handle: lot.offerHandle,
     itemId: lot.itemId,
     distributorHandle: lot.distributorHandle,
-    vendorItemId: lot.vendorItemId,
-    unitCost: lot.unitCostPaid!,
+    vendorItemId: lot.vendorItemId ?? before?.vendorItemId,
+    unitCost: lot.unitCostPaid,
     packSize: before?.packSize ?? 1,
     moq: before?.moq,
     priceSource: "invoice",
     priceDate: receipt.invoiceDate,
     status: "active",
   };
+  if (before && JSON.stringify(before) === JSON.stringify({ ...before, ...offer })) return "unchanged";
   await records.upsertOffer(offer);
-  return "written";
+  return before ? "written" : "created";
 }
 
-export interface PriceInput {
-  receiptHandle: string;
-  lineNumber: number;
-  /** The price written on the page, when it differs from the one read. The paper wins. */
-  typedPrice?: string;
-  by: string;
-  at: string;
-  today: string;
-}
-
-/** Price OK, or a price typed from the page. Re-costing posted counts in the ledger comes with the ledger. */
-export async function confirmPrice(
-  deps: ReceivingDeps,
-  input: PriceInput,
+/**
+ * A cost typed on a product already received on this invoice, without a new
+ * count (fixing a cost on a reopened invoice). Logged with who and when.
+ */
+export async function changeCost(
+  deps: Pick<ReceivingDeps, "records">,
+  input: { receiptHandle: string; lotHandle: string; cost: string; by: string; at: string },
 ): Promise<{ lot: ReceivingLot; offer: OfferOutcome }> {
   const { records } = deps;
-  const receipt = await loadReceipt(records, input.receiptHandle);
-  const target = { lineNumber: input.lineNumber };
-  findLine(receipt, input.lineNumber);
-  const lot = (await records.getLot(targetLotHandle(receipt, target))) ?? newLot(receipt, target, input.by, input.today);
-  const price = input.typedPrice ?? lot.invoicePrice?.amount;
-  if (price === undefined) throw new ReceivingError("The price couldn't be read. Type the price from the page.");
-  const confirmed: ReceivingLot = {
-    ...lot,
-    confirmedPrice: { amount: checkPrice(price), currencyCode: "USD" },
-    priceConfirmedBy: input.by,
-    priceConfirmedAt: input.at,
-    unitCostPaid: { amount: unitCostFor(receipt, price), currencyCode: "USD" },
-    costBasis: "invoice",
-  };
-  await records.upsertLot(confirmed);
-  const offer = await updateOffer(records, receipt, confirmed);
-  return { lot: await recomputeLot(records, receipt, confirmed), offer };
+  let receipt = await loadReceipt(records, input.receiptHandle);
+  assertOpen(receipt); // C5
+  const cost = checkPrice(input.cost);
+  const lot = await records.getLot(input.lotHandle);
+  if (!lot || lot.receiptHandle !== receipt.handle) throw new ReceivingError(`No lot ${input.lotHandle} on this invoice`);
+  if (lot.enteredCost && toMicros(lot.enteredCost.amount) === toMicros(cost)) {
+    return { lot, offer: await updateOffer(records, receipt, lot) };
+  }
+  receipt = await logCostChange(records, receipt, {
+    what: "cost",
+    lotHandle: lot.handle,
+    old: lot.enteredCost?.amount ?? "",
+    new: cost,
+    by: input.by,
+    at: input.at,
+  });
+  const next = { ...lot, enteredCost: usd(cost), unitCostPaid: usd(cost) };
+  await records.upsertLot(next);
+  return { lot: next, offer: await updateOffer(records, receipt, next) };
 }
 
-export interface NotOnInvoiceDecision {
-  receiptHandle: string;
-  itemId: string;
-  price: string;
-  decidedBy: string;
-  /** Who may decide, from deployment config (C3). */
-  allowed: string[];
-  at: string;
+// ---------------------------------------------------------------- Close and Reopen
+
+async function countsByLot(records: RecordStore, lots: ReceivingLot[]): Promise<Map<string, ReceivingCount[]>> {
+  return new Map(await Promise.all(lots.map(async (l) => [l.handle, await records.countsForLot(l.handle)] as const)));
 }
+
+export type CloseResult =
+  | { ok: false; reason: string; pendingCounts: string[] }
+  | { ok: true; changed: boolean; receipt: Receipt; lots: ReceivingLot[]; summary: CloseSummary };
 
 /**
- * C3: a person named in deployment config receives a product that wasn't on
- * the invoice, at the price they enter. That posts its held counts. Call
- * again to retry.
+ * Close invoice (flow step 5, C5, C6): the lots' unit costs with freight and
+ * any invoice discount spread in, then the offers, then the receipt last, so
+ * a failed Close is simply pressed again. No stock change.
  */
-export async function receiveNotOnInvoice(
-  deps: ReceivingDeps,
-  input: NotOnInvoiceDecision,
-): Promise<{ lot: ReceivingLot; posted: string[]; offer: OfferOutcome }> {
-  const { records } = deps;
-  if (!input.allowed.includes(input.decidedBy)) {
-    throw new ReceivingError(`${input.decidedBy} can't receive products that aren't on the invoice.`);
-  }
-  const receipt = await loadReceipt(records, input.receiptHandle);
-  const handle = targetLotHandle(receipt, { notOnInvoice: input.itemId });
-  const lot = await records.getLot(handle);
-  if (!lot) throw new ReceivingError("This product hasn't been counted on this receipt.");
-  const price = checkPrice(input.price);
-  const decided: ReceivingLot = {
-    ...lot,
-    offerHandle: lot.offerHandle ?? offerHandle(receipt.distributorHandle, { itemId: lot.itemId }),
-    confirmedPrice: lot.confirmedPrice ?? { amount: price, currencyCode: "USD" },
-    priceConfirmedBy: lot.priceConfirmedBy ?? input.decidedBy,
-    priceConfirmedAt: lot.priceConfirmedAt ?? input.at,
-    unitCostPaid: lot.unitCostPaid ?? { amount: price, currencyCode: "USD" },
-  };
-  await records.upsertLot(decided);
-  const offer = await updateOffer(records, receipt, decided);
-
-  const posted: string[] = [];
-  let current = decided;
-  for (const count of await records.countsForLot(handle)) {
-    if (count.status === "posted") continue;
-    const pending = { ...count, status: "pending" as const };
-    await records.upsertCount(pending);
-    current = (await postCount(deps, receipt, current, pending)).lot;
-    posted.push(count.handle);
-  }
-  return { lot: await recomputeLot(records, receipt, current), posted, offer };
-}
-
-/** Mark page done: a record of who and when. It closes nothing, and marking a page twice keeps the first. */
-export async function markPageDone(
+export async function closeInvoice(
   deps: Pick<ReceivingDeps, "records">,
-  input: { receiptHandle: string; page: number; by: string; at: string },
-): Promise<Receipt> {
+  input: CloseInput & { receiptHandle: string },
+): Promise<CloseResult> {
   const { records } = deps;
   const receipt = await loadReceipt(records, input.receiptHandle);
-  if (receipt.pagesDone.some((p) => p.page === input.page)) return receipt;
   const lots = await records.lotsForReceipt(receipt.handle);
-  const counts = new Map(await Promise.all(lots.map(async (l) => [l.handle, await records.countsForLot(l.handle)] as const)));
-  if (!canMarkPageDone(receipt, input.page, lots, counts)) {
-    throw new ReceivingError(`Every product on page ${input.page} needs a count first.`);
-  }
-  const next = { ...receipt, pagesDone: [...receipt.pagesDone, { page: input.page, by: input.by, at: input.at }] };
-  await records.upsertReceipt(next);
-  return next;
+  const plan = planClose(receipt, lots, await countsByLot(records, lots), input);
+  if (!plan.ok) return plan;
+  for (const lot of plan.lots) await records.upsertLot(lot);
+  for (const lot of plan.lots) await updateOffer(records, plan.receipt, lot);
+  if (plan.receipt !== receipt) await records.upsertReceipt(plan.receipt);
+  const all = lots.map((l) => plan.lots.find((x) => x.handle === l.handle) ?? l);
+  return { ok: true, changed: plan.changed, receipt: plan.receipt, lots: all, summary: plan.summary };
 }
+
+/** Reopen (flow step 6): the receipt first, then its lots. No stock or cost change (C5). */
+export async function reopenInvoice(
+  records: RecordStore,
+  input: { receiptHandle: string; by: string; at: string },
+): Promise<Receipt> {
+  const receipt = await loadReceipt(records, input.receiptHandle);
+  const lots = await records.lotsForReceipt(receipt.handle);
+  const plan = planReopen(receipt, lots, input);
+  if (plan.receipt !== receipt) await records.upsertReceipt(plan.receipt);
+  for (const lot of plan.lots) await records.upsertLot(lot);
+  return plan.receipt;
+}
+
+// ---------------------------------------------------------------- repair and retry
 
 /**
- * R5 repair: sets a lot's received quantity and status from its counts again.
- * The screen calls it when a lot it shows disagrees with its posted counts,
- * which can happen when two people count the same line at the same moment.
- * It only sets values, so it is safe to repeat.
+ * R5 repair: sets a lot's received quantity from its counts again. The
+ * screen calls it when a lot it shows disagrees with its posted counts,
+ * which can happen when two people count the same product at the same
+ * moment. It only sets values, so it is safe to repeat.
  */
 export async function refreshLot(
   deps: Pick<ReceivingDeps, "records">,
@@ -370,7 +419,7 @@ export async function refreshLot(
 ): Promise<ReceivingLot> {
   const receipt = await loadReceipt(deps.records, input.receiptHandle);
   const lot = await deps.records.getLot(input.lotHandle);
-  if (!lot || lot.receiptHandle !== receipt.handle) throw new ReceivingError(`No lot ${input.lotHandle} on this receipt`);
+  if (!lot || lot.receiptHandle !== receipt.handle) throw new ReceivingError(`No lot ${input.lotHandle} on this invoice`);
   return recomputeLot(deps.records, receipt, lot);
 }
 
@@ -378,11 +427,13 @@ export async function refreshLot(
 export function retryInput(count: ReceivingCount, lot: ReceivingLot, today: string): CountInput {
   return {
     receiptHandle: count.receiptHandle,
-    target: lot.lineNumber !== undefined ? { lineNumber: lot.lineNumber } : { notOnInvoice: lot.itemId },
+    itemId: lot.itemId,
+    vendorItemId: lot.vendorItemId,
     countHandle: count.handle,
     kind: count.kind,
     quantity: count.quantity,
     corrects: count.corrects,
+    cost: lot.enteredCost?.amount,
     enteredBy: count.enteredBy,
     enteredAt: count.enteredAt,
     today,

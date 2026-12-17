@@ -59,3 +59,11 @@ export async function ledgerCountHandlesByPrefix(shop: string, lotHandlePrefix: 
     SELECT "key" FROM "LedgerEntry" WHERE "shop" = ${shop} AND "lotHandle" LIKE ${pattern} ESCAPE '\\' AND "key" LIKE 'rc-%'`;
   return rows.map((r: { key: string }) => r.key);
 }
+
+/** Handles of every lot with a ledger entry whose handle starts with this prefix (all of a receipt's lots, R5). */
+export async function ledgerLotHandlesByPrefix(shop: string, lotHandlePrefix: string): Promise<string[]> {
+  const pattern = `${lotHandlePrefix.replace(/[\\%_]/g, "\\$&")}%`;
+  const rows = await prisma.$queryRaw<{ lotHandle: string }[]>`
+    SELECT DISTINCT "lotHandle" FROM "LedgerEntry" WHERE "shop" = ${shop} AND "lotHandle" LIKE ${pattern} ESCAPE '\\'`;
+  return rows.map((r: { lotHandle: string }) => r.lotHandle);
+}

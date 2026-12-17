@@ -79,8 +79,12 @@ function fakeStore() {
             if (o.update.required !== undefined) f.required = o.update.required;
             if (o.update.validations) f.validations = o.update.validations;
             if (o.update.capabilities) f.capabilities = o.update.capabilities;
+          } else if (o.delete) {
+            const removed = METAOBJECTS.find((m) => m.type === def.type)?.removedFields ?? [];
+            if (!removed.includes(o.delete.key)) throw new Error(`setup deleted ${def.type}.${o.delete.key}, which isn't listed as removed`);
+            def.fields = def.fields.filter((f) => f.key !== o.delete.key);
           } else {
-            throw new Error("setup must never delete a field");
+            throw new Error("unknown field operation");
           }
         }
         return { metaobjectDefinitionUpdate: { metaobjectDefinition: def, userErrors: [] } };
@@ -164,16 +168,17 @@ describe("runSetup", () => {
 
     const byKey = new Map(lot.fields.map((f) => [f.key, f]));
     // New fields added, including the reference to the receipt type created first.
-    for (const k of ["source", "cost_basis", "shelf_count", "receipt", "quantity_invoiced", "confirmed_price"]) {
+    for (const k of ["source", "cost_basis", "shelf_count", "receipt", "entered_cost"]) {
       expect(byKey.has(k), k).toBe(true);
     }
     expect(byKey.get("receipt")!.validations).toEqual([
       { name: "metaobject_definition_id", value: store.metaobjects.get("receipt")!.id },
     ]);
-    // Changed fields: offer, cost and quantity left optional; quantity received from 0; lot status choices.
+    // Changed fields: offer and cost optional; quantity received from 0; lot status choices.
     expect(byKey.get("offer")!.required).toBe(false);
     expect(byKey.get("unit_cost_paid")!.required).toBe(false);
-    expect(byKey.get("quantity_left")!.required).toBe(false);
+    // quantity_left is dropped from the data model, so setup removed it.
+    expect(byKey.has("quantity_left")).toBe(false);
     expect(byKey.get("quantity_received")!.validations).toEqual([{ name: "min", value: "0" }]);
     expect(JSON.parse(byKey.get("status")!.validations![0]!.value)).toEqual(field("receiving_lot", "status").choices);
     expect(byKey.get("status")!.capabilities?.adminFilterable?.enabled).toBe(true);
@@ -183,6 +188,35 @@ describe("runSetup", () => {
     const again = await runSetup(store.graphql);
     expect(again.updated).toEqual([]);
     expect(store.calls.filter((c) => c.startsWith("Create") || c.startsWith("Update"))).toEqual([]);
+  });
+
+  it("removes the fields the Dec 16 simplification dropped, and no others", async () => {
+    const store = fakeStore();
+    await runSetup(store.graphql);
+    const receipt = store.metaobjects.get("receipt")!;
+    const lot = store.metaobjects.get("receiving_lot")!;
+    // The Dec 15 shape: the invoice-first fields, plus a field someone added by hand in Admin.
+    receipt.fields.push(
+      ...["lines", "pages_done", "boxes", "finished_at"].map((key) => ({ key, type: key === "finished_at" ? "date_time" : key === "boxes" ? "number_integer" : "json" })),
+      { key: "store_note", type: "single_line_text_field" },
+    );
+    lot.fields.push({ key: "line_number", type: "number_integer" }, { key: "confirmed_price", type: "money" });
+    const report = await runSetup(store.graphql);
+    expect(report.updated.sort()).toEqual(["metaobject:receipt", "metaobject:receiving_lot"]);
+    const keys = (d: { fields: { key: string }[] }) => d.fields.map((f) => f.key);
+    expect(keys(receipt)).not.toContain("lines");
+    expect(keys(receipt)).not.toContain("finished_at");
+    expect(keys(receipt)).toContain("store_note");
+    expect(keys(lot)).not.toContain("line_number");
+    expect(keys(lot)).not.toContain("confirmed_price");
+    store.calls.length = 0;
+    expect((await runSetup(store.graphql)).updated).toEqual([]);
+  });
+
+  it("never lists a removed field that is still in the data model", () => {
+    for (const d of METAOBJECTS) {
+      for (const key of d.removedFields ?? []) expect(d.fields.some((f) => f.key === key), `${d.type}.${key}`).toBe(false);
+    }
   });
 
   it("stops on a field whose type differs, without changing anything", async () => {
@@ -202,23 +236,23 @@ describe("runSetup", () => {
       "label", "variant", "distributor", "vendor_item_id", "unit_cost", "pack_size", "moq", "price_source", "price_date", "status",
     ]);
     expect(keys.receipt).toEqual([
-      "label", "distributor", "invoice_number", "invoice_date", "invoice_total", "boxes", "delivery_service",
-      "stamp_received_by", "stamp_date", "started_by", "started_at", "first_scan", "lines", "pages_done", "status",
-      "finished_by", "finished_at", "received_record", "corrections",
+      "label", "distributor", "invoice_number", "invoice_date", "started_by", "started_at", "first_scan", "freight",
+      "invoice_discount", "status", "closed_by", "closed_at", "history",
     ]);
     expect([...keys.receiving_lot!].sort()).toEqual(
       [
-        "label", "receipt", "line_number", "page", "variant", "distributor", "offer", "vendor_item_id",
-        "quantity_invoiced", "invoice_price", "confirmed_price", "price_confirmed_by", "price_confirmed_at",
-        "quantity_received", "unit_cost_paid", "date_received", "invoice_number", "received_by", "quantity_left",
-        "status", "source", "cost_basis", "shelf_count", "on_hand_before",
+        "label", "receipt", "variant", "distributor", "offer", "vendor_item_id", "entered_cost", "quantity_received",
+        "unit_cost_paid", "date_received", "invoice_number", "received_by", "status", "source", "cost_basis",
+        "shelf_count", "on_hand_before",
       ].sort(),
     );
     expect(keys.receiving_count).toEqual([
       "label", "receipt", "lot", "kind", "quantity", "corrects", "entered_by", "entered_at", "status",
     ]);
-    expect(field("receiving_lot", "status").choices).toEqual(["open", "checked", "short", "over", "not_on_invoice"]);
-    expect(field("receiving_count", "status").choices).toEqual(["pending", "posted", "held"]);
+    expect(field("receipt", "status").choices).toEqual(["open", "closed"]);
+    expect(field("receipt", "invoice_date").required).toBe(true);
+    expect(field("receiving_lot", "status").choices).toEqual(["open", "closed"]);
+    expect(field("receiving_count", "status").choices).toEqual(["pending", "posted"]);
     expect(keys.order_plan_line).toContain("below_moq");
   });
 });

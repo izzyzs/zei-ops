@@ -1,14 +1,14 @@
 import {
-  confirmPrice,
+  changeCost,
+  closeInvoice,
   countHandle,
-  markPageDone,
+  openInvoice,
   quantityReceived,
-  receiveNotOnInvoice,
   refreshLot,
+  reopenInvoice,
   retryInput,
   saveCount,
   ReceivingError,
-  type CountTarget,
   type ReceivingCount,
   type ReceivingLot,
 } from "@zei-ops/core";
@@ -20,17 +20,18 @@ import {
   receivingRecords,
   shopifyInventory,
   type AdminGraphql,
+  type DistributorRecord,
   type ReceivingRecords,
 } from "@zei-ops/adapter-shopify";
-import { appLedger, ledgerCountHandles, ledgerCountHandlesByPrefix } from "./ledger.server";
+import { appLedger, ledgerCountHandles, ledgerCountHandlesByPrefix, ledgerLotHandlesByPrefix } from "./ledger.server";
 import { receivingConfig } from "./zei.server";
 
 /**
- * The receipt screen's saves (Receive stock, flow steps 3 to 5): a count or
- * correction, its Retry, Price OK, receiving a product that isn't on the
- * invoice, and Mark page done. Each calls the core sequence, then adds the
- * offer and lot to the variant's lists (step 5). Every one is safe to send
- * again with the same input.
+ * Receive stock's saves (simplified Dec 16: receiving keeps the paper flow):
+ * Open invoice, a count or correction with its cost, its Retry, a cost
+ * change, Close and Reopen. Each calls the core sequence, then adds the offer
+ * and lot to the variant's lists (step 5). Every one is safe to send again
+ * with the same input. The screens that call these come in the next PR.
  */
 
 /**
@@ -44,17 +45,19 @@ export type ReceivingAction =
   | {
       intent: "count";
       id: string;
-      target: CountTarget;
+      itemId: string;
+      vendorItemId?: string;
       kind: "count" | "correction";
       quantity: number;
       corrects?: string;
+      cost?: string;
       shelfCount?: number;
       today: string;
     }
   | { intent: "retry"; countHandle: string; today: string }
-  | { intent: "price"; lineNumber: number; typedPrice?: string; today: string }
-  | { intent: "decide"; itemId: string; price: string }
-  | { intent: "page"; page: number }
+  | { intent: "cost"; lotHandle: string; cost: string }
+  | { intent: "close"; freight: string; invoiceDiscount?: string; confirmed: boolean }
+  | { intent: "reopen" }
   | { intent: "lookup"; code: string };
 
 export interface Context {
@@ -71,15 +74,25 @@ export function normalizePrice(text: string): string {
   return Number(t).toFixed(2);
 }
 
-async function depsFor(ctx: Context) {
-  const records0 = await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle);
-  const location = await receivingLocation(ctx.graphql, receivingConfig.location());
-  return {
-    records: records0.records,
-    receipt: records0.receipt,
-    inventory: shopifyInventory(ctx.graphql, location.id),
-    ledger: appLedger(ctx.shop),
-  };
+function recordsFor(graphql: AdminGraphql, shop: string, distributor: DistributorRecord) {
+  return receivingRecords(graphql, distributor, {
+    ledgerCounts: (lot) => ledgerCountHandles(shop, lot),
+    ledgerCountsByPrefix: (prefix) => ledgerCountHandlesByPrefix(shop, prefix),
+    ledgerLotsByPrefix: (prefix) => ledgerLotHandlesByPrefix(shop, prefix),
+  });
+}
+
+/** Open invoice (flow step 2): a new open receipt, or the existing one, reopened if it was closed. */
+export async function openInvoiceFor(
+  graphql: AdminGraphql,
+  shop: string,
+  staff: string,
+  input: { distributorHandle: string; invoiceNumber: string; invoiceDate: string; firstScanFile?: string },
+) {
+  if (!staff) throw new ReceivingError("Your Shopify sign-in didn't give a staff name. Reload the app.");
+  const distributor = (await loadDistributors(graphql)).find((d) => d.handle === input.distributorHandle);
+  if (!distributor) throw new ReceivingError("Pick the distributor.");
+  return openInvoice(recordsFor(graphql, shop, distributor), { ...input, by: staff, at: new Date().toISOString() });
 }
 
 export async function receivingRecordsFor(graphql: AdminGraphql, shop: string, receiptHandle: string) {
@@ -89,18 +102,21 @@ export async function receivingRecordsFor(graphql: AdminGraphql, shop: string, r
   const distributor = distributors
     .filter((d) => prefix.startsWith(`${d.handle}-`))
     .sort((a, b) => b.handle.length - a.handle.length)[0];
-  if (!distributor) throw new ReceivingError("This receipt's distributor wasn't found.");
-  const records = receivingRecords(graphql, distributor, {
-    ledgerCounts: (lot) => ledgerCountHandles(shop, lot),
-    ledgerCountsByPrefix: (prefix) => ledgerCountHandlesByPrefix(shop, prefix),
-  });
+  if (!distributor) throw new ReceivingError("This invoice's distributor wasn't found.");
+  const records = recordsFor(graphql, shop, distributor);
   const receipt = await records.getReceipt(receiptHandle);
-  if (!receipt) throw new ReceivingError("No such receipt.");
-  if (receipt.distributorHandle !== distributor.handle) throw new ReceivingError("This receipt's distributor doesn't match its handle.");
+  if (!receipt) throw new ReceivingError("No such invoice.");
+  if (receipt.distributorHandle !== distributor.handle) throw new ReceivingError("This invoice's distributor doesn't match its handle.");
   return { records, receipt, distributor };
 }
 
-/** Step 5, after a count or a price: the offer and the lot on the variant's lists. */
+async function depsFor(ctx: Context) {
+  const r = await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle);
+  const location = await receivingLocation(ctx.graphql, receivingConfig.location());
+  return { ...r, inventory: shopifyInventory(ctx.graphql, location.id), ledger: appLedger(ctx.shop) };
+}
+
+/** Step 5, after a count or a cost: the offer and the lot on the variant's lists. */
 async function linkLists(graphql: AdminGraphql, records: ReceivingRecords, lot: ReceivingLot) {
   const [offerId, lotId] = await Promise.all([
     lot.offerHandle ? records.idOf("supplier_offer", lot.offerHandle) : null,
@@ -115,31 +131,32 @@ export async function runAction(ctx: Context, a: ReceivingAction) {
   }
   if (!ctx.staff) throw new ReceivingError("Your Shopify sign-in didn't give a staff name. Reload the app.");
   const deps = await depsFor(ctx);
-  if (deps.receipt.status !== "open") throw new ReceivingError("This receipt is finished.");
   const now = new Date().toISOString();
 
   switch (a.intent) {
     case "count": {
       const r = await saveCount(deps, {
         receiptHandle: ctx.receiptHandle,
-        target: a.target,
+        itemId: a.itemId,
+        vendorItemId: a.vendorItemId,
         countHandle: countHandle(a.id),
         kind: a.kind,
         quantity: a.quantity,
         corrects: a.corrects,
+        cost: a.cost === undefined || a.cost.trim() === "" ? undefined : normalizePrice(a.cost),
         enteredBy: ctx.staff,
         enteredAt: now,
         today: a.today,
         shelfCount: a.shelfCount,
       });
       if (r.count.status === "posted") await linkLists(ctx.graphql, deps.records, r.lot);
-      return { intent: a.intent, count: r.count, lot: r.lot };
+      return { intent: a.intent, count: r.count, lot: r.lot, offer: r.offer };
     }
     case "retry": {
       const count = await deps.records.getCount(a.countHandle);
-      if (!count || count.receiptHandle !== ctx.receiptHandle) throw new ReceivingError("No such count on this receipt.");
+      if (!count || count.receiptHandle !== ctx.receiptHandle) throw new ReceivingError("No such count on this invoice.");
       const lot = await deps.records.getLot(count.lotHandle);
-      if (!lot) throw new ReceivingError("This count's line has no lot.");
+      if (!lot) throw new ReceivingError("This count's product has no lot.");
       if (count.status === "pending" && Date.now() - Date.parse(count.enteredAt) > RETRY_WINDOW_MS) {
         throw new ReceivingError(
           "This count is more than 23 hours old. Shopify only recognizes a repeated save for 24 hours, so a retry could add its stock twice. Check the product's stock history in Admin before anything else is done with it.",
@@ -147,35 +164,27 @@ export async function runAction(ctx: Context, a: ReceivingAction) {
       }
       const r = await saveCount(deps, retryInput(count, lot, a.today));
       if (r.count.status === "posted") await linkLists(ctx.graphql, deps.records, r.lot);
-      return { intent: a.intent, count: r.count, lot: r.lot };
+      return { intent: a.intent, count: r.count, lot: r.lot, offer: r.offer };
     }
-    case "price": {
-      const r = await confirmPrice(deps, {
-        receiptHandle: ctx.receiptHandle,
-        lineNumber: a.lineNumber,
-        typedPrice: a.typedPrice === undefined ? undefined : normalizePrice(a.typedPrice),
-        by: ctx.staff,
-        at: now,
-        today: a.today,
-      });
+    case "cost": {
+      const r = await changeCost(deps, { receiptHandle: ctx.receiptHandle, lotHandle: a.lotHandle, cost: normalizePrice(a.cost), by: ctx.staff, at: now });
       await linkLists(ctx.graphql, deps.records, r.lot);
       return { intent: a.intent, lot: r.lot, offer: r.offer };
     }
-    case "decide": {
-      const r = await receiveNotOnInvoice(deps, {
+    case "close": {
+      const r = await closeInvoice(deps, {
         receiptHandle: ctx.receiptHandle,
-        itemId: a.itemId,
-        price: normalizePrice(a.price),
-        decidedBy: ctx.staff,
-        allowed: receivingConfig.notOnInvoiceDeciders(),
+        freight: normalizePrice(a.freight || "0"),
+        invoiceDiscount: a.invoiceDiscount?.trim() ? normalizePrice(a.invoiceDiscount) : undefined,
+        confirmed: a.confirmed,
+        by: ctx.staff,
         at: now,
       });
-      await linkLists(ctx.graphql, deps.records, r.lot);
-      return { intent: a.intent, lot: r.lot, posted: r.posted, offer: r.offer };
+      return { intent: a.intent, result: r };
     }
-    case "page": {
-      const receipt = await markPageDone(deps, { receiptHandle: ctx.receiptHandle, page: a.page, by: ctx.staff, at: now });
-      return { intent: a.intent, pagesDone: receipt.pagesDone };
+    case "reopen": {
+      const receipt = await reopenInvoice(deps.records, { receiptHandle: ctx.receiptHandle, by: ctx.staff, at: now });
+      return { intent: a.intent, status: receipt.status };
     }
   }
 }
@@ -185,7 +194,7 @@ const SEARCH_SETTLE_MS = 30 * 1000;
 
 /**
  * Lots whose received quantity disagrees with their posted counts (R5), set
- * again from the counts. Two people counting the same line at the same
+ * again from the counts. Two people counting the same product at the same
  * moment can each miss the other's count for a moment; this puts it right.
  * A lot changed in the last 30 seconds is left alone: a count posted since
  * then may not show in Shopify's search yet, and every posted count changes

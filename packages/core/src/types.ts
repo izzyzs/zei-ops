@@ -24,76 +24,51 @@ export interface SupplierOffer {
   status: "active" | "discontinued";
 }
 
-/** One invoice received (docs/architecture.md, `receipt`). */
+/** One invoice received (docs/architecture.md, `receipt`; simplified Dec 16). */
 export interface Receipt {
   handle: string;
   distributorHandle: string;
   invoiceNumber: string;
-  invoiceDate?: string; // YYYY-MM-DD
-  invoiceTotal?: Money;
-  /** Scales every read or confirmed price into a unit cost: freight and invoice discounts spread in (landedCost). */
-  costFactor: string;
-  lines: ReceiptLine[];
-  pagesDone: PageDone[];
-  /** The delivery stamp, as written on the paper at the door. */
-  stamp?: DeliveryStamp;
-  /** The first-scan file, as the adapter names it. Opaque to core. */
+  invoiceDate: string; // YYYY-MM-DD, typed at Open invoice
+  /** The first-scan file, as the adapter names it. Opaque to core. Optional. */
   firstScanFile?: string;
-  status: "open" | "finished";
+  /** Typed at Close, spread into unit costs. */
+  freight?: Money;
+  /** Typed at Close, only for a discount printed for the whole invoice. */
+  invoiceDiscount?: Money;
+  status: "open" | "closed";
   startedBy: string;
   startedAt: string; // ISO date-time
-  finishedBy?: string;
-  finishedAt?: string;
+  /** Latest close. */
+  closedBy?: string;
+  closedAt?: string;
+  /** Closes, reopens and cost changes, oldest first. */
+  history: HistoryEntry[];
 }
 
-/** An invoice line as read and reviewed at Start receipt. */
-export interface ReceiptLine {
-  lineNumber: number;
-  page?: number;
-  vendorItemId?: string;
-  description: string;
-  quantityInvoiced: number;
-  /** Price per unit as read. Null when it could not be read. */
-  price: string | null;
-  lineTotal?: string | null;
-  /** The matched product. Null for a line skipped at review. */
-  itemId: string | null;
-}
+export type HistoryEntry =
+  | { what: "close"; freight: string; invoiceDiscount: string; by: string; at: string }
+  | { what: "reopen"; by: string; at: string }
+  | { what: "cost"; lotHandle: string; old: string; new: string; by: string; at: string };
 
-export interface DeliveryStamp {
-  boxes?: number;
-  deliveryService?: string;
-  receivedBy?: string;
-  date?: string; // YYYY-MM-DD
-}
-
-export interface PageDone {
-  page: number;
-  by: string;
-  at: string;
-}
-
-export type LotStatus = "open" | "checked" | "short" | "over" | "not_on_invoice";
+/** Receiving lots follow their receipt (open or closed); opening lots are closed. */
+export type LotStatus = "open" | "closed";
 
 export type CostBasis = "invoice" | "shopify_cost" | "offer" | "first_delivery" | "pending";
 
+/** One product received on one invoice (one lot per product per invoice, C4), or an opening lot. */
 export interface ReceivingLot {
   handle: string;
   receiptHandle?: string; // empty on opening lots
-  /** Invoice line number. Empty for a product not on the invoice. */
-  lineNumber?: number;
-  page?: number;
   itemId: string;
   distributorHandle: string;
   offerHandle?: string; // empty on opening lots
   vendorItemId?: string;
-  quantityInvoiced: number;
-  invoicePrice?: Money;
-  confirmedPrice?: Money;
-  priceConfirmedBy?: string;
-  priceConfirmedAt?: string;
+  /** Receiving lots: the cost per unit typed at receiving, from the invoice line. */
+  enteredCost?: Money;
   /** Sum of the lot's posted counts, corrections included (R5). */
   quantityReceived: number;
+  /** The entered cost until the invoice is closed, then with freight and any invoice discount spread in (C6). */
   unitCostPaid?: Money;
   dateReceived: string; // YYYY-MM-DD
   invoiceNumber?: string;
@@ -105,7 +80,7 @@ export interface ReceivingLot {
   onHandBefore?: number;
 }
 
-export type CountStatus = "pending" | "posted" | "held";
+export type CountStatus = "pending" | "posted";
 
 /** One count entry ("this box has 6"), or a correction of a mistyped one. Its handle is the idempotency key. */
 export interface ReceivingCount {
