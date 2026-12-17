@@ -2,6 +2,19 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-17: cost ledger database, sales pull and nightly check (step 5a, part 2)
+
+Details chosen while connecting the ledger to the app:
+
+- **The ledger's tables are plain SQL in `packages/ledger-postgres`,** run through the app's own database connection (Prisma raw queries), and tested against SQLite. One set of SQL works locally (SQLite) and hosted (Postgres), and the ledger code doesn't depend on Prisma.
+- **Each product's ledger has a version number.** A write that finds the version changed since it read is retried (up to 5 times). Why: a webhook pull, a scheduled pull and a receiving save can run at the same moment on one product, and none of them may overwrite the other.
+- **A sale's key is its order line plus its fulfillment line,** and only successful fulfillments count. A restocked return is applied only for returns and restocks; a cancellation changes nothing for units never shipped.
+- **Webhooks carry no data; they start the pull.** The pull reads orders from the Admin API, so a missed or repeated webhook changes nothing. Topics: `orders/updated` (fulfillments and edits), `orders/cancelled`, `refunds/create`. The orders webhooks may need protected customer data access to be requested for the app in the Dev Dashboard.
+- **The scheduled pull and nightly check are routes the app exposes** (`POST /jobs/pull`, `POST /jobs/nightly`), protected by a shared secret, so any scheduler can call them. Which scheduler, and how the alert reaches the owner, are left for step 5b.
+- **The nightly check compares only products the ledger knows** until the go-live opening step, because before that most products have no lots and every product would be a mismatch.
+- **Receiving re-costs the ledger after each save that can change a lot's cost** (a cost change, Close, a later edit, Reopen): sales already taken from that lot are re-costed and Cost per item follows (L6). It compares first, so it changes nothing when the costs already match. A failure there is logged and put right by the next save; the receiving save itself has already succeeded.
+- **Cost per item is written only to allowlisted stores,** like every other write (B2).
+
 ## 2026-12-17: cost ledger rules (step 5a, part 1)
 
 Details chosen while writing the FIFO ledger rules in core:
@@ -21,7 +34,7 @@ Details chosen while building Close and Reopen:
 - **Close sits at the bottom of the invoice page,** under the list of products received. It shows the units, the product total and the invoice total as freight and the discount are typed. An empty freight box means $0.00. Close stays disabled while any count is unconfirmed, and the page says which counts to retry.
 - **On a closed invoice, "Change freight or discount" is Close pressed again with new values.** It is allowed and logged with the values it replaced (C5), and it starts from the values used last time.
 - **Reopen is labelled "Reopen (move back to open invoices)",** since a closed invoice can already be edited without it.
-- **Left for the ledger build (step 5a):** re-costing ledger entries already taken from a lot when Close changes its unit cost, and the Cost per item update that L6 needs. Until then, Close sets the lots' unit costs and the offers only.
+- **Left for the ledger build (step 5a):** re-costing ledger entries already taken from a lot when Close changes its unit cost, and the Cost per item update that L6 needs. (Done in 5a part 2.)
 
 ## 2026-12-17: Quick add and the tag picker (rework PR d)
 

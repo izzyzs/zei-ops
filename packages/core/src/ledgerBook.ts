@@ -33,7 +33,9 @@ export interface LedgerRepository {
   /**
    * Saves the event in the log, the product's ledger and the new moves, and
    * re-costs the lot's moves for a recost, all at once. Returns false, and
-   * saves nothing, when the event key is already in the log (L3).
+   * saves nothing, when the event key is already in the log (L3). Throws
+   * LedgerConflict, saving nothing, when the product's ledger changed since
+   * it was loaded.
    */
   commit(c: LedgerCommit): Promise<boolean>;
   setCostWritten(itemId: string, cost: string): Promise<void>;
@@ -46,8 +48,27 @@ export interface CostWriter {
 
 export type RecordResult = { applied: boolean; ledger: ProductLedger; moves: LedgerMove[] };
 
+/**
+ * Thrown by a repository's commit when the product's ledger changed since it
+ * was loaded (another event for the same product got there first). The event
+ * is then applied again to the new ledger.
+ */
+export class LedgerConflict extends Error {
+  override name = "LedgerConflict";
+}
+
 /** Applies one event once (L3). */
 export async function recordEvent(repo: LedgerRepository, event: LedgerEvent): Promise<RecordResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await recordOnce(repo, event);
+    } catch (e) {
+      if (!(e instanceof LedgerConflict) || attempt >= 5) throw e;
+    }
+  }
+}
+
+async function recordOnce(repo: LedgerRepository, event: LedgerEvent): Promise<RecordResult> {
   const before = (await repo.load(event.itemId)) ?? emptyLedger(event.itemId);
   if (await repo.hasEvent(event.key)) return { applied: false, ledger: before, moves: [] };
   const saleMoves = event.kind === "return" ? await repo.movesForPrefix(event.saleKey) : undefined;

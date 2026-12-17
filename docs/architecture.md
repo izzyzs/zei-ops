@@ -350,10 +350,16 @@ Each line needs at least a `barcode` or a `vendor_item_id`. Quantity is kept on 
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `lot_balance` | Lot | Lot handle, variant, quantity received, quantity left, unit cost, `cost_basis`, date received |
-| `ledger_entry` | Units moving out of or into one lot | Kind (opening, receive, sale, return, adjust, unexplained), lot, variant, quantity (+ or −), unit cost, sale price (sales only), source key (Shopify order line, refund line or adjustment key), reason, status (pending or confirmed), time |
-| `sync_state` | Data source | Bookmark: the last order and refund update time that was fully read |
-| `check_run` | Nightly check | When it ran, products checked, mismatches found, units booked as unexplained |
+| `LedgerEntry` | Receive stock or Adjust stock change | Key (same as its Shopify `@idempotent` key), variant, lot, change, reason, unit cost and date received (counts), status (pending, confirmed or cancelled). The pending-then-confirm half (L2) |
+| `ledger_product` | Product | Units held with no lot ("unlotted"), the cost last written to Cost per item, a version number (two writers can't both change one product's ledger) |
+| `lot_balance` | Lot | Lot handle, variant, quantity received, quantity left, unit cost, `cost_basis`, date received, order (FIFO) |
+| `ledger_event` | Applied change, in the order applied | Key (Shopify order line + fulfillment line, refund line, count or adjustment key, check run), kind (opening, receive, adjust, sale, return, unexplained, recost), the event itself. An event key is applied once (L3); a rebuild replays this log (L5) |
+| `ledger_move` | Units moving out of or into one lot (or the unlotted pool) | Event key, kind, lot, quantity (+ or −), unit cost, sale revenue (sales only), whether the cost is an estimate, reason |
+| `ledger_recost` | Lot cost change | Lot, old cost, new cost, when |
+| `sync_state` | Data source | When the ledger's sales started, and the bookmark: the last order update time fully read |
+| `check_run` | Nightly check | When it ran and finished, products checked, mismatches found, units booked as unexplained, any error |
+
+The tables are plain SQL that SQLite (local) and Postgres (hosted) both accept. Their code lives in `packages/ledger-postgres` and is tested against SQLite; the app runs it through its own database connection.
 
 **How each change reaches the ledger**
 
@@ -372,8 +378,8 @@ If units appear for a product that has no lot at all, they are held with no cost
 
 **Keeping it in sync**
 
-- **Bookmark pull.** The app asks Shopify for every order and refund updated since its bookmark, applies them, then moves the bookmark forward. It runs whenever the app is awake (each webhook wakes it) and at least hourly from a scheduled machine. Each order line and refund line is applied once (keyed by its Shopify ID), so webhooks, pulls and retries can overlap safely. Webhooks (`orders/create`, `orders/cancelled`, `refunds/create`) only make it faster.
-- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads every product's on-hand count in one bulk query, compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`. If it finds any mismatch, or doesn't run, it alerts the owner named in deployment config.
+- **Bookmark pull.** The app asks Shopify for every order and refund updated since its bookmark, applies them, then moves the bookmark forward. It runs whenever the app is awake (each webhook wakes it) and at least hourly from a scheduled machine. Each order line and refund line is applied once (keyed by its Shopify ID), so webhooks, pulls and retries can overlap safely. Webhooks (`orders/updated`, `orders/cancelled`, `refunds/create`) only make it faster: each one starts the pull and the pull reads the orders itself. The first pull marks when the ledger's sales start; nothing from before is imported. A scheduler outside the app calls `POST /jobs/pull` and `POST /jobs/nightly` with `Authorization: Bearer $ZEI_OPS_JOB_SECRET` and the shop in the body.
+- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads the on-hand count of every product the ledger knows (100 at a time; a one-pass bulk query over the whole catalog comes with go-live's opening lots, when every stocked product is known), compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`. If it finds any mismatch, or doesn't run, it alerts the owner named in deployment config.
 - **Rebuild.** Lots, orders and refunds stay in Shopify, and adjustment reasons are kept in the ledger, so the ledger can be rebuilt from go-live and come out the same (invariant L5). The database is still backed up, because the adjustment reasons live only there (see Backups and go-live checks).
 
 **Cost per item in Shopify.** The app keeps each product's "Cost per item" equal to the unit cost of its oldest lot with units left. It writes it only when that changes: when a lot runs out, or when a delivery arrives for a product that had none left (`inventoryItemUpdate`). Shopify saves the cost on every sale, so its own profit report stays close to FIFO. The two differ only when a sale spans two lots, or in the short gap before the update. At go-live this also gives products with no cost the estimated cost of their opening lot, flagged as an estimate.
