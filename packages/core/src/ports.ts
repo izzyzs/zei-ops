@@ -29,6 +29,27 @@ export interface InventoryChange {
   idempotencyKey: string;
   /** The record the change is for: a count, a lot or an adjust entry (R2). */
   referenceId: string;
+  /**
+   * Adjust stock only: the available count the screen showed. Shopify refuses
+   * the change if it has moved since (compare and swap). Absent: no check.
+   */
+  changeFromQuantity?: number;
+}
+
+/**
+ * Shopify refused a stock change outright (it answered, with errors), so
+ * nothing changed and a retry under the same key would be refused again.
+ * Any other failure may have changed stock and is retried, never cancelled.
+ */
+export class StockChangeRefused extends Error {
+  constructor(
+    message: string,
+    /** True when the count moved since it was shown (compare and swap). */
+    readonly stale = false,
+  ) {
+    super(message);
+    this.name = "StockChangeRefused";
+  }
 }
 
 export interface InventoryStore {
@@ -87,6 +108,10 @@ export interface LedgerEntry {
   /** Counts and corrections: the lot's unit cost and date received, for its ledger balance. */
   unitCost?: string;
   dateReceived?: string;
+  /** Adjust stock: who saved it, their note, and the compare-and-swap count, so a retry sends the same request. */
+  enteredBy?: string;
+  note?: string;
+  changeFromQuantity?: number;
 }
 
 /**

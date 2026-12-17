@@ -47,6 +47,10 @@ model LedgerEntry {
   // Counts and corrections: the lot's unit cost and date received, for the ledger (5a).
   unitCost     String?
   dateReceived String?
+  // Adjust stock: who saved it, their note, the compare-and-swap count (5a part 3).
+  enteredBy          String?
+  note               String?
+  changeFromQuantity Int?
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now())
 

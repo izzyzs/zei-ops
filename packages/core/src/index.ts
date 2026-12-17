@@ -10,3 +10,4 @@ export * from "./receivingSave";
 export * from "./quickAdd";
 export * from "./ledger";
 export * from "./ledgerBook";
+export * from "./adjustStock";

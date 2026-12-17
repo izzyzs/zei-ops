@@ -425,7 +425,9 @@ One page in the app, on the receiving desktop with the USB scanner. Anyone with 
 
 1. Scan or search for the product. The screen shows Shopify's on-hand count.
 2. Enter the new count or the change, and pick a reason: **damaged** (Shopify reason `damaged`), **lost or stolen** (`shrinkage`) or **recount** (`correction`). A reason is required.
-3. Save. The app writes to both places in the order above: the ledger entry as pending with key `adj-<id>`, then `inventoryAdjustQuantities` with that key, the reason, the entry as its reference and `changeFromQuantity` set to the count the screen showed, then the entry confirmed. If the count changed in the meantime, Shopify refuses the change and the screen reloads the count.
+3. Save. The app writes to both places in the order above: the ledger entry as pending with key `adj-<id>` (with who saved it and the optional note), then `inventoryAdjustQuantities` with that key, the reason, the entry as its reference and `changeFromQuantity` set to the **available** count the screen showed (Shopify compares against the quantity it changes, which is available), then the entry confirmed. A new count is turned into a change from the **on-hand** count the screen showed, since a shelf count includes units on open orders.
+4. If the count changed in the meantime, Shopify refuses the change, nothing is saved, the entry is cancelled and the screen shows the new count to enter again. If Shopify doesn't answer, the entry stays pending and the list of recent changes offers Retry, which sends the same request under the same key (so it can't change stock twice) for up to 23 hours.
+5. Damaged and lost or stolen only remove units; only a recount can add units. A change can't leave less than 0 on hand. The page lists the latest changes with who, when, reason, note and status.
 
 ## Staff request form
 

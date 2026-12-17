@@ -97,8 +97,8 @@ export function appLedger(shop: string, graphql?: AdminGraphql): LedgerStore {
     async writePending(entries: LedgerEntry[]) {
       for (const e of entries) {
         await prisma.$executeRaw`
-          INSERT INTO "LedgerEntry" ("key", "shop", "itemId", "lotHandle", "delta", "reason", "status", "unitCost", "dateReceived")
-          VALUES (${e.key}, ${shop}, ${e.itemId}, ${e.lotHandle}, ${e.delta}, ${e.reason}, 'pending', ${e.unitCost ?? null}, ${e.dateReceived ?? null})
+          INSERT INTO "LedgerEntry" ("key", "shop", "itemId", "lotHandle", "delta", "reason", "status", "unitCost", "dateReceived", "enteredBy", "note", "changeFromQuantity")
+          VALUES (${e.key}, ${shop}, ${e.itemId}, ${e.lotHandle}, ${e.delta}, ${e.reason}, 'pending', ${e.unitCost ?? null}, ${e.dateReceived ?? null}, ${e.enteredBy ?? null}, ${e.note ?? null}, ${e.changeFromQuantity ?? null})
           ON CONFLICT ("key") DO NOTHING`;
       }
     },
@@ -294,4 +294,47 @@ export async function ledgerLotHandlesByPrefix(shop: string, lotHandlePrefix: st
   const rows = await prisma.$queryRaw<{ lotHandle: string }[]>`
     SELECT DISTINCT "lotHandle" FROM "LedgerEntry" WHERE "shop" = ${shop} AND "lotHandle" LIKE ${pattern} ESCAPE '\\'`;
   return rows.map((r: { lotHandle: string }) => r.lotHandle);
+}
+
+// ---------------------------------------------------------------- Adjust stock (5a part 3)
+
+export interface AdjustRow {
+  key: string;
+  itemId: string;
+  delta: number;
+  reason: string;
+  status: "pending" | "confirmed" | "cancelled";
+  enteredBy: string | null;
+  note: string | null;
+  changeFromQuantity: number | null;
+  createdAt: string;
+}
+
+const toRow = (r: Record<string, unknown>): AdjustRow => ({
+  key: String(r.key),
+  itemId: String(r.itemId),
+  delta: Number(r.delta),
+  reason: String(r.reason),
+  status: r.status as AdjustRow["status"],
+  enteredBy: (r.enteredBy as string | null) ?? null,
+  note: (r.note as string | null) ?? null,
+  changeFromQuantity: r.changeFromQuantity === null || r.changeFromQuantity === undefined ? null : Number(r.changeFromQuantity),
+  createdAt: new Date(r.createdAt as string | Date).toISOString(),
+});
+
+/** The latest Adjust stock changes (confirmed, pending or refused), newest first. */
+export async function recentAdjustments(shop: string, limit = 30): Promise<AdjustRow[]> {
+  const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
+    SELECT "key", "itemId", "delta", "reason", "status", "enteredBy", "note", "changeFromQuantity", "createdAt"
+    FROM "LedgerEntry" WHERE "shop" = ${shop} AND "key" LIKE 'adj-%'
+    ORDER BY "createdAt" DESC LIMIT ${limit}`;
+  return rows.map(toRow);
+}
+
+/** One Adjust stock entry, for Retry. */
+export async function adjustment(shop: string, key: string): Promise<AdjustRow | null> {
+  const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
+    SELECT "key", "itemId", "delta", "reason", "status", "enteredBy", "note", "changeFromQuantity", "createdAt"
+    FROM "LedgerEntry" WHERE "shop" = ${shop} AND "key" = ${key}`;
+  return rows[0] ? toRow(rows[0]) : null;
 }

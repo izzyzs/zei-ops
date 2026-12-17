@@ -18,7 +18,7 @@
  * change (L2), so a lot is always summed from all of them (R5).
  */
 
-import { offerHandle } from "@zei-ops/core";
+import { offerHandle, StockChangeRefused } from "@zei-ops/core";
 import type {
   CatalogItem,
   InventoryChange,
@@ -457,7 +457,7 @@ const STOCK = `#graphql
         inventoryItem {
           id
           tracked
-          inventoryLevel(locationId: $location) { quantities(names: ["on_hand"]) { name quantity } }
+          inventoryLevel(locationId: $location) { quantities(names: ["on_hand", "available"]) { name quantity } }
         }
       }
     }
@@ -476,6 +476,8 @@ export interface StockLevel {
   tracked: boolean;
   /** Null when the item isn't stocked at the location. */
   onHand: number | null;
+  /** On-hand less units committed to open orders and other states. Null when not stocked. */
+  available: number | null;
 }
 
 /** On-hand at the location for each variant, by item id. */
@@ -491,6 +493,7 @@ export async function stockLevels(graphql: AdminGraphql, locationId: string, ite
         inventoryItemId: n.inventoryItem.id,
         tracked: n.inventoryItem.tracked,
         onHand: level ? (level.quantities.find((q: { name: string }) => q.name === "on_hand")?.quantity ?? 0) : null,
+        available: level ? (level.quantities.find((q: { name: string }) => q.name === "available")?.quantity ?? 0) : null,
       });
     }
   }
@@ -523,10 +526,14 @@ export function shopifyInventory(graphql: AdminGraphql, locationId: string): Inv
         name: "available",
         reason: change.reason,
         referenceDocumentUri: referenceUri(change.referenceId),
-        changes: [{ inventoryItemId, locationId, delta: change.delta, changeFromQuantity: null }],
+        changes: [{ inventoryItemId, locationId, delta: change.delta, changeFromQuantity: change.changeFromQuantity ?? null }],
       };
       const r: any = (await graphql(ADJUST, { input, key: change.idempotencyKey })).inventoryAdjustQuantities;
-      if (r.userErrors.length) throw new Error(errors(r.userErrors));
+      // Shopify answered with errors: nothing changed (a stale compare-and-swap count, or a refused request).
+      if (r.userErrors.length) {
+        const stale = r.userErrors.some((e: { code?: string }) => e.code === "CHANGE_FROM_QUANTITY_STALE");
+        throw new StockChangeRefused(stale ? "The count changed in Shopify since it was shown." : errors(r.userErrors), stale);
+      }
     },
   };
 }
