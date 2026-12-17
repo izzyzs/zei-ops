@@ -44,8 +44,113 @@ model LedgerEntry {
   delta     Int
   reason    String
   status    String
+  // Counts and corrections: the lot's unit cost and date received, for the ledger (5a).
+  unitCost     String?
+  dateReceived String?
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now())
 
   @@index([shop, status])
+}
+
+// The cost ledger (build step 5a). The SQL lives in packages/ledger-postgres,
+// which reads and writes these tables directly; the models are here so
+// Prisma's migrations know about them.
+model LedgerEvent {
+  shop      String
+  eventKey  String @map("event_key")
+  seq       Int
+  itemId    String @map("item_id")
+  kind      String
+  payload   String
+  appliedAt String @map("applied_at")
+
+  @@id([shop, eventKey])
+  @@index([shop, seq], map: "ledger_event_seq")
+  @@map("ledger_event")
+}
+
+model LedgerProduct {
+  shop        String
+  itemId      String  @map("item_id")
+  unlotted    Int
+  costWritten String? @map("cost_written")
+  version     Int
+
+  @@id([shop, itemId])
+  @@map("ledger_product")
+}
+
+model LotBalance {
+  shop         String
+  lotHandle    String  @map("lot_handle")
+  itemId       String  @map("item_id")
+  received     Int
+  leftQty      Int     @map("left_qty")
+  unitCost     String? @map("unit_cost")
+  costBasis    String  @map("cost_basis")
+  dateReceived String  @map("date_received")
+  opening      Int
+  seq          Int
+
+  @@id([shop, lotHandle])
+  @@index([shop, itemId], map: "lot_balance_item")
+  @@map("lot_balance")
+}
+
+model LedgerMove {
+  shop      String
+  moveKey   String  @map("move_key")
+  eventKey  String  @map("event_key")
+  kind      String
+  itemId    String  @map("item_id")
+  lotHandle String? @map("lot_handle")
+  quantity  Int
+  unitCost  String? @map("unit_cost")
+  revenue   String?
+  estimated Int
+  reason    String?
+  at        String
+
+  @@id([shop, moveKey])
+  @@index([shop, eventKey], map: "ledger_move_event")
+  @@index([shop, lotHandle], map: "ledger_move_lot")
+  @@index([shop, at], map: "ledger_move_at")
+  @@map("ledger_move")
+}
+
+model LedgerRecost {
+  shop      String
+  eventKey  String  @map("event_key")
+  lotHandle String  @map("lot_handle")
+  oldCost   String? @map("old_cost")
+  newCost   String  @map("new_cost")
+  at        String
+
+  @@id([shop, eventKey])
+  @@map("ledger_recost")
+}
+
+model SyncState {
+  shop      String
+  source    String
+  bookmark  String?
+  startedAt String  @map("started_at")
+
+  @@id([shop, source])
+  @@map("sync_state")
+}
+
+model CheckRun {
+  shop        String
+  runId       String  @map("run_id")
+  startedAt   String  @map("started_at")
+  finishedAt  String? @map("finished_at")
+  products    Int
+  mismatches  Int
+  unitsBooked Int     @map("units_booked")
+  error       String?
+
+  @@id([shop, runId])
+  @@map("check_run")
 }

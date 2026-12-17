@@ -20,6 +20,11 @@ api_version = "2026-10"
   topics = [ "app/scopes_update" ]
   uri = "/webhooks/app/scopes_update"
 
+  # Handled by: /app/routes/webhooks.orders.tsx (starts the cost ledger's sales pull sooner)
+  [[webhooks.subscriptions]]
+  topics = [ "orders/updated", "orders/cancelled", "refunds/create" ]
+  uri = "/webhooks/orders"
+
   # Mandatory compliance topic for public apps only
   # See: https://shopify.dev/docs/apps/build/privacy-law-compliance
   # [[webhooks.subscriptions]]

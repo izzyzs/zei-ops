@@ -29,7 +29,7 @@ import {
   type DistributorRecord,
   type ReceivingRecords,
 } from "@zei-ops/adapter-shopify";
-import { appLedger, ledgerCountHandles, ledgerCountHandlesByPrefix, ledgerLotHandlesByPrefix } from "./ledger.server";
+import { appLedger, syncLotCosts, ledgerCountHandles, ledgerCountHandlesByPrefix, ledgerLotHandlesByPrefix } from "./ledger.server";
 import { receivingConfig } from "./zei.server";
 
 /**
@@ -133,7 +133,7 @@ export async function receivingRecordsFor(graphql: AdminGraphql, shop: string, r
 async function depsFor(ctx: Context) {
   const r = await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle);
   const location = await receivingLocation(ctx.graphql, receivingConfig.location());
-  return { ...r, locationId: location.id, inventory: shopifyInventory(ctx.graphql, location.id), ledger: appLedger(ctx.shop) };
+  return { ...r, locationId: location.id, inventory: shopifyInventory(ctx.graphql, location.id), ledger: appLedger(ctx.shop, ctx.graphql) };
 }
 
 /** Step 5, after a count or a cost: the offer and the lot on the variant's lists. */
@@ -145,7 +145,31 @@ async function linkLists(graphql: AdminGraphql, records: ReceivingRecords, lot: 
   await linkVariantLists(graphql, lot.itemId, { offerId, lotId });
 }
 
+/**
+ * After anything that can change a lot's unit cost (a cost change, Close,
+ * a later edit that re-spreads freight, Reopen): the ledger's lots and
+ * every sale that used them are re-costed to match, and Cost per item
+ * follows (L6). The receiving save has already succeeded by now, so a
+ * failure here is logged, not shown: running it again (any later save on
+ * the invoice) puts it right, since it only changes lots that differ.
+ */
+async function recostReceipt(ctx: Context, records: ReceivingRecords) {
+  try {
+    await syncLotCosts(ctx.shop, ctx.graphql, await records.lotsForReceipt(ctx.receiptHandle));
+  } catch (e) {
+    console.error("Ledger re-cost after a receiving save failed", e);
+  }
+}
+
 export async function runAction(ctx: Context, a: ReceivingAction) {
+  const result = await runReceivingAction(ctx, a);
+  if (["count", "retry", "cost", "close", "quickAdd", "reopen"].includes(a.intent)) {
+    await recostReceipt(ctx, (await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle)).records);
+  }
+  return result;
+}
+
+async function runReceivingAction(ctx: Context, a: ReceivingAction) {
   if (a.intent === "lookup" || a.intent === "product") {
     // Reads only: what the Receive product panel shows for a scan or a pick.
     const { distributor } = await receivingRecordsFor(ctx.graphql, ctx.shop, ctx.receiptHandle);
