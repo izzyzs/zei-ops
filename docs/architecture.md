@@ -11,7 +11,7 @@ Admin users with Products access (Shopify Admin on desktop)
    └─> zei-ops app (embedded in Admin)
          ├─ Import invoice ──writes──> supplier offers only, after review
          │     (AI reading planned in the app server; the Python reader stays as an accuracy check)
-         ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, ledger
+         ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, new products (Quick add), ledger
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
          ├─ Margins        ──reads───> Shopify revenue + ledger cost
          └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
@@ -93,64 +93,55 @@ Display name: `label`, set by the app (e.g. "Acme Wholesale · AW-4471"). Handle
 
 ### `receipt`
 
-One per invoice received. It is what the open-receipts and finished-receipts lists show, and it carries the delivery stamp, the first scan, the lines read from the invoice, the pages done and the received record. Display name: `label` (e.g. "Acme Wholesale · INV 88213 · 2026-12-15"). Handle: `receipt-{distributor handle}-{invoice number}`, so the same invoice can only ever have one receipt; starting it again opens the existing one.
+One per invoice received (added Dec 14; simplified Dec 16). It is what the open-invoices and closed-invoices lists show, and it ties every lot and count from one invoice together. Display name: `label` (e.g. "Acme Wholesale · INV 1026684 · 2026-12-15"). Handle: `receipt-{distributor handle}-{invoice number}`, so the same invoice can only ever have one receipt; opening it again opens the existing one.
 
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
 | `label` | single_line_text_field | Yes | Set automatically |
 | `distributor` | metaobject_reference → distributor | Yes | |
 | `invoice_number` | single_line_text_field | Yes | Admin-filterable |
-| `invoice_date` | date | No | From the invoice |
-| `invoice_total` | money | No | From the invoice; the completion report compares against it |
-| `boxes` | number_integer | No | Delivery stamp: number of boxes. Min 0 |
-| `delivery_service` | single_line_text_field | No | Delivery stamp: who delivered (UPS, the distributor's driver, a warehouse pickup by name). Free text |
-| `stamp_received_by` | single_line_text_field | No | Delivery stamp: who took the delivery at the door |
-| `stamp_date` | date | No | Delivery stamp: date on the stamp |
-| `started_by` | single_line_text_field | Yes | Staff name from the Admin session (stands in for the signature) |
+| `invoice_date` | date | Yes | Typed at Open invoice. Used as the offer's `price_date` (O2) (required since Dec 16) |
+| `started_by` | single_line_text_field | Yes | Staff name from the Admin session: who opened the invoice in the app |
 | `started_at` | date_time | Yes | |
-| `first_scan` | file_reference | No | The first-scan PDF, uploaded to Shopify Files |
-| `lines` | json | Yes | The invoice lines as read and reviewed: line number, page, vendor item ID, description, quantity invoiced, price, line total, matched variant. Lots are made from these (see below). Also holds the cost factor that spreads freight and invoice discounts into unit costs. Max 128 KB |
-| `pages_done` | json | No | One entry per page marked done: page, staff name, time |
-| `status` | single_line_text_field | Yes | Choices: open, finished. Admin-filterable |
-| `finished_by` | single_line_text_field | No | |
-| `finished_at` | date_time | No | |
-| `received_record` | file_reference | No | The latest received record PDF in Shopify Files |
-| `corrections` | json | No | Log of changes after Finish: what changed (count, price, received by), old value, new value, staff name, time |
+| `first_scan` | file_reference | No | The first-scan PDF, optional, uploaded to Shopify Files |
+| `freight` | money | No | Typed at Close; spread into unit costs (added Dec 16) |
+| `invoice_discount` | money | No | Typed at Close, only for a discount printed for the whole invoice; spread into unit costs (added Dec 16) |
+| `status` | single_line_text_field | Yes | Choices: open, closed (was open, finished until Dec 16). Admin-filterable |
+| `closed_by` | single_line_text_field | No | Latest close (renamed from `finished_by` Dec 16) |
+| `closed_at` | date_time | No | Latest close (renamed from `finished_at` Dec 16) |
+| `history` | json | No | Log of closes, reopens and cost changes: what, old value, new value, staff name, time (replaces `corrections`, Dec 16) |
+
+Not used since Dec 16, removed by setup in the receiving rework: `invoice_total`, `boxes`, `delivery_service`, `stamp_received_by`, `stamp_date` (the delivery stamp stays on paper), `lines`, `pages_done`, `received_record`, `finished_by`, `finished_at`, `corrections`.
 
 ### `receiving_lot`
 
-One per invoice line received, and the unit of FIFO cost. A line's lot is created the first time a count or a price check touches it, so lines never touched (for example quantity 0) get no lot. Display name: `label` (e.g. "2026-12-15 · Acme Wholesale · INV 88213 · line 4"). Handle: `lot-{distributor handle}-{invoice number}-{line number}`, or `lot-{distributor handle}-{invoice number}-x{variant id}` for a product not on the invoice. Both are made from the receipt and the line, so a retried save can never create a duplicate.
+One per product per invoice, and the unit of FIFO cost (simplified Dec 16; was one per invoice line). A lot is created by a product's first count on an invoice; later counts of the same product on that invoice add to it. Display name: `label` (e.g. "2026-12-15 · Acme Wholesale · INV 1026684 · Edge brush AC-123"). Handle: `lot-{distributor handle}-{invoice number}-v{variant id}`, made from the receipt and the product, so a retried save can never create a duplicate.
 
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
 | `label` | single_line_text_field | Yes | Set automatically |
 | `receipt` | metaobject_reference → receipt | No | Required by the app on receiving lots; empty on opening lots. Admin-filterable |
-| `line_number` | number_integer | No | Invoice line number. Empty for a product not on the invoice |
-| `page` | number_integer | No | Invoice page the line is on |
 | `variant` | variant_reference | Yes | |
 | `distributor` | metaobject_reference → distributor | Yes | Opening lots point to the reserved distributor `unknown-opening-stock` |
 | `offer` | metaobject_reference → supplier_offer | No | Required by the app on receiving lots; empty on opening lots |
-| `vendor_item_id` | single_line_text_field | No | Copied from the line |
-| `quantity_invoiced` | number_integer | No | From the invoice line. 0 for a product not on the invoice. Min 0 |
-| `invoice_price` | money | No | Price per unit as read from the invoice |
-| `confirmed_price` | money | No | Price per unit confirmed against the page: the read price after Price OK, or the price typed from the page. Empty until confirmed |
-| `price_confirmed_by` | single_line_text_field | No | Staff name |
-| `price_confirmed_at` | date_time | No | |
+| `vendor_item_id` | single_line_text_field | No | Copied from the offer when it has one |
+| `entered_cost` | money | No | Receiving lots: the cost per unit typed at receiving, from the invoice line (added Dec 16; replaces `invoice_price` and `confirmed_price`) |
 | `quantity_received` | number_integer | Yes | Sum of the lot's posted counts (R5). Min 0 |
-| `unit_cost_paid` | money | No | Unit cost: the confirmed price, or the read price until it is confirmed, with freight and invoice discounts spread in. A line short but charged in full keeps the invoice price. Empty only on an opening lot whose `cost_basis` is pending |
-| `date_received` | date | Yes | Date the lot was created, by the line's first count or price check |
+| `unit_cost_paid` | money | No | Unit cost: `entered_cost` until the invoice is closed, then with freight and any invoice discount spread in. Empty only on an opening lot whose `cost_basis` is pending |
+| `date_received` | date | Yes | Date of the lot's first count |
 | `invoice_number` | single_line_text_field | No | Admin-filterable |
-| `received_by` | single_line_text_field | Yes | Staff name of whoever created the lot (first count or price check); each count keeps its own name. "Opening stock" on opening lots |
-| `quantity_left` | number_integer | No | Not used: what is left of each lot lives in the ledger. Optional; removed when the ledger is built |
-| `status` | single_line_text_field | Yes | Choices: open, checked, short, over, not_on_invoice. Admin-filterable. Short and over are set only at Finish (C2). Opening lots are checked. Pending and posted live on each count |
+| `received_by` | single_line_text_field | Yes | Staff name of whoever made the first count; each count keeps its own name. "Opening stock" on opening lots |
+| `status` | single_line_text_field | Yes | Choices: open, closed. Follows the receipt: closed when the invoice is closed, open again if it is reopened. Opening lots are closed. Admin-filterable (simplified Dec 16; was open, checked, short, over, not_on_invoice) |
 | `source` | single_line_text_field | Yes | Choices: receiving, opening |
 | `cost_basis` | single_line_text_field | Yes | Choices: invoice (receiving lots), shopify_cost, offer, first_delivery, pending. Anything but invoice or shopify_cost is an estimate |
-| `shelf_count` | number_integer | No | Receiving lots only: what the receiver counted on the shelf before the line's first count was added |
+| `shelf_count` | number_integer | No | Receiving lots only: what the receiver counted on the shelf before the product's first count on this invoice |
 | `on_hand_before` | number_integer | No | Receiving lots only: Shopify's on-hand count when the shelf count was saved |
+
+Not used since Dec 16, removed by setup in the receiving rework: `line_number`, `page`, `quantity_invoiced`, `invoice_price`, `confirmed_price`, `price_confirmed_by`, `price_confirmed_at`, and `quantity_left` (unused since Dec 10).
 
 Lots are created in only two ways:
 
-- **Receiving.** The Receive stock flow creates one lot per invoice line it touches, and one per product found that isn't on the invoice.
+- **Receiving.** The Receive stock flow creates one lot per product received on an invoice (one per product per invoice since Dec 16).
 - **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no receipt and no offer, `quantity_received` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status checked. **Cost** comes from Shopify's "Cost per item" (`cost_basis` shopify_cost). If a product has no cost, the opening lot takes the newest supplier offer's unit cost (`cost_basis` offer). If there is no offer either, the cost stays empty (`cost_basis` pending) and is filled in from the first delivery received after go-live (`cost_basis` first_delivery). Offer and first-delivery costs are estimates and are flagged as such. Products with zero or negative on-hand get no opening lot; the shelf count at their first receiving fixes the count (below). It makes no inventory change, because that stock is already counted. The ledger starts each opening lot's balance at that quantity, and a re-run changes nothing.
 
 Opening lots are the oldest lots, so FIFO uses them up first and later delivery lots take over as they run out. A later delivery never overwrites an opening lot. On a development store, lots usually come only from receiving, to test that flow.
@@ -158,7 +149,7 @@ Opening lots are the oldest lots, so FIFO uses them up first and later delivery 
 
 ### `receiving_count`
 
-One per count entry: "this box has 6". Each count changes stock once, and its handle is the idempotency key for that change, so a retried save never adds stock twice and two people counting the same line never overwrite each other. Display name: `label` (e.g. "INV 88213 · line 4 · +6 · Ana"). Handle: `rc-{id}`, where the id is made on screen before the first save attempt and reused by every retry.
+One per count entry: "this box has 6". Each count changes stock once, and its handle is the idempotency key for that change, so a retried save never adds stock twice and two people counting the same product never overwrite each other. Display name: `label` (e.g. "INV 88213 · AC-123 · +6 · Ana"). Handle: `rc-{id}`, where the id is made on screen before the first save attempt and reused by every retry.
 
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
@@ -170,7 +161,7 @@ One per count entry: "this box has 6". Each count changes stock once, and its ha
 | `corrects` | single_line_text_field | No | Corrections only: the handle of the count being corrected |
 | `entered_by` | single_line_text_field | Yes | Staff name from the Admin session (stands in for the initials) |
 | `entered_at` | date_time | Yes | |
-| `status` | single_line_text_field | Yes | Choices: pending, posted, held. Admin-filterable. Pending = stock change not yet confirmed by Shopify. Held = a count of a product not on the invoice, which adds no stock until someone decides (C3) |
+| `status` | single_line_text_field | Yes | Choices: pending, posted. Admin-filterable. Pending = stock change not yet confirmed by Shopify (held dropped Dec 16, with the not-on-invoice rule) |
 
 ### Variant metafields
 
@@ -211,94 +202,83 @@ Order plans never pre-fill receipts. Receiving always starts from the invoice th
 
 ## Receive stock screen
 
-Receiving starts from the invoice that arrived and copies the paper check-off that small stores do today: each line ticked in ink as its items are counted.
+Receiving keeps today's paper flow and replaces only the step where staff type counts into the POS (simplified Dec 16). The delivery stamp, the first scan, ink check-offs and initials on the invoice, "6+" partial counts, page sign-offs, the second scan, and settling short or over with the distributor all stay on paper, done by hand. The app adds an invoice record that ties each received product to its distributor and invoice, and turns every count into stock plus a cost lot. The fuller invoice-first design (the first scan read into lines, scan to check off, Price OK, completion report, received record PDF; "Receiving plan: digital red ink", approved Dec 14) is kept as the long-term direction and is not built in phase 1.
 
-It is one page in the app, used on a receiving desktop with a USB barcode scanner. The scanner types the barcode into the search field and presses Enter, so no camera or scanning API is needed. Anyone with Products access in Shopify Admin can receive. "Price" here always means the cost price on the invoice, per unit; "unit cost" is that price with freight and invoice discounts spread in.
+It is one page in the app, used on the receiving desktop with a USB barcode scanner. The scanner types the barcode into the scan field and presses Enter, so no camera or scanning API is needed. Anyone with Products access in Shopify Admin can receive. "Cost" here means the cost price per unit written on the invoice line, which already includes any per-line discount; "unit cost" is that cost with freight (and any invoice-level discount) spread in at close.
 
 **Rules**
 
-- Every receipt comes from the invoice that actually arrived. Order plans never pre-fill receipts.
-- The paper wins: the price written on the page and the physical count take precedence over what was read.
-- Receiving is partial, box by box. Each count adds its stock as soon as it is saved, so the item can be priced and put out. Lines not found yet stay open until a later box or day.
-- An unfinished receipt is open to everyone who can receive. Several people can count it at once or over several days. Each count is its own record with its person, so nobody overwrites anybody.
-- The signed-in Shopify staff name and the time stand in for signatures and initials: at Start receipt, on every count, on each price confirmation, on Mark page done, at Finish and on corrections.
+- Every receipt is one invoice that actually arrived. Order plans never pre-fill receipts, and nothing is read from the first scan to pre-fill it (Dec 16).
+- The paper stays the record staff check against. The app does not compare counts with the invoice or flag short and over; people do that on paper, as today.
+- Receiving is partial, box by box. Each count adds its stock as soon as it is saved, so the item can be priced and put out. An open invoice stays open to everyone who can receive, at once or over several days. Each count is its own record with its person, so nobody overwrites anybody.
+- The signed-in Shopify staff name and the time are kept on the invoice at open, on every count, on each cost change, at close and at reopen.
 
-**Paper step and its place on screen**
+**Paper step and the app**
 
-| Paper today | On screen |
+| Paper today | With the app |
 | --- | --- |
-| Delivery stamp: boxes, delivery service, received by, date, signature | Start receipt form with the same fields; the signature is the staff name and time |
-| First scan of the invoice | Upload the first-scan PDF; it goes to Shopify Files and is read into lines |
-| Scan into the POS, edit the count, tag "inventory received" | Scan the barcode on the receipt screen; the count adds stock with reason `received` |
-| Initials at the start of the line | Each count records who entered it and when |
-| Check mark | The line turns checked once its price is confirmed and its counts equal the invoiced quantity (C1) |
-| "6+", "4+" next to the product | Counts add up on the line: 6 + 4 = 10 of 12 |
-| Count doesn't match at the end: call the distributor | At Finish, a line still off is confirmed short or over and listed in the completion report (C2) |
-| "Page Done" + ID + signature | Mark page done: a record of who and when |
-| Scan of the checked-off invoice | Finish makes the received record, in the app and as a PDF |
+| Delivery stamp, first scan, PDF named supplier + invoice number | Unchanged, on paper. Then someone opens the invoice in the app; attaching the first-scan PDF is optional |
+| Scan into the POS, edit the count, tag "inventory received" | Scan the product in the app's open invoice and type the count (and the cost, if it differs). Stock goes up with reason `received`, tied to that invoice |
+| Product not in the POS yet | Quick add in the app: a short form creates the product and receives it in one save |
+| Initials, ink check, "6+", page sign-off, second scan | Unchanged, on paper. The app also shows who counted what on each product |
+| Short or over: call the distributor | Unchanged, by hand. At close the app asks the closer to confirm the paper is reconciled |
 
 **Flow**
 
-1. **Open receipts.** The page opens on the list of open receipts: distributor, invoice number, date started, who started it, and lines checked so far (for example 31 of 48). Pick one to keep counting, or start a new one. Finished receipts are listed separately by distributor, invoice number and date.
-2. **Start receipt.** Pick the distributor, enter the invoice number and the delivery stamp fields (boxes, delivery service, received by, stamp date), and upload the first-scan PDF. The invoice is read with AI reading (the model set in deployment config), or a reader's `.json` output is loaded, and its lines are matched to products the same way as on the Import invoice screen. Lines that fail the import checks (O5) are reviewed the same way before the receipt opens, and a matched line whose quantity couldn't be read needs the quantity typed from the page. The receipt is saved as open, with its lines; if this invoice already has a receipt, that one opens unchanged instead. Lines with nothing shipped (quantity 0) are greyed out and need nothing.
-3. **Confirm prices.** Each line shows the read price next to its page number. A person looks at the page and presses **Price OK**, or types the price written on the page, which then wins. Anyone receiving can confirm a price. The confirmed price updates the lot and the distributor's offer, with the import's rules: an older invoice never overwrites a newer price (O2).
-4. **Count.** Scan a product from a box. If it is on the invoice, the screen opens that line and asks how many are in this box. Each count adds that many to stock right away. Counts add up on the line, and the line shows who counted what (6 by Ana, 4 by Ben). The screen refreshes so everyone sees the others' counts.
-   - A line whose counts equal the invoiced quantity, with its price confirmed, turns **checked** (C1).
-   - **Shelf count (optional, decided Dec 8).** Before a line's first count, the receiver can enter what is on the shelf now. If it differs from Shopify's on-hand count, the app corrects on-hand first (reason `correction` if the shelf has more, `shrinkage` if it has less), then adds the count. The lot keeps the shelf count and the on-hand count it replaced.
-   - **Not on the invoice.** A scanned product that isn't on the invoice is flagged "not on invoice". Its count is saved as held: it adds no stock and is listed in the completion report (C3). A person named in deployment config then either receives it on this receipt at a price they enter, which posts the held counts, or leaves it for the call to the distributor.
-   - **A mistyped count** (60 instead of 6) is fixed by the person who spots it on the receipt screen. The app records a correction count (−54, reason `correction`, with the person and time) and lowers stock by that amount itself. The app never changes a count on its own.
-5. **Mark page done.** Enabled once every product on the page has at least one count. It records who and when, and closes nothing: lines still under count stay open for later boxes.
-6. **Finish.** When all boxes are done, a person presses Finish. Only now is each line whose counts differ from the invoiced quantity confirmed **short** or **over** (C2). Finish always produces the completion report and the received record; a receipt can't be finished without them.
-
-**Completion report**
-
-- Totals: lines, units received against units invoiced, and the dollar total to compare with the invoice total.
-- Discrepancies: each line short or over (for example "D8123: 10 received, 12 invoiced, 2 short"), plus products found that weren't on the invoice. This is the list for the call to the distributor.
-- Price changes: lines where the page's price replaced the read one, and by whom.
-
-A line short but charged in full keeps the invoice price as its unit cost until the distributor's credit.
-
-**Received record** (replaces a scan of the checked-off paper invoice)
-
-- Shows every line with each count (who, how many, when), who confirmed each price, who marked each page done, the delivery stamp details, the first scan and the completion report.
-- **Correctable after Finish:** a count, a price or who received a line can be fixed. Each correction is added to the receipt's `corrections` log with the old value, the new one, the person and the time, and the completion report updates. Lowering a count goes through a correction count, which lowers stock (as above); raising one is a new count. A price change re-costs the lot, and the ledger re-costs sales already made from it.
-- **PDF:** Finish makes a PDF laid out like the invoice, with each line's check, counts and names, saved to Shopify Files and linked from the receipt. It is named like the first scan with "_2" added (for example "ACME 88213_2.pdf"; the suffix can be set in deployment config). A **Download PDF** button saves it so a receiver can file it with the store's paper invoices or scans. Each correction makes a new version, and the receipt links to the latest.
+1. **Open invoices.** The page opens on the list of open invoices: distributor, invoice number, invoice date, who opened it and when, and products received so far. Pick one to keep receiving, or open a new one. Closed invoices are listed separately by distributor, invoice number and date.
+2. **Open invoice.** After the delivery stamp and the first scan are done on paper, a person picks the distributor, types the invoice number and the invoice date, and optionally attaches the first-scan PDF. The invoice is saved as open. If this distributor and invoice number already have one, that one opens instead, reopened if it was closed (step 6).
+3. **Receive product.** Scan a product from a box. The app finds it by barcode, then SKU.
+   - **Found:** a panel shows the product, Shopify's on-hand count, what this invoice has received of it so far (who and how many), and the cost. The cost starts as the lot's cost if this product was already received on this invoice, else this distributor's current offer cost, else Shopify's "Cost per item", else empty. The receiver types how many are in this box, changes the cost if the invoice line says otherwise, and saves (Enter). Stock goes up right away.
+   - **Counts add up:** a second box of the same product on the same invoice adds to the same lot (6 + 4 = 10), like "6+4" on paper.
+   - **Cost:** a count can't be saved without a cost. A changed cost updates the lot (all of its counts) and the distributor's offer for the product, unless the offer has a newer price date (O2). Cost changes are logged with who and when.
+   - **Shelf count (optional, decided Dec 8, kept Dec 16).** Before a product's first count on this invoice, the receiver can type what is on the shelf now. If it differs from Shopify's on-hand count, the app corrects on-hand first (reason `correction` if the shelf has more, `shrinkage` if it has less), then adds the count. The lot keeps the shelf count and the on-hand count it replaced.
+   - **A mistyped count** (60 instead of 6) is fixed on the panel: the person types the right number and the app saves a correction count (−54, reason `correction`, with the person and time) that lowers stock by that amount. The app never changes a count on its own.
+   - **Not found:** the app offers **Quick add** (below), or Search to pick the product by name when the label won't scan.
+4. **Quick add (new products, decided Dec 16).** A short form with the scanned barcode already filled in (also used as the SKU, for stores whose SKUs are barcodes) and the vendor set to the invoice's distributor. The receiver types the title, retail price, cost and count, and picks tags. One save creates the product in Shopify with no stock, then receives the count on this invoice exactly as in step 3, so the new product has its lot and its distributor offer from day one.
+   - **Tags:** a tag picker searches the store's existing product tags as you type and adds the one picked. A new tag is created only by choosing "Create tag" explicitly, and the picker first shows existing tags that are close in spelling or differ only in capitals or spaces, so misspellings don't create duplicates. The department and aisle tag scheme (planned separately) uses the same picker when it arrives.
+   - Before creating, the app checks that no product already has the barcode; if one does, it opens that product instead. A retried save never creates a second product.
+   - The product is created active and made available on the same sales channels as products created in Admin; the exact channel list is set in deployment config.
+5. **Close invoice.** When all boxes are done and the paper is checked off, a person presses Close. The app shows the invoice's products with units received and cost, the units and dollar total, and asks for:
+   - **Freight** on the invoice (0 if none), and an optional **invoice discount** for the rare discount printed for the whole invoice rather than per line. Both are spread over the invoice's lots by line value (cost × units received) into each lot's unit cost.
+   - A confirmation: "I've checked the paper invoice and everything physically received has been received here." Close is refused without it, and while any count is still pending.
+   Closing records who and when, sets each lot's unit cost, and adds no stock.
+6. **Reopen.** A closed invoice can be reopened by anyone who can receive, to add a missed product or fix a count or cost. Reopening is logged (who, when). Closing again asks for freight again, showing the values used last time.
 
 **What one count does, in order**
 
 | # | Call | What it does |
 | --- | --- | --- |
-| 1 | `metaobjectUpsert` (receiving_lot, by handle), first count on a line only | Creates the line's lot with status open, `quantity_received` 0, `unit_cost_paid` from the read price (or the confirmed price, if already confirmed), plus `shelf_count` and `on_hand_before` if a shelf count was entered |
-| 2 | `metaobjectUpsert` (receiving_count, by handle) | Writes the count with status pending (held for a product not on the invoice, which stops here) |
-| 2a | Ledger | Writes the count's entry, and the shelf-count adjust entry if there is one, as pending, with the same keys as steps 2b and 3, before Shopify changes anything (L2); moved ahead of the shelf-count change Dec 16 |
+| 1 | `metaobjectUpsert` (receiving_lot, by handle), first count of a product on an invoice only | Creates the lot with status open, `quantity_received` 0, `entered_cost` and `unit_cost_paid` from the cost on the panel, plus `shelf_count` and `on_hand_before` if a shelf count was entered |
+| 2 | `metaobjectUpsert` (receiving_count, by handle) | Writes the count with status pending |
+| 2a | Ledger | Writes the count's entry, and the shelf-count adjust entry if there is one, as pending, with the same keys as steps 2b and 3, before Shopify changes anything (L2) |
 | 2b | `inventoryAdjustQuantities` with `@idempotent(key: count-<lot handle>)`, only if a shelf count was entered and differs | Changes on-hand by `shelf_count − on_hand_before`, with reason `correction` (more on the shelf) or `shrinkage` (less), and the lot's ID as the reference |
 | 3 | `inventoryAdjustQuantities` with `@idempotent(key: <count handle>)` | Changes `available` at the store location set in config (`ZEI_OPS_LOCATION`, or the store's only location) by the count's quantity: reason `received` for a count, `correction` for a correction. The count's handle is the reference (`gid://zei-ops/ReceivingCount/<handle>`) |
 | 4 | `metaobjectUpdate` (receiving_count) | Sets the count's status to posted |
-| 4a | `metaobjectUpdate` (receiving_lot) | Sets `quantity_received` to the sum of the lot's posted counts (R5), and status checked when C1 holds (or back to open after a correction) |
+| 4a | `metaobjectUpdate` (receiving_lot) | Sets `quantity_received` to the sum of the lot's posted counts (R5) |
 | 4b | Ledger, then `inventoryItemUpdate` if needed | Marks the step 2a entries confirmed. If the product had no units left before this count, sets Shopify's "Cost per item" to this lot's cost |
-| 5 | `metafieldsSet` (variant) | Adds the offer and the lot to the variant's lists if they're missing |
+| 5 | `metaobjectUpsert` (supplier_offer, by handle), then `metafieldsSet` (variant) | Upserts the distributor's offer with the lot's cost and the invoice date, unless the offer has a newer `price_date` (O2); adds the offer and the lot to the variant's lists if they're missing |
 | 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this lot's cost and `cost_basis` to first_delivery, in Shopify and in the ledger's lot balance |
 
-**What Price OK does:** upserts the line's lot (creating it if this is the first touch, with `quantity_received` 0) with `confirmed_price`, `price_confirmed_by`, `price_confirmed_at` and the new `unit_cost_paid`; then upserts the distributor's offer by handle (creating it if missing) with `unit_cost`, `price_date` = invoice date and `price_source` invoice, unless the offer has a newer `price_date` (O2); then marks the lot checked if C1 now holds. If the lot already has posted counts, the ledger re-costs them.
+**What Quick add does before the count:** looks the barcode up again; if no product has it, calls `productCreate` (title, vendor = the distributor's name, status active, tags, one variant with the barcode, SKU = barcode, retail price, cost, inventory tracked at the receiving location with quantity 0) with the receipt and barcode as its reference, then publishes it to the configured channels. A retry first looks the barcode up again, so it finds the product the first try made. Stock is added only by the count that follows (R2).
 
-**What Finish does:** sets each invoice-line lot whose `quantity_received` differs from `quantity_invoiced` to short or over, leaving lots for products not on the invoice as not_on_invoice (C2), builds the completion report, makes the received record PDF and uploads it to Shopify Files, then sets the receipt's `received_record`, `finished_by`, `finished_at` and status finished. Each step is safe to repeat, so a failed Finish is simply pressed again. Finish is refused while any count is still pending.
+**What Close does:** computes each lot's `unit_cost_paid` = `entered_cost` × (1 + (freight − invoice discount) ÷ invoice subtotal), where the subtotal is the sum of cost × units received over the invoice's lots; writes it to each lot; re-costs any ledger entries already taken from those lots and updates Shopify's "Cost per item" where L6 needs it; then sets the receipt's `freight`, `invoice_discount`, `closed_by`, `closed_at` and status closed. Each step sets values, so a failed Close is simply pressed again. Reopen sets status open and logs who and when; it changes no lot and no stock until someone counts or changes a cost.
 
 **Failure handling**
 
 - If any step of a count fails, the count shows "Not saved" with a Retry button, and Retry repeats every step with the same count handle. Steps 1, 2, 4, 4a, 5 and 6 are upserts or set values, step 2b uses `count-<lot handle>` and step 3 the count handle as idempotency keys, so a retry never changes stock twice (R1, R3, R8).
-- A count left pending means its stock change may not have gone through. The receipt lists pending counts when it opens, and Finish is refused until they are posted.
+- A count left pending means its stock change may not have gone through. The invoice lists pending counts when it opens, and Close is refused until they are posted.
 - Shopify recognizes an idempotency key for 24 hours only, so Retry refuses a count still pending after 23 hours and asks a person to check the product's stock history in Admin first.
-- Shopify's search can lag a write by a moment. The app reads invoice-line lots by handle, finds a lot's counts through search and through the ledger entries written before each stock change, and sets a lot's received quantity again from its counts if they disagree (R5).
+- Shopify's search can lag a write by a moment. The app reads lots by handle, finds a lot's counts through search and through the ledger entries written before each stock change, and sets a lot's received quantity again from its counts if they disagree (R5).
 - Fixing a mistyped count is a correction count, saved the same way. Phase 1 has no other undo.
 
 ## Invoice import
 
-Invoice import has two functions. Both are in phase 1 (function B moved from phase 2 with the receiving redesign).
+Invoice import makes supplier offers from invoices (function A). Function B, receipts read from invoices, was dropped from the first release on Dec 16 when receiving was simplified; it belongs to the long-term invoice-first receiving design. Function A can also fill in costs from old invoices for products that have none.
 
 | Function | What it creates | Phase |
 | --- | --- | --- |
 | **A. Offers from invoices** | Supplier offers (cost, vendor item ID, date) for every line it can match | 1 |
-| **B. Receipts from invoices** | One `receipt` per invoice that arrived, holding its read lines, which employees check off by scanning each product at receiving (see Receive stock screen) | 1 |
+| **B. Receipts from invoices** | One `receipt` per invoice that arrived, holding its read lines, checked off at receiving | Dropped Dec 16 (long term) |
 
 No import creates lots. Lots come only from receiving and from the one-time opening step at go-live.
 
@@ -378,7 +358,7 @@ Each line needs at least a `barcode` or a `vendor_item_id`. Quantity is kept on 
 | --- | --- | --- |
 | Sale | Shopify order, read by the bookmark pull (webhooks only make it faster) | Units are taken from the oldest lot with units left. A sale that spans two lots gets one entry per lot |
 | Return or cancellation with restock | Shopify refund or cancellation | Units go back to the lot the sale took them from |
-| Delivery counted | Receive stock (this app) | A lot balance at the line's first count, then a receive entry per count; a correction count is a negative receive entry with its own key |
+| Delivery counted | Receive stock (this app) | A lot balance at the product's first count on an invoice, then a receive entry per count; a correction count is a negative receive entry with its own key. Close re-costs the lot with freight spread in |
 | Shelf count at receiving | Receive stock (this app) | An adjust entry: a decrease comes from the oldest lot, an increase goes into the newest lot |
 | Damaged, lost, stolen or recounted | Adjust stock screen (this app) | An adjust entry with its reason, taken from the oldest lot or added to the newest lot |
 | Count edited directly in Admin or POS | Nightly check | An unexplained entry: an increase goes into the newest lot, a decrease goes into the damaged/stolen catch-all from the oldest lot |

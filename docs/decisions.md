@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-16 (later): receiving simplified
+
+- **The app replaces only the POS step of receiving; the store's paper flow stays.** Delivery stamps, first and second scans, ink check-offs, page sign-offs and settling short or over with the distributor stay manual. Why: asking staff to change their whole receiving routine at once was too much; this still gets lots tied to invoices and distributors.
+- **The invoice-first design stays the long-term direction,** not the first release: reading the first scan into lines, scan to check off, Price OK, not-on-invoice holds, short/over statuses, completion report and received record PDF. Invoice import function B is dropped for now.
+- **Open invoice** takes distributor, invoice number and invoice date (first scan optional, nothing pre-filled). **Receive product:** scan, type count and cost (pre-filled from this invoice's lot, then the distributor's offer, then Cost per item); stock goes up right away. One lot per product per invoice. A changed cost updates the lot and the offer (O2). The optional shelf count stays.
+- **Close invoice** asks for freight and an optional invoice-level discount, spreads both over the lots by line value, and needs a confirmation that the paper was checked. Reopen is allowed and logged. Why: freight belongs in unit cost; most discounts are already in the per-line price.
+- **Quick add** creates a new product from the receiving page (barcode from the scan, vendor from the invoice, title, retail price, cost, count, tags) with no stock, then receives it. **Tag picker** reuses existing store tags and creates a new one only on an explicit "Create tag". Why: receiving needs a way to add new products, without duplicate tags from misspellings.
+- **AI reading leaves receiving;** it stays for importing distributor costs and back-filling missing costs from old invoices.
+- **Invariants:** C1–C3 retired; C4, C5, C6 and N1 added; R3 drops `held`; R6 covers products created by Quick add. Receipt and lot fields simplified; unused fields are removed by setup in the rework.
+
 ## 2026-12-16
 
 The fourth receiving PR (price check and counting) fills in these details:
