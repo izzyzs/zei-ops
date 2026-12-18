@@ -10,10 +10,12 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -p packages/core && tsc -p packages/adapter-shopify && tsc -p packages/ledger-postgres && npm run typecheck -w @zei-ops/shopify-admin",
-    "dev": "npm run dev -w @zei-ops/shopify-admin"
+    "typecheck": "tsc -p packages/core && tsc -p packages/adapter-shopify && tsc -p packages/ledger-postgres && tsc -p e2e && npm run typecheck -w @zei-ops/shopify-admin",
+    "dev": "npm run dev -w @zei-ops/shopify-admin",
+    "e2e": "playwright test -c e2e"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
   }

@@ -1,0 +1,154 @@
+import { gql, noUserErrors } from "./admin-api";
+import { env } from "./env";
+
+/**
+ * Test data and Shopify reads, written straight against the Admin API (never
+ * through the app's adapter), so a bug in the app's Shopify code can't hide
+ * itself from the checks. Every record a test makes is named with "E2E" and
+ * the run id, so it's easy to find and clear on the dev store.
+ */
+
+export const TEST_DISTRIBUTOR = { handle: "e2e-test-distributor", name: "E2E Test Distributor" };
+
+export async function ensureTestDistributor(): Promise<string> {
+  const data = await gql(
+    `#graphql
+    mutation E2EDistributor($handle: String!, $name: String!) {
+      metaobjectUpsert(handle: { type: "distributor", handle: $handle }, metaobject: { fields: [{ key: "name", value: $name }] }) {
+        metaobject { id }
+        userErrors { field message }
+      }
+    }`,
+    TEST_DISTRIBUTOR,
+  );
+  noUserErrors(data.metaobjectUpsert, "distributor upsert");
+  return data.metaobjectUpsert.metaobject.id;
+}
+
+export async function receivingLocationId(): Promise<string> {
+  const data = await gql(`#graphql
+    query E2ELocations { locations(first: 20) { nodes { id name isActive } } }`);
+  const active = data.locations.nodes.filter((l: any) => l.isActive);
+  const wanted = env.location();
+  const hit = wanted ? active.find((l: any) => l.name === wanted || l.id === wanted) : active.length === 1 ? active[0] : undefined;
+  if (!hit) throw new Error(`Set ZEI_OPS_LOCATION: the store has ${active.length} active locations.`);
+  return hit.id;
+}
+
+export interface TestProduct {
+  productId: string;
+  variantId: string;
+  /** The variant's numeric id, as the app's records use it. */
+  itemId: string;
+  inventoryItemId: string;
+  barcode: string;
+  title: string;
+}
+
+/** A new tracked single-variant product, stocked at 0 at the receiving location. */
+export async function createTestProduct(label: string, opts: { cost?: string; price?: string } = {}): Promise<TestProduct> {
+  const run = env.runId();
+  const barcode = `E2E${run}${Math.floor(Math.random() * 1e4).toString().padStart(4, "0")}`;
+  const title = `E2E ${label} ${run}`;
+  const locationId = await receivingLocationId();
+  const data = await gql(
+    `#graphql
+    mutation E2EProduct($input: ProductSetInput!) {
+      productSet(input: $input, synchronous: true) {
+        product { id title variants(first: 1) { nodes { id legacyResourceId inventoryItem { id } } } }
+        userErrors { field message }
+      }
+    }`,
+    {
+      input: {
+        title,
+        status: "DRAFT",
+        tags: ["e2e-test"],
+        productOptions: [{ name: "Title", values: [{ name: "Default Title" }] }],
+        variants: [
+          {
+            optionValues: [{ optionName: "Title", name: "Default Title" }],
+            price: opts.price ?? "9.99",
+            sku: barcode,
+            barcodes: [{ value: barcode }],
+            inventoryItem: { tracked: true, cost: opts.cost ?? "2.00" },
+            inventoryQuantities: [{ locationId, name: "available", quantity: 0 }],
+          },
+        ],
+      },
+    },
+  );
+  noUserErrors(data.productSet, "productSet");
+  const p = data.productSet.product;
+  const v = p.variants.nodes[0];
+  return { productId: p.id, variantId: v.id, itemId: String(v.legacyResourceId), inventoryItemId: v.inventoryItem.id, barcode, title };
+}
+
+/** On-hand at the receiving location, read from Shopify. */
+export async function onHand(inventoryItemId: string): Promise<number> {
+  const locationId = await receivingLocationId();
+  const data = await gql(
+    `#graphql
+    query E2EOnHand($id: ID!, $location: ID!) {
+      inventoryItem(id: $id) { inventoryLevel(locationId: $location) { quantities(names: ["on_hand"]) { name quantity } } }
+    }`,
+    { id: inventoryItemId, location: locationId },
+  );
+  const q = data.inventoryItem?.inventoryLevel?.quantities?.find((x: any) => x.name === "on_hand");
+  if (!q) throw new Error(`No inventory level for ${inventoryItemId}`);
+  return q.quantity;
+}
+
+export async function costPerItem(inventoryItemId: string): Promise<string | null> {
+  const data = await gql(
+    `#graphql
+    query E2ECost($id: ID!) { inventoryItem(id: $id) { unitCost { amount } } }`,
+    { id: inventoryItemId },
+  );
+  return data.inventoryItem?.unitCost?.amount ?? null;
+}
+
+export type Fields = Record<string, string | null>;
+
+/** A metaobject's fields by key, or null when Shopify has no such entry. */
+export async function metaobject(type: string, handle: string): Promise<(Fields & { _id: string }) | null> {
+  const data = await gql(
+    `#graphql
+    query E2EMetaobject($type: String!, $handle: String!) {
+      metaobjectByHandle(handle: { type: $type, handle: $handle }) { id fields { key value } }
+    }`,
+    { type, handle },
+  );
+  const m = data.metaobjectByHandle;
+  if (!m) return null;
+  return Object.assign({ _id: m.id as string }, Object.fromEntries(m.fields.map((f: any) => [f.key, f.value])));
+}
+
+/** Every entry of a type whose field matches (Admin search syntax, e.g. `fields.receipt:"gid://…"`). */
+export async function metaobjects(type: string, query: string): Promise<(Fields & { _id: string; _handle: string })[]> {
+  const out: (Fields & { _id: string; _handle: string })[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const data: any = await gql(
+      `#graphql
+      query E2EMetaobjects($type: String!, $query: String, $after: String) {
+        metaobjects(type: $type, first: 250, query: $query, after: $after) {
+          nodes { id handle fields { key value } }
+          pageInfo { hasNextPage endCursor }
+        }
+      }`,
+      { type, query, after },
+    );
+    for (const m of data.metaobjects.nodes) {
+      out.push(Object.assign({ _id: m.id, _handle: m.handle }, Object.fromEntries(m.fields.map((f: any) => [f.key, f.value]))));
+    }
+    if (!data.metaobjects.pageInfo.hasNextPage) return out;
+    after = data.metaobjects.pageInfo.endCursor;
+  }
+}
+
+/** A money field's amount as a number (Shopify stores {"amount": "3.25", "currency_code": "USD"}). */
+export function money(value: string | null | undefined): number | null {
+  if (!value) return null;
+  return Number(JSON.parse(value).amount);
+}
