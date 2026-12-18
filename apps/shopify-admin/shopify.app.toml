@@ -25,6 +25,11 @@ api_version = "2026-10"
   topics = [ "orders/updated", "orders/cancelled", "refunds/create" ]
   uri = "/webhooks/orders"
 
+  # Handled by: /app/routes/webhooks.products.tsx (keeps the request form's catalog search copy current)
+  [[webhooks.subscriptions]]
+  topics = [ "products/create", "products/update", "products/delete" ]
+  uri = "/webhooks/products"
+
   # Mandatory compliance topic for public apps only
   # See: https://shopify.dev/docs/apps/build/privacy-law-compliance
   # [[webhooks.subscriptions]]

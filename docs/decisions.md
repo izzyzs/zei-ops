@@ -2,6 +2,49 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: staff request form, part 2 (sign-in, staff list, catalog copy)
+
+- **The staff list and QR code are managed on a Request form page inside Admin.** Why: only people with Admin access should add staff or reprint the code, and Admin already signs them in. (This settles "where the staff list is managed".)
+- **A phone stays signed in for 120 days** ("a few months"), by a signed cookie rather than a session table. Switching a name off or making a new QR code signs those phones out at once. Why: no extra table to clean up, and both ways of cutting access still work.
+- **PINs are 4 to 8 digits; five wrong in a row lock the name for 15 minutes.** Why: a short PIN is only safe with a limit on guesses.
+- **The QR secret is stored as it is, not hashed,** so the page can show the code again for reprinting. Why: it opens only the sign-in screen, which still needs a name and PIN.
+- **The catalog copy is refreshed nightly with a bulk export,** plus products webhooks in between. The refresh is its own scheduled job (`/jobs/catalog`), not part of `/jobs/nightly`, and the Admin page's Refresh button waits until it ends. Why: paging through tens of thousands of variants with normal queries would take most of an hour of API limit, while a bulk export runs on Shopify's side; a refresh that can take many minutes shouldn't hold up or fail the ledger's nightly check, and a host that stops idle machines could cut off a refresh left running in the background.
+- **The form refuses a request body over 6 MB, or one for an unknown address, before reading it; PINs are checked with async scrypt; each wrong try is counted before the PIN is compared; the camera reads only retail barcodes (EAN, UPC, Code 128, ITF).** Why: the form's address is reachable by anyone who sees the QR code, so it must not let a stranger fill memory, stall the app or try PINs past the limit; QR codes and Code 39 can hold characters a barcode field refuses.
+- **New package `packages/request-form`** for this database and sign-in code. Why: `ledger-postgres` is the cost ledger's code; this keeps the request form testable without Shopify.
+
+## 2026-12-18: opening step, part 1 (core plan)
+
+- **`planOpening` in core plans the go-live opening lots from a snapshot** (each product's on-hand and cost, plus its newest offer cost): one closed lot per product with stock, handle `opening-<item>`, at its on-hand count, with Shopify's cost, else the offer (estimate), else pending; and the ledger's opening event for each. It plans no stock change. For opening lots already written it plans no new lot, only their ledger events again (no-ops if recorded), so a re-run creates nothing new and a run that stopped between Shopify and the ledger still ends balanced (R7, L3). A product listed twice with different values makes it refuse the snapshot. Costs are rounded to the cent exactly; one that rounds to $0 counts as no cost. Why: the rules are the spec's (Dec 8); keeping them pure lets R7 be tested before the Shopify side exists.
+- **A pending opening lot takes the first delivery's cost through a recost event** keyed `first-delivery-<opening lot>`, with cost basis `first_delivery`, so it applies once (L3) and sales already taken from that lot are re-costed like any recost. It uses the delivery's entered cost (before freight is spread at Close). Why: the Dec 8 rule, reusing the ledger's existing recost path.
+
+## 2026-12-18: backup and alert job routes (step 5b)
+
+- **`POST /jobs/backup` dumps the database to the bucket from inside the app** (`pg_dump` custom format, key by date and time, SHA-256 returned), and **`POST /jobs/export` returns every app metaobject as JSON** with a manifest; the deployment's backups workflow commits that to its private repo. Why: the database is only reachable from the host's private network, so the dump runs where the database is; the export needs no write access anywhere, so the app never holds a git token.
+- **Entries and fields are sorted in the export**, so a night with no changes gives identical files and git shows only real changes.
+- **Customer contacts are left out of the export** (`customer_request.customer_contact`): they stay only in Shopify. Why: the request form never shows contacts back (Q3), and a git repo would keep them forever.
+- **`pg_dump` gets its connection through libpq environment variables**, never on its command line, and any error text has the password removed. It uses `DIRECT_DATABASE_URL` when set, since a pooled address can't serve a dump.
+- **The nightly check's report to the dead-man's switch is sent from the job route only**, not from the Margins page's "Run the stock check now" button, so a manual run in the day can't stand in for a missed night. A report that can't be sent never fails the check.
+
+## 2026-12-18: Distributors page
+
+- **Distributors are added and edited on a Distributors page in the app** (Ismael asked for it). Since receiving starts from an invoice opened by hand, a new distributor needs no template or reader setup, only its record, and Content → Metaobjects was the only way to make one. The page lists distributors with Add and Edit for every `distributor` field. Why: adding a distributor should take a minute and no Admin know-how.
+- **A distributor's name is its products' Vendor, so Add offers the store's existing Vendor names** and allows a new one with a note. Names are unique ignoring case and spacing. Why: Quick add writes the name into Vendor and the cost import finds products by it, so a spelling that differs from the products' Vendor silently splits them.
+- **The handle is made once from the name and never changes; a rename warns** that products keep the old Vendor and past invoices keep their old label. Why: receipt, lot and offer handles start with the distributor's handle, so changing it would break the one-record-per-invoice rule.
+- **Delete only for a distributor nothing references yet** (no receipts, lots, offers or order plans), checked again just before deleting. Why: to undo a typo without ever leaving invoices or costs pointing at nothing. The reserved opening-stock distributor can't be changed on the page.
+
+## 2026-12-18: hosting setup (Fly, Postgres, schedule)
+
+- **The image is built from the repo root** (`Dockerfile`), with the workspace packages, and runs `prisma migrate deploy` on start. Why: the app imports the workspace packages, which the template's app-only Dockerfile can't see; migrating on start keeps the database in step with each deploy.
+- **Postgres has its own Prisma schema copy and migrations** (`apps/shopify-admin/prisma/postgres/`), generated from the SQLite schema; local runs keep SQLite. CI checks the copy, applies the migrations to a real Postgres, and runs the ledger's SQL tests there through the same Prisma code the app uses. Why: Prisma can't switch providers at runtime, and the ledger's raw SQL must be proven on the database it runs on (Postgres returns SUM and COUNT as bigint, now turned into plain numbers).
+- **The schedule runs in the deployment repo's GitHub Actions**, calling `/jobs/pull` hourly and `/jobs/nightly` nightly with the job secret. Why: it needs no extra Fly machine, a call wakes the stopped app, and the dead-man's switch catches a schedule that stops.
+- **Each hosted deployment is its own Shopify app**, separate from the local development app. Why: `shopify app dev` rewrites its app's URLs to the developer's tunnel while it runs, which would break a hosted install that shares the app.
+
+## 2026-12-18: staff request form, part 1 (records and rules)
+
+- **A request's handle is `req-{id}`, with a random id (16+ lowercase letters, digits or dashes) made on the phone before the first save** and reused by every retry. If a record with that handle already exists, the save writes nothing. Why: all writes are upserts by handle, and a retry must never overwrite a saved request or reopen one that was ordered or closed.
+- **The form's writer can only upload one photo and add one open request** (`requestFormWriter`), and has no read method. Photos are JPEG, PNG or WebP up to 5 MB (checked by their first bytes, not only the label), saved as images in Shopify Files. Descriptions and contacts are cut to one line of 200 characters; quantity is 1 to 999, default 1; a link must be an http or https address. Why: Q1 and Q3 hold by construction, and a phone can't fill a record with a pasted page.
+- **The nightly job closes unconfirmed requests** after `ZEI_OPS_REQUEST_CLOSE_DAYS` (default 45), writing only the status. It runs after the ledger check, one after the other so they don't share the API limit, and each runs even if the other fails. A record whose status isn't open, ordered or closed is skipped. The `customer_request` definition uses the description as its display name. Why: Q2; a broken ledger check shouldn't stop requests closing.
+
 ## 2026-12-18: free goods, alert and backups for the first deployment
 
 - **Free goods are received at $0.** Units a distributor sent at no charge are received with a cost of $0: that is what was paid, and the invoice still adds up line by line. Freight is spread by line value, so a $0 lot takes none. A $0 receipt never changes the distributor's offer, which stays their price for paid units (imports already leave free lines uncosted). If one product has both paid and free units on the same invoice, its one lot takes the paid amount divided by all units. Why: margins stay true to what was paid, and the paper invoice reconciles.

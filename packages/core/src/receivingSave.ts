@@ -352,12 +352,20 @@ async function respread(records: RecordStore, receipt: Receipt, lotHandle: strin
   return mine;
 }
 
-/** created: the distributor had no offer for the product yet. */
-export type OfferOutcome = "created" | "written" | "unchanged" | "older";
+/**
+ * created: the distributor had no offer for the product yet. free: the lot
+ * cost $0 (free goods, decided Dec 18), which never changes an offer.
+ */
+export type OfferOutcome = "created" | "written" | "unchanged" | "older" | "free";
 
-/** The lot's unit cost → the distributor's offer, unless the offer has a newer price (O2). */
+/**
+ * The lot's unit cost → the distributor's offer, unless the offer has a newer
+ * price (O2) or the lot is free goods: a $0 lot is what was paid for those
+ * units, not the distributor's price, so the offer keeps its cost.
+ */
 async function updateOffer(records: RecordStore, receipt: Receipt, lot: ReceivingLot): Promise<OfferOutcome> {
   if (!lot.offerHandle || !lot.unitCostPaid) return "unchanged";
+  if (toMicros(lot.unitCostPaid.amount) === 0n) return "free";
   const before = await records.getOffer(lot.offerHandle);
   if (before && before.priceDate > receipt.invoiceDate) return "older";
   const offer: SupplierOffer = {

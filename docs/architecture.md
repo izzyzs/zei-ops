@@ -37,6 +37,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | --- | --- | --- | --- | --- |
 | `packages/core` | Domain types (distributor, offer, lot, order plan) and the logic: order suggestions, budget trim, MOQ flags, cheaper-elsewhere flags, and FIFO cost assignment. Defines the interfaces below | No | No | Later |
 | `packages/ledger-postgres` | Implements `LedgerStore` with Postgres: lot balances, ledger entries, the sync bookmark and check runs | No | No | Later |
+| `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
 | `apps/shopify-admin` | The embedded Receive stock and Build order screens (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (free templates now, AI model later) | No | No | First |
@@ -430,6 +431,19 @@ One page in the app, on the receiving desktop with the USB scanner. Anyone with 
 4. If the count changed in the meantime, Shopify refuses the change, nothing is saved, the entry is cancelled and the screen shows the new count to enter again. If Shopify doesn't answer, the entry stays pending and the list of recent changes offers Retry, which sends the same request under the same key (so it can't change stock twice) for up to 23 hours.
 5. Damaged and lost or stolen only remove units; only a recount can add units. A change can't leave less than 0 on hand. The page lists the latest changes with who, when, reason, note and status.
 
+## Distributors page
+
+> Added Dec 18. Distributors are set up in the app, not under Content → Metaobjects.
+
+One page in the app menu, **Distributors**. Anyone who can open the app can use it. It lists every `distributor` with its ordering pattern and interval, order minimum, website and notes.
+
+1. **Add distributor.** A form with the `distributor` fields: name (required), order minimum, ordering pattern, days between orders, website and notes. The name box offers the store's existing product Vendor names that aren't a distributor yet, because a distributor's name is also the Vendor on its products: Quick add sets it, and the cost import finds the distributor's products by it. A name that matches a Vendor except for case or spacing is saved with the Vendor's exact spelling. A name no product uses yet is allowed, with a note. Names are unique ignoring case and spacing, and two names that make the same handle count as the same. The handle is a slug of the name, made once; Add checks that it's free first, so it doesn't overwrite an existing distributor (upsert by handle; two people adding the same new name in the same moment would end with one record holding the second save).
+2. **Edit.** The same form, with the same name checks. Every field can be changed, and a cleared field is removed. Only the fields the person changed are written, so a save never undoes someone else's edit to another field. The handle never changes, even on a rename, because receipt, lot and offer handles start with it. A rename warns that products whose Vendor has the old name keep it (change them in Shopify too) and that past invoices keep their old label.
+3. **Delete** is offered only for a distributor nothing references yet (no receipts, lots, offers or order plans), after a second click, to undo a typo. The app looks again just before deleting and refuses if anything references it by then.
+4. The reserved opening-stock distributor (`unknown-opening-stock`) is listed but can't be added, edited or deleted here.
+
+The page writes only `distributor` metaobjects. It never changes products, stock or costs.
+
 ## Staff request form
 
 Staff log out-of-stock and not-carried customer requests as they happen. It should take under 15 seconds.
@@ -485,6 +499,13 @@ The form **never changes stock or products**. Each request is saved as its own `
 Build order adds open requests for a variant to its suggested quantity. It lists confirmed not-in-catalog requests for review, counting together those with the same barcode or the same link. It lists unconfirmed requests separately, for information only; they need no action and close on their own.
 
 The form needs the `write_files` access scope for photos, and the `products/create`, `products/update` and `products/delete` webhooks for the catalog copy.
+
+**How it is built** (Dec 18):
+
+- **Setup in Admin.** A **Request form** page in the app (inside Admin) shows the QR code (print, or make a new one), the staff list (add a name with a PIN, give a new PIN, switch a name off or on) and the catalog copy's size with a Refresh button. Saved requests are seen in Admin under Content → Metaobjects, not on this page.
+- **The link.** The form's address is `/r/<secret>`, with a random secret of 32 characters. The database keeps the secret so the page can show the QR code again for reprinting. Making a new QR code stops the old address working and signs every phone out.
+- **Sign-in.** Pick a name, enter a PIN of 4 to 8 digits (stored as a salted scrypt hash). Five wrong PINs in a row lock that name for 15 minutes; each try is counted before the PIN is compared, so tries sent at once can't pass the limit. The phone is remembered for 120 days by a cookie signed with a key derived from the app's API secret; it carries the staff id, the link version and the expiry, so switching a name off or making a new QR code signs those phones out at once.
+- **Catalog copy.** One row per variant: name, variant name, brand, barcode, SKU and a small image, with no cost, price or stock. Products webhooks update one product at a time; each night (the `/jobs/catalog` job) and on Refresh, a bulk export of every variant refreshes the copy and removes rows for products that are gone. An empty export never empties a copy that had rows. Search needs every typed word to appear; an exact barcode or SKU match comes first.
 
 ## Build order screen
 

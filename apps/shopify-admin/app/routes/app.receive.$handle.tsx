@@ -576,7 +576,7 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
             How many in this box
             <input ref={qtyRef} type="number" min={1} step={1} value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={enterSaves(save)} style={{ width: 100, fontSize: 16 }} />
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 2 }} title="Free goods (no charge on the invoice): type 0. A $0 cost never changes this distributor's offer.">
             Cost per unit ($)
             <input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} onKeyDown={enterSaves(save)} style={{ width: 100, fontSize: 16 }} />
             <span style={small}>{sourceNote}</span>
