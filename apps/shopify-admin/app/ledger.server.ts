@@ -1,6 +1,7 @@
 import {
   checkEvent,
   eventForEntry,
+  fillPendingOpening,
   recordEvent,
   syncCostPerItem,
   type CostWriter,
@@ -13,6 +14,7 @@ import {
   orderEvents,
   ordersUpdatedSince,
   receivingLocation,
+  setOpeningLotCost,
   shopifyCostWriter,
   stockLevels,
   type AdminGraphql,
@@ -91,7 +93,17 @@ export function appLedger(shop: string, graphql?: AdminGraphql): LedgerStore {
           unitCost: entry.unitCost ?? undefined,
           dateReceived: entry.dateReceived ?? undefined,
         };
-        await recordEvent(ledger, eventForEntry(clean, new Date().toISOString()));
+        const event = eventForEntry(clean, new Date().toISOString());
+        await recordEvent(ledger, event);
+        // A pending opening lot takes the first delivery's cost: on the lot in Shopify first
+        // (an upsert, safe to repeat), then in the ledger once (L3). Until both are done the
+        // lot stays pending in the ledger, so the next delivery offers it again.
+        if (graphql) {
+          await fillPendingOpening(ledger, event, async (lotHandle, cost) => {
+            assertWritableStore(shop);
+            await setOpeningLotCost(graphql, lotHandle, cost);
+          });
+        }
         if (graphql) await syncCostPerItem(ledger, costWriter(shop, graphql), entry.itemId);
       }
     },

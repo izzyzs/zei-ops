@@ -9,6 +9,7 @@
 
 import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
 import type { LedgerEvent } from "./ledger";
+import { recordEvent, type LedgerRepository } from "./ledgerBook";
 import { fromMicros, toMicros } from "./money";
 import type { CostBasis, ReceivingLot } from "./types";
 
@@ -187,4 +188,23 @@ export function firstDeliveryRecost(
     costBasis: "first_delivery",
     at: receive.at,
   };
+}
+
+/**
+ * After a receive event is recorded: fills the product's pending opening lot
+ * with that delivery's cost. The lot in the store is written first (writeLot
+ * must be safe to repeat), then the recost is recorded once (L3). If writeLot
+ * fails, the ledger still shows the lot pending and the next delivery tries
+ * again. Returns the recost recorded, or null.
+ */
+export async function fillPendingOpening(
+  repo: LedgerRepository,
+  receive: LedgerEvent,
+  writeLot: (lotHandle: string, unitCost: string) => Promise<void>,
+): Promise<Extract<LedgerEvent, { kind: "recost" }> | null> {
+  const fill = firstDeliveryRecost(await repo.load(receive.itemId), receive);
+  if (!fill) return null;
+  await writeLot(fill.lotHandle, fill.unitCost);
+  await recordEvent(repo, fill);
+  return fill;
 }
