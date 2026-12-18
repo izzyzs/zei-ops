@@ -204,7 +204,7 @@ Order plans never pre-fill receipts. Receiving always starts from the invoice th
 
 Receiving keeps today's paper flow and replaces only the step where staff type counts into the POS (simplified Dec 16). The delivery stamp, the first scan, ink check-offs and initials on the invoice, "6+" partial counts, page sign-offs, the second scan, and settling short or over with the distributor all stay on paper, done by hand. The app adds an invoice record that ties each received product to its distributor and invoice, and turns every count into stock plus a cost lot. The fuller invoice-first design (the first scan read into lines, scan to check off, Price OK, completion report, received record PDF; "Receiving plan: digital red ink", approved Dec 14) is kept as the long-term direction and is not built in phase 1.
 
-It is one page in the app, used on the receiving desktop with a USB barcode scanner. The scanner types the barcode into the scan field and presses Enter, so no camera or scanning API is needed. Anyone with Products access in Shopify Admin can receive. "Cost" here means the cost price per unit written on the invoice line, which already includes any per-line discount; "unit cost" is that cost with freight (and any invoice-level discount) spread in at close.
+It is one page in the app, used on the receiving desktop with a USB barcode scanner. The scanner types the barcode into the scan field and presses Enter, so no camera or scanning API is needed. Anyone with Products access in Shopify Admin can receive. "Cost" here means the cost price per unit written on the invoice line, which already includes any per-line discount; "unit cost" is that cost with freight (and any invoice-level discount) spread in at close. Free goods are received at a cost of $0, take no freight, and never change the offer; a product with both paid and free units on one invoice takes the paid amount divided by all units (decided Dec 18).
 
 **Rules**
 
@@ -403,8 +403,8 @@ All of this is in place before a store goes live, except the snapshot, which is 
 
 | What | Why | How |
 | --- | --- | --- |
-| The app's Postgres database (cost ledger and the request form's staff list) | Adjustment reasons, cost-change history, which lot each sale used, the order bookmark and the staff list exist only here. A rebuild from go-live (L5) needs the adjustment reasons | The host's point-in-time restore, plus a nightly `pg_dump` stored with a different provider |
-| The app's metaobjects: distributors, offers, receipts, lots, counts, requests and order plans | Shopify has no undo for metaobject entries, so a faulty bulk write (for example to offer prices) can't be reversed without a copy | A nightly export to JSON (bulk query), stored with the database dumps |
+| The app's Postgres database (cost ledger and the request form's staff list) | Adjustment reasons, cost-change history, which lot each sale used, the order bookmark and the staff list exist only here. A rebuild from go-live (L5) needs the adjustment reasons | The host's backups (point-in-time restore where the plan has it), plus a nightly `pg_dump` to an S3-compatible bucket with a different provider, set in deployment config |
+| The app's metaobjects: distributors, offers, receipts, lots, counts, requests and order plans | Shopify has no undo for metaobject entries, so a faulty bulk write (for example to offer prices) can't be reversed without a copy | A nightly export to JSON with a manifest, committed to a private git repo set in deployment config |
 | A one-time snapshot just before go-live: Shopify's product export (with Cost per item) and inventory export, for every product | Go-live is the first time the app writes Cost per item in bulk. This snapshot is the only way to undo that | Exported from Admin just before the opening step and kept with the backups |
 
 Not backed up, because they can be rebuilt: Shopify sessions, the catalog search copy, and code and config (in git). Secrets are kept in a password manager as well as on the host.
@@ -414,7 +414,7 @@ Not backed up, because they can be rebuilt: Shopify sessions, the catalog search
 **Go-live checks**
 
 - **Rehearsal at full size.** The opening step is run on a development store at the store's real catalog size and timed. It must make no inventory change, and the first nightly check after it must find no mismatches.
-- **The nightly check alerts the owner** whenever it finds a mismatch or doesn't run.
+- **The nightly check alerts the owner** whenever it finds a mismatch or doesn't run. It reports each run to a dead-man's-switch URL set in deployment config (`ZEI_OPS_HEALTHCHECK_URL`): success, or `/fail` with a summary. The service alerts the owner on a fail or when no report arrives on schedule (decided Dec 18).
 - **Cost spot-checks for the first weeks.** A few products with lots from receiving are checked each week: the ledger's lot cost against the paper invoice, and Shopify's Cost per item against the ledger. The nightly check compares quantities only, so a wrong cost with the right count would otherwise go unnoticed.
 - **Invariant test changes are flagged.** A PR that changes an invariant test says so in its first line.
 
