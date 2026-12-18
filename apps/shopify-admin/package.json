@@ -38,6 +38,7 @@
     "@zei-ops/request-form": "0.0.0",
     "@zxing/browser": "^0.1.5",
     "@zxing/library": "^0.21.3",
+    "aws4fetch": "^1.0.20",
     "isbot": "^5.1.31",
     "prisma": "^6.19.0",
     "qrcode": "^1.5.4",
