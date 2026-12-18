@@ -30,6 +30,8 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 
 `shopify app dev` points its app's URLs at the developer's tunnel while it runs, so the hosted app is a separate Shopify app (its own `shopify.app.<name>.toml`, with `application_url` and redirect URLs on the Fly address), pushed with `shopify app deploy --config <name>` and installed on the store it serves. The local development app stays as it is.
 
+The go-live opening step (`/app/opening`) uses bulk mutations, which Shopify only allows once they are turned on for the app in the Dev Dashboard. Turn them on for every app that will run it, including the development app used for the full-size rehearsal.
+
 ## Postgres plan
 
 Small deployments start on the Development plan (daily backups, no point-in-time restore). A live store's deployment uses a plan with point-in-time restore. Backups outside the host are in "Backups and go-live checks" in `architecture.md`.

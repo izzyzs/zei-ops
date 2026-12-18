@@ -84,6 +84,22 @@ export function parseSnapshot(lines: any[]): SnapshotVariant[] {
     });
 }
 
+/**
+ * Every variant's lot list, read again just before the lists are written, so
+ * a lot added since the snapshot is kept (metafieldsSet replaces the list).
+ */
+export const LISTS_QUERY = `{
+  productVariants {
+    edges { node { id lots: metafield(namespace: "${NAMESPACE}", key: "receiving_lots") { value } } }
+  }
+}`;
+
+export function parseLists(lines: any[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const l of lines) if (typeof l.id === "string" && l.id.includes("/ProductVariant/")) out.set(numericId(l.id), parseLotList(l.id, l.lots?.value));
+  return out;
+}
+
 export const OFFERS_QUERY = `{
   metaobjects(type: "supplier_offer") {
     edges { node { id fields { key value } } }
