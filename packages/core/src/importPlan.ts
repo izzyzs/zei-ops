@@ -62,7 +62,7 @@ export type LineOutcome =
   | "duplicate" // same item code earlier on this invoice (O1)
   | "skipped" // the person chose to skip it
   | "not_shipped" // quantity 0 (out of stock or backordered): its price is ignored
-  | "free" // printed price 0: not costed while the free goods rule is open
+  | "free" // printed price 0: never written to an offer (free goods are received at $0, decided Dec 18)
   | "undecided"; // no decision yet: blocks the save (O5)
 
 export interface ImportPlan {
