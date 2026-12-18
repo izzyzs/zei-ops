@@ -60,7 +60,7 @@ export async function dumpWithFingerprint(url: string): Promise<{ dump: Buffer; 
         const dump = await pgDump(url, row!.snapshot);
         return { dump, fingerprint };
       },
-      { isolationLevel: "RepeatableRead" as never, // typed from the SQLite client locally; the hosted client is Postgres timeout: 30 * 60_000, maxWait: 30_000 },
+      { isolationLevel: "RepeatableRead" as never /* the local client is typed for SQLite */, timeout: 30 * 60_000, maxWait: 30_000 },
     );
   } finally {
     await client.$disconnect();
@@ -76,7 +76,7 @@ export async function fingerprintOf(url: string): Promise<Fingerprint> {
         for (const s of FINGERPRINT_SETTINGS) await tx.$executeRawUnsafe(s.replace(/^SET /, "SET LOCAL "));
         return databaseFingerprint(prismaSql(tx, true));
       },
-      { isolationLevel: "RepeatableRead" as never, // typed from the SQLite client locally; the hosted client is Postgres timeout: 30 * 60_000, maxWait: 30_000 },
+      { isolationLevel: "RepeatableRead" as never /* the local client is typed for SQLite */, timeout: 30 * 60_000, maxWait: 30_000 },
     );
   } finally {
     await client.$disconnect();
