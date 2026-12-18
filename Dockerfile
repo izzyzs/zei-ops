@@ -14,6 +14,7 @@ COPY packages/ledger-postgres/package.json packages/ledger-postgres/
 RUN npm ci --no-audit --no-fund
 COPY apps/shopify-admin apps/shopify-admin
 COPY packages packages
+COPY tsconfig*.json ./
 WORKDIR /app/apps/shopify-admin
 RUN npx prisma generate --schema prisma/postgres/schema.prisma && npm run build
 RUN npm prune --omit=dev --workspaces --include-workspace-root
