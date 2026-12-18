@@ -2,6 +2,12 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: staff request form, part 1 (records and rules)
+
+- **A request's handle is `req-{id}`, with the id made on the phone before the first save** and reused by every retry, so a retry upserts the same record. Why: the same rule as receiving counts (all writes are upserts by handle).
+- **The form's writer can only upload one photo and add one open request** (`requestFormWriter`), and has no read method. Photos are JPEG, PNG or WebP up to 5 MB, saved as images in Shopify Files. Descriptions and contacts are cut to one line of 200 characters; quantity is 1 to 999, default 1; a link must be an http or https address. Why: Q1 and Q3 hold by construction, and a phone can't fill a record with a pasted page.
+- **The nightly job closes unconfirmed requests** after `ZEI_OPS_REQUEST_CLOSE_DAYS` (default 45), writing only the status. It runs after the ledger check, and each runs even if the other fails. The `customer_request` definition uses the description as its display name. Why: Q2; a broken ledger check shouldn't stop requests closing.
+
 ## 2026-12-18: free goods, alert and backups for the first deployment
 
 - **Free goods are received at $0.** Units a distributor sent at no charge are received with a cost of $0: that is what was paid, and the invoice still adds up line by line. Freight is spread by line value, so a $0 lot takes none. A $0 receipt never changes the distributor's offer, which stays their price for paid units (imports already leave free lines uncosted). If one product has both paid and free units on the same invoice, its one lot takes the paid amount divided by all units. Why: margins stay true to what was paid, and the paper invoice reconciles.

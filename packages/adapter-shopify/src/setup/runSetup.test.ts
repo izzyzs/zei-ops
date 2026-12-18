@@ -137,7 +137,7 @@ describe("runSetup", () => {
       ...VARIANT_METAFIELDS.map((m) => `variant:zei_ops.${m.key}`),
     ]);
     expect([...store.metaobjects.keys()]).toEqual([
-      "distributor", "supplier_offer", "receipt", "receiving_lot", "receiving_count", "order_plan_line", "order_plan",
+      "distributor", "supplier_offer", "receipt", "receiving_lot", "receiving_count", "order_plan_line", "order_plan", "customer_request",
     ]);
     expect(store.metafields.size).toBe(2);
   });
