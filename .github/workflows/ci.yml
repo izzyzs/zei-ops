@@ -25,6 +25,51 @@ jobs:
       - name: Build app
         run: npm run build -w @zei-ops/shopify-admin
 
+  postgres:
+    # The hosted database: Postgres migrations match the models, and the
+    # ledger's SQL passes the same tests on Postgres through Prisma.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: zei
+          POSTGRES_PASSWORD: zei
+          POSTGRES_DB: zei
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U zei" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://zei:zei@localhost:5432/zei
+      DIRECT_DATABASE_URL: postgresql://zei:zei@localhost:5432/zei
+      ZEI_OPS_TEST_PG_URL: postgresql://zei:zei@localhost:5432/zei
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Postgres schema matches the SQLite one
+        run: node apps/shopify-admin/prisma/postgres-schema.mjs --check
+      - name: Postgres migrations apply and match the models
+        working-directory: apps/shopify-admin
+        run: |
+          npx prisma generate --schema prisma/postgres/schema.prisma
+          npx prisma migrate deploy --schema prisma/postgres/schema.prisma
+          psql postgresql://zei:zei@localhost:5432/zei -c "CREATE DATABASE shadow"
+          npx prisma migrate diff --from-migrations prisma/postgres/migrations --to-schema-datamodel prisma/postgres/schema.prisma --shadow-database-url postgresql://zei:zei@localhost:5432/shadow --exit-code
+      - name: Ledger tests on Postgres
+        run: npx vitest run tests/ledger-on-postgres.test.ts
+
+  docker:
+    # The image Fly deploys builds, and has the tools it needs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t zei-ops-app .
+      - run: docker run --rm zei-ops-app sh -c "pg_dump --version && node --version && ls build/server/index.js && echo ok"
+
   invoice-extract:
     # E1-E3 contract tests and the template extractor, on a synthetic scan
     runs-on: ubuntu-latest

@@ -18,6 +18,7 @@ import {
   type AdminGraphql,
 } from "@zei-ops/adapter-shopify";
 import prisma from "./db.server";
+import { prismaSql } from "./prismaSql.server";
 import { assertWritableStore, receivingConfig } from "./zei.server";
 
 /**
@@ -28,36 +29,7 @@ import { assertWritableStore, receivingConfig } from "./zei.server";
  * Postgres (hosted) both accept.
  */
 
-type Raw = {
-  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
-  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
-};
-
-/** `?` placeholders → `$1…` on Postgres; SQLite takes `?` as it is. */
-const postgres = () => /^postgres(ql)?:/.test(process.env.DATABASE_URL ?? "");
-const placeholders = (text: string) => {
-  if (!postgres()) return text;
-  let n = 0;
-  return text.replace(/\?/g, () => `$${++n}`);
-};
-
-function sqlOn(db: Raw, inTransaction: boolean): Sql {
-  const sql: Sql = {
-    async all(text, params = []) {
-      return (await db.$queryRawUnsafe(placeholders(text), ...params)) as never[];
-    },
-    async run(text, params = []) {
-      return db.$executeRawUnsafe(placeholders(text), ...params);
-    },
-    async transaction(fn) {
-      if (inTransaction) return fn(sql);
-      return prisma.$transaction((tx: unknown) => fn(sqlOn(tx as unknown as Raw, true)), { timeout: 20_000 });
-    },
-  };
-  return sql;
-}
-
-export const appSql = (): Sql => sqlOn(prisma as unknown as Raw, false);
+export const appSql = (): Sql => prismaSql(prisma, /^postgres(ql)?:/.test(process.env.DATABASE_URL ?? ""));
 export const ledgerFor = (shop: string) => sqlLedger(appSql(), shop);
 export const syncFor = (shop: string) => sqlSync(appSql(), shop);
 
