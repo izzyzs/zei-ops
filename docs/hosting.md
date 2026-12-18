@@ -12,6 +12,7 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 
 - Its `fly.toml` (app name, region, non-secret env).
 - A deploy workflow: check out this repo at a chosen ref and run `flyctl deploy --remote-only --config <its fly.toml> --dockerfile Dockerfile`, with a Fly deploy token as a secret.
+- A backups workflow, nightly after the check: `POST /jobs/backup` (the app runs `pg_dump` in custom format and uploads it to the bucket as `db/<date>/<time>.dump`, returning its key, size and SHA-256), then `POST /jobs/export` (every app metaobject as JSON plus a manifest with counts and the last nightly check), committed to a private git repo.
 - A schedule workflow that calls the job routes with the job secret: `POST /jobs/pull` hourly and `POST /jobs/nightly` once a night after the store closes, each with `Authorization: Bearer <ZEI_OPS_JOB_SECRET>` and the body `{"shop": "<store>.myshopify.com"}`. A call wakes the stopped app.
 
 ## Secrets (set with `fly secrets set`, never in git)
@@ -19,9 +20,11 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 | Secret | What |
 | --- | --- |
 | `DATABASE_URL` | Set by `fly mpg attach`. If it is a pooled (PgBouncer) address, add `?pgbouncer=true` |
-| `DIRECT_DATABASE_URL` | The database's direct address, for migrations on start. Defaults to `DATABASE_URL` |
+| `DIRECT_DATABASE_URL` | The database's direct (not pooled) address, for migrations on start and the nightly dump. Defaults to `DATABASE_URL`; set it whenever `DATABASE_URL` is pooled |
 | `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET` | The hosted app's Shopify client ID and secret |
 | `ZEI_OPS_JOB_SECRET` | Shared with the schedule workflow; the job routes refuse every call without it |
+| `ZEI_OPS_HEALTHCHECK_URL` | Dead-man's-switch ping URL (Healthchecks.io style). The nightly check reports success, or `/fail` with a summary. Unset: no report |
+| `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` (and optional `BACKUP_S3_REGION`, default `auto`) | The S3-compatible bucket for database dumps, with a write key. Give the bucket a lifecycle rule that deletes old dumps |
 
 ## One Shopify app per hosted deployment
 
@@ -30,3 +33,8 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 ## Postgres plan
 
 Small deployments start on the Development plan (daily backups, no point-in-time restore). A live store's deployment uses a plan with point-in-time restore. Backups outside the host are in "Backups and go-live checks" in `architecture.md`.
+
+## Restoring
+
+- **Database:** download a dump from the bucket and restore it into a new, empty database with `pg_restore --no-owner --dbname <new database url> <file>.dump`. Point a copy of the app at it, or compare its ledger tables with the live ones, before switching anything over. A restore never overwrites the live database in place.
+- **Shopify records:** each night's JSON holds every entry's handle and fields as Shopify stores them. To undo a faulty write, take the entries from the night before it, compare, and write back only the changed entries by handle (metaobject writes are upserts by handle).

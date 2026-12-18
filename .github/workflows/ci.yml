@@ -26,12 +26,13 @@ jobs:
         run: npm run build -w @zei-ops/shopify-admin
 
   postgres:
-    # The hosted database: Postgres migrations match the models, and the
-    # ledger's SQL passes the same tests on Postgres through Prisma.
+    # The hosted database: Postgres migrations match the models, the
+    # ledger's SQL passes the same tests on Postgres through Prisma, and the
+    # nightly dump works.
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:16 # the runner's pg_dump is 16; the dump test needs a client at least as new as the server
         env:
           POSTGRES_USER: zei
           POSTGRES_PASSWORD: zei
@@ -59,8 +60,8 @@ jobs:
           npx prisma migrate deploy --schema prisma/postgres/schema.prisma
           psql postgresql://zei:zei@localhost:5432/zei -c "CREATE DATABASE shadow"
           npx prisma migrate diff --from-migrations prisma/postgres/migrations --to-schema-datamodel prisma/postgres/schema.prisma --shadow-database-url postgresql://zei:zei@localhost:5432/shadow --exit-code
-      - name: Ledger tests on Postgres
-        run: npx vitest run tests/ledger-on-postgres.test.ts
+      - name: Ledger tests and the database dump on Postgres
+        run: npx vitest run tests/ledger-on-postgres.test.ts tests/database-dump.test.ts
 
   docker:
     # The image Fly deploys builds, and has the tools it needs.
