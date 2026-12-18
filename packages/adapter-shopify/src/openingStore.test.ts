@@ -3,6 +3,7 @@ import { OPENING_STOCK_DISTRIBUTOR, planOpening } from "@zei-ops/core";
 import { bulkJob, chunk, parseJsonl, startBulkMutation, startBulkQuery, type TextFetcher } from "./bulk";
 import {
   costLines,
+  setOpeningLotCost,
   ensureOpeningDistributor,
   existingOpeningLots,
   failedLines,
@@ -256,5 +257,22 @@ describe("bulk operations", () => {
 
   it("chunks", () => {
     expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+  });
+});
+
+describe("first delivery fills a pending opening lot", () => {
+  it("upserts only the cost and its basis, by handle, and only on opening lots", async () => {
+    const calls: any[] = [];
+    const graphql = async (query: string, variables?: any) => {
+      calls.push({ query, variables });
+      return { metaobjectUpsert: { metaobject: { id: "gid://shopify/Metaobject/5" }, userErrors: [] } };
+    };
+    await setOpeningLotCost(graphql, "opening-7", "2.2");
+    expect(calls[0].variables).toEqual({
+      handle: { type: "receiving_lot", handle: "opening-7" },
+      metaobject: { fields: [{ key: "unit_cost_paid", value: JSON.stringify({ amount: "2.20", currency_code: "USD" }) }, { key: "cost_basis", value: "first_delivery" }] },
+    });
+    expect(calls[0].query).not.toMatch(INVENTORY_QTY);
+    await expect(setOpeningLotCost(graphql, "lot-a", "1.00")).rejects.toThrow("not an opening lot");
   });
 });

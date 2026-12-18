@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ledgerUnits } from "./ledger";
 import { recordEvent } from "./ledgerBook";
-import { firstDeliveryRecost, openingCost, openingLotHandle, planOpening, type OpeningSnapshotRow } from "./opening";
+import { fillPendingOpening, firstDeliveryRecost, openingCost, openingLotHandle, planOpening, type OpeningSnapshotRow } from "./opening";
 import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
 import { MemoryLedgerRepo } from "./testing/ledgerMemory";
 import { seeded } from "./testing/memory";
@@ -154,6 +154,29 @@ describe("a pending opening lot takes the first delivery's cost", () => {
     const later = { ...receive, key: "rc-2", lotHandle: "lot-b", unitCost: "3.00" };
     await recordEvent(repo, later);
     expect(firstDeliveryRecost(await repo.load("7"), later)).toBeNull();
+  });
+
+  it("writes the lot in the store before the ledger, and tries again on the next delivery if that write failed", async () => {
+    const repo = new MemoryLedgerRepo();
+    const [opening] = planOpening([{ itemId: "7", onHand: 4 }], GO_LIVE, at).items;
+    await recordEvent(repo, opening!.event);
+    const first = { kind: "receive" as const, key: "rc-1", itemId: "7", lotHandle: "lot-a", quantity: 6, unitCost: "2.20", dateReceived: "2026-12-22", at };
+    await recordEvent(repo, first);
+    const writes: string[] = [];
+    await expect(
+      fillPendingOpening(repo, first, async () => {
+        throw new Error("Shopify down");
+      }),
+    ).rejects.toThrow("Shopify down");
+    expect((await repo.load("7"))!.lots.find((l) => l.opening)!.unitCost).toBeNull(); // still pending
+    const second = { ...first, key: "rc-2", lotHandle: "lot-b", unitCost: "2.40" };
+    await recordEvent(repo, second);
+    const fill = await fillPendingOpening(repo, second, async (h, c) => void writes.push(`${h}=${c}`));
+    expect(fill).toMatchObject({ lotHandle: "opening-7", unitCost: "2.40" });
+    expect(writes).toEqual(["opening-7=2.40"]);
+    expect((await repo.load("7"))!.lots.find((l) => l.opening)).toMatchObject({ unitCost: "2.40", costBasis: "first_delivery" });
+    expect(await fillPendingOpening(repo, second, async (h, c) => void writes.push(`${h}=${c}`))).toBeNull();
+    expect(writes).toHaveLength(1);
   });
 
   it("not for a correction, a lot with a cost, or a product with no pending opening lot", () => {
