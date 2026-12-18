@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { data, useFetcher, useLoaderData } from "react-router";
+import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs, MetaFunction } from "react-router";
+import { data, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { CatalogMatch, FormAnswer } from "@zei-ops/request-form";
 import { formHandler } from "../requestFormPage.server";
+import { links } from "../requestForm.server";
 
 /**
  * The staff request form (build step 4a): its own page on staff phones,
@@ -24,7 +25,21 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   return data(reply.body, { status: reply.status, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 };
 
+export const headers: HeadersFunction = ({ loaderHeaders, actionHeaders }) => {
+  const h = new Headers(loaderHeaders);
+  actionHeaders.forEach((v, k) => h.append(k, v));
+  return h;
+};
+
+/** Largest body accepted: one shrunk photo (5 MB at most) plus the fields. */
+const MAX_BODY = 6 * 1024 * 1024;
+
 export const action = async ({ request, params }: ActionFunctionArgs) => {
+  // Refuse before reading the body: an unknown address, or a body too big to be one photo.
+  const length = Number(request.headers.get("content-length") ?? NaN);
+  if (!Number.isFinite(length)) return data({ kind: "error", error: "Not saved: try again." }, { status: 411 });
+  if (length > MAX_BODY) return data({ kind: "error", error: "The photo is too big. Take it again." }, { status: 413 });
+  if (!(await links().find(params.secret ?? ""))) return data({ kind: "error", error: "This QR code no longer works." }, { status: 404 });
   const reply = await formHandler().act(params.secret ?? "", request.headers.get("cookie"), await request.formData());
   const headers = new Headers({ "Cache-Control": "no-store" });
   if (reply.setCookie) headers.append("Set-Cookie", reply.setCookie);
@@ -108,7 +123,10 @@ async function shrinkPhoto(file: File): Promise<File> {
 
 type Detector = { detect(source: HTMLVideoElement): Promise<{ rawValue: string }[]> };
 
-/** Camera barcode scanning: the phone's own detector where there is one, otherwise ZXing (iPhones). */
+/** A code the request can keep as its barcode: the same rule the server checks. */
+const BARCODE = /^[A-Za-z0-9-]{1,64}$/;
+
+/** Camera barcode scanning of retail barcodes: the phone's own detector where there is one, otherwise ZXing (iPhones). */
 function Scanner({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +149,7 @@ function Scanner({ onCode, onClose }: { onCode: (code: string) => void; onClose:
           if (stopped) return;
           video.current!.srcObject = stream;
           await video.current!.play();
-          const detector = new Native({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "qr_code"] });
+          const detector = new Native({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "itf"] });
           const tick = async () => {
             if (stopped) return;
             try {
@@ -144,9 +162,10 @@ function Scanner({ onCode, onClose }: { onCode: (code: string) => void; onClose:
           };
           tick();
         } else {
-          const { BrowserMultiFormatReader } = await import("@zxing/browser");
+          const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([import("@zxing/browser"), import("@zxing/library")]);
           if (stopped) return;
-          const reader = new BrowserMultiFormatReader();
+          const hints = new Map([[DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A, BarcodeFormat.UPC_E, BarcodeFormat.CODE_128, BarcodeFormat.ITF]]]);
+          const reader = new BrowserMultiFormatReader(hints);
           const controls = await reader.decodeFromConstraints({ video: { facingMode: "environment" }, audio: false }, video.current!, (result) => {
             if (result) done(result.getText());
           });
@@ -235,6 +254,7 @@ function Form({ name }: { name: string }) {
   const search = useFetcher<FormAnswer>();
   const saver = useFetcher<FormAnswer>();
   const out = useFetcher<FormAnswer>();
+  const revalidator = useRevalidator();
 
   const [id, setId] = useState(newId);
   const [q, setQ] = useState("");
@@ -251,6 +271,9 @@ function Form({ name }: { name: string }) {
   const [contact, setContact] = useState("");
   const [note, setNote] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const lastSearch = useRef<string>("");
+  /** The scanned code whose search is on its way; its answer, and only its answer, may pick a product. */
+  const awaitingScan = useRef<string | null>(null);
+  const searchWasBusy = useRef(false);
 
   const matches = search.data?.kind === "matches" ? search.data.matches : null;
 
@@ -258,6 +281,7 @@ function Form({ name }: { name: string }) {
     setId(newId());
     setQ("");
     setScanned(null);
+    setDropBarcode(false);
     setChosen(null);
     setNotInCatalog(false);
     setPhoto(null);
@@ -281,11 +305,25 @@ function Form({ name }: { name: string }) {
   }, [q, chosen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // After a scan: one match is picked; none switches to "not in our catalog" with the barcode kept.
+  // Only the answer to the scan's own search counts, never results left from earlier typing.
   useEffect(() => {
-    if (search.state !== "idle" || !scanned || search.data?.kind !== "matches") return;
+    if (search.state !== "idle") {
+      searchWasBusy.current = true;
+      return;
+    }
+    if (!searchWasBusy.current) return;
+    searchWasBusy.current = false;
+    const code = awaitingScan.current;
+    awaitingScan.current = null;
+    if (!code || code !== scanned || search.data?.kind !== "matches") return;
     if (search.data.matches.length === 1) setChosen(search.data.matches[0]!);
     else if (search.data.matches.length === 0) setNotInCatalog(true);
   }, [search.state, search.data, scanned]);
+
+  // A phone signed out elsewhere (name switched off, new QR code): show the sign-in screen.
+  useEffect(() => {
+    for (const d of [search.data, saver.data]) if (d?.kind === "error" && d.signIn) revalidator.revalidate();
+  }, [search.data, saver.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (saver.state !== "idle" || !saver.data) return;
@@ -301,9 +339,11 @@ function Form({ name }: { name: string }) {
   const onCode = (code: string) => {
     setScanning(false);
     setScanned(code);
+    setDropBarcode(false);
     setQ(code);
     setChosen(null);
     lastSearch.current = code;
+    awaitingScan.current = code;
     search.submit({ intent: "search", q: code, scan: "1" }, { method: "post" });
   };
 
@@ -322,7 +362,8 @@ function Form({ name }: { name: string }) {
     }
   };
 
-  const barcode = notInCatalog && scanned && !chosen ? scanned : "";
+  const [dropBarcode, setDropBarcode] = useState(false);
+  const barcode = notInCatalog && scanned && !chosen && !dropBarcode && BARCODE.test(scanned) ? scanned : "";
   const hasItem = Boolean(chosen) || (notInCatalog && Boolean(photo || link.trim() || freeText.trim() || barcode));
   const unconfirmed = notInCatalog && !chosen && !photo && !link.trim() && !barcode && Boolean(freeText.trim());
 
@@ -415,7 +456,11 @@ function Form({ name }: { name: string }) {
             <strong>Not in our catalog</strong>
             <button type="button" className="link" onClick={() => setNotInCatalog(false)}>Back to search</button>
           </div>
-          {barcode && <p className="muted">Barcode {barcode} is kept with the request.</p>}
+          {barcode && (
+            <p className="muted">
+              Barcode {barcode} is kept with the request. <button type="button" className="link" onClick={() => setDropBarcode(true)}>Remove</button>
+            </p>
+          )}
           <label htmlFor="photo">Photo or screenshot</label>
           {photoUrl && <img src={photoUrl} alt="" style={{ maxWidth: "100%", maxHeight: 220, borderRadius: 10, display: "block", marginBottom: 8 }} />}
           <input id="photo" type="file" accept="image/*" onChange={(e) => pickPhoto(e.target.files?.[0])} disabled={photoBusy} />

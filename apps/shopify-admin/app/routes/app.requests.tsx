@@ -56,17 +56,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       case "set-pin":
         await staffFor(shop).setPin(String(body.staffId), String(body.pin ?? ""));
         return { ok: true as const, message: "PIN changed." };
-      case "refresh-catalog":
-        // Runs on after this answer; a large store takes several minutes.
-        void refreshCatalog(shop, adminGraphql(admin)).catch((e) => console.error(`Catalog refresh for ${shop} failed`, e));
-        return { ok: true as const, message: "Catalog refresh started. Reload this page in a few minutes to see the count." };
+      case "refresh-catalog": {
+        // Held open until done, so the host doesn't stop the app mid-refresh. A large store takes several minutes.
+        const r = await refreshCatalog(shop, adminGraphql(admin));
+        return { ok: true as const, message: `Catalog refreshed: ${r.variants.toLocaleString()} variants${r.removed ? `, ${r.removed.toLocaleString()} gone products removed` : ""}.` };
+      }
       default:
         return { ok: false as const, error: "Unknown action" };
     }
   } catch (e) {
     if (e instanceof Response) throw e;
     if (e instanceof SignInRefused) return { ok: false as const, error: e.message };
-    throw e;
+    return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
   }
 };
 
@@ -199,7 +200,9 @@ export default function RequestFormSetup() {
             The form searches a copy of your products ({catalogSize.toLocaleString()} variants), kept current as products change and refreshed every night.
             {refreshing ? " A refresh is running now." : ""}
           </p>
-          <button type="button" disabled={busy || refreshing} onClick={() => send({ intent: "refresh-catalog" })}>Refresh now</button>
+          <button type="button" disabled={busy || refreshing} onClick={() => send({ intent: "refresh-catalog" })}>
+            {act.state !== "idle" && act.json && (act.json as { intent?: string }).intent === "refresh-catalog" ? "Refreshing… (keep this page open)" : "Refresh now"}
+          </button>
         </div>
       </s-section>
     </s-page>

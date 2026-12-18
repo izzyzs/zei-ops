@@ -5,7 +5,8 @@
  * needed. Switching a name off, or making a new QR code, signs those phones out.
  */
 
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
 import type { Sql } from "@zei-ops/ledger-postgres";
 
 /** How long a phone stays signed in. "A few months" in the spec. */
@@ -27,18 +28,21 @@ export function checkPinShape(pin: string): void {
   if (!/^\d{4,8}$/.test(pin)) throw new SignInRefused("A PIN is 4 to 8 digits.");
 }
 
-export function hashPin(pin: string): string {
+// Async, so checking a PIN never blocks the app's other work.
+const scryptAsync = promisify(scrypt) as (pin: string, salt: Buffer, length: number) => Promise<Buffer>;
+
+export async function hashPin(pin: string): Promise<string> {
   checkPinShape(pin);
   const salt = randomBytes(16);
-  const hash = scryptSync(pin, salt, 32);
+  const hash = await scryptAsync(pin, salt, 32);
   return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
 }
 
-export function pinMatches(pin: string, stored: string): boolean {
+export async function pinMatches(pin: string, stored: string): Promise<boolean> {
   const [scheme, salt, hash] = stored.split("$");
   if (scheme !== "scrypt" || !salt || !hash) return false;
   const want = Buffer.from(hash, "hex");
-  const got = scryptSync(pin, Buffer.from(salt, "hex"), want.length);
+  const got = await scryptAsync(pin, Buffer.from(salt, "hex"), want.length);
   return timingSafeEqual(want, got);
 }
 
@@ -118,7 +122,7 @@ export function staffList(sql: Sql, shop: string) {
       const staffId = randomUUID();
       await sql.run(
         `INSERT INTO request_staff (shop, staff_id, name, pin_hash, active, failed_tries, locked_until, created_at) VALUES (?, ?, ?, ?, 1, 0, NULL, ?)`,
-        [shop, staffId, clean, hashPin(pin), now.toISOString()],
+        [shop, staffId, clean, await hashPin(pin), now.toISOString()],
       );
       return { staffId, name: clean, active: true };
     },
@@ -126,30 +130,41 @@ export function staffList(sql: Sql, shop: string) {
       await sql.run(`UPDATE request_staff SET active = ? WHERE shop = ? AND staff_id = ?`, [active ? 1 : 0, shop, staffId]);
     },
     async setPin(staffId: string, pin: string): Promise<void> {
-      await sql.run(`UPDATE request_staff SET pin_hash = ?, failed_tries = 0, locked_until = NULL WHERE shop = ? AND staff_id = ?`, [hashPin(pin), shop, staffId]);
+      await sql.run(`UPDATE request_staff SET pin_hash = ?, failed_tries = 0, locked_until = NULL WHERE shop = ? AND staff_id = ?`, [await hashPin(pin), shop, staffId]);
     },
     /**
      * Checks a PIN. After MAX_TRIES wrong PINs in a row the name is locked for
-     * LOCK_MINUTES, so a 4-digit PIN can't be guessed by trying them all.
+     * LOCK_MINUTES, so a 4-digit PIN can't be guessed by trying them all. Each
+     * try is counted in one statement before the PIN is compared, so tries
+     * sent at the same moment can't slip past the limit.
      */
     async checkPin(staffId: string, pin: string, now = new Date()): Promise<StaffMember> {
+      const at = now.toISOString();
+      const lockedMessage = `Too many wrong PINs. Try again in ${LOCK_MINUTES} minutes, or ask the manager.`;
+      const counted = await sql.run(
+        `UPDATE request_staff SET failed_tries = failed_tries + 1
+         WHERE shop = ? AND staff_id = ? AND active = 1 AND (locked_until IS NULL OR locked_until <= ?)`,
+        [shop, staffId, at],
+      );
       const rows = await sql.all<{ name: string; pin_hash: string; active: number; failed_tries: number; locked_until: string | null }>(
         `SELECT name, pin_hash, active, failed_tries, locked_until FROM request_staff WHERE shop = ? AND staff_id = ?`,
         [shop, staffId],
       );
       const row = rows[0];
       if (!row || Number(row.active) !== 1) throw new SignInRefused("Pick your name again.");
-      if (row.locked_until && Date.parse(row.locked_until) > now.getTime()) {
-        throw new SignInRefused(`Too many wrong PINs. Try again in ${LOCK_MINUTES} minutes, or ask the manager.`);
-      }
-      if (/^\d{4,8}$/.test(pin) && pinMatches(pin, row.pin_hash)) {
+      if (counted === 0) throw new SignInRefused(lockedMessage);
+      const tries = Number(row.failed_tries);
+      // Tries beyond the limit (sent at the same moment) aren't compared at all.
+      if (tries <= MAX_TRIES && /^\d{4,8}$/.test(pin) && (await pinMatches(pin, row.pin_hash))) {
         await sql.run(`UPDATE request_staff SET failed_tries = 0, locked_until = NULL WHERE shop = ? AND staff_id = ?`, [shop, staffId]);
         return { staffId, name: row.name, active: true };
       }
-      const tries = Number(row.failed_tries) + 1;
-      const lock = tries >= MAX_TRIES ? new Date(now.getTime() + LOCK_MINUTES * 60_000).toISOString() : null;
-      await sql.run(`UPDATE request_staff SET failed_tries = ?, locked_until = ? WHERE shop = ? AND staff_id = ?`, [lock ? 0 : tries, lock, shop, staffId]);
-      throw new SignInRefused(lock ? `Too many wrong PINs. Try again in ${LOCK_MINUTES} minutes, or ask the manager.` : "Wrong PIN.");
+      if (tries >= MAX_TRIES) {
+        const until = new Date(now.getTime() + LOCK_MINUTES * 60_000).toISOString();
+        await sql.run(`UPDATE request_staff SET failed_tries = 0, locked_until = ? WHERE shop = ? AND staff_id = ?`, [until, shop, staffId]);
+        throw new SignInRefused(lockedMessage);
+      }
+      throw new SignInRefused("Wrong PIN.");
     },
   };
 }

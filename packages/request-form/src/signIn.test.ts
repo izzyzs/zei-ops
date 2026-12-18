@@ -13,15 +13,15 @@ import {
 const SHOP = "acme.myshopify.com";
 
 describe("PINs", () => {
-  it("are stored hashed and checked", () => {
-    const stored = hashPin("4821");
+  it("are stored hashed and checked", async () => {
+    const stored = await hashPin("4821");
     expect(stored).not.toContain("4821");
-    expect(pinMatches("4821", stored)).toBe(true);
-    expect(pinMatches("4822", stored)).toBe(false);
+    expect(await pinMatches("4821", stored)).toBe(true);
+    expect(await pinMatches("4822", stored)).toBe(false);
   });
 
-  it("are 4 to 8 digits", () => {
-    for (const pin of ["123", "123456789", "12a4", ""]) expect(() => hashPin(pin)).toThrow(SignInRefused);
+  it("are 4 to 8 digits", async () => {
+    for (const pin of ["123", "123456789", "12a4", ""]) await expect(hashPin(pin)).rejects.toThrow(SignInRefused);
   });
 });
 

@@ -133,6 +133,17 @@ export function requestFormSuite(name: string, fresh: () => Promise<Sql>) {
         expect((await staff.checkPin(dana.staffId, "4821", later)).name).toBe("Dana");
       });
 
+      it("wrong PINs sent at the same moment still lock the name after the limit", async () => {
+        const sql = await requestFormSql();
+        const staff = staffList(sql, SHOP);
+        const dana = await staff.add("Dana", "4821");
+        const t0 = new Date("2026-12-18T15:00:00Z");
+        const guesses = Array.from({ length: 20 }, (_, i) => String(1000 + i));
+        const results = await Promise.allSettled(guesses.map((pin) => staff.checkPin(dana.staffId, pin, t0)));
+        expect(results.every((r) => r.status === "rejected")).toBe(true);
+        await expect(staff.checkPin(dana.staffId, "4821", t0)).rejects.toThrow(/Too many/);
+      });
+
       it("a new PIN replaces the old one and clears a lock", async () => {
         const sql = await requestFormSql();
         const staff = staffList(sql, SHOP);
