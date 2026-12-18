@@ -1,5 +1,6 @@
 import { control, expect, test } from "./support/fixtures";
 import { env, robot } from "./support/env";
+import { track } from "./support/cleanup";
 import { metaobject, metaobjectsWhere, TEST_DISTRIBUTOR } from "./support/store";
 
 /**
@@ -26,6 +27,7 @@ test.describe.serial("Open invoice", () => {
 
     const receipt = await metaobject("receipt", handle);
     expect(receipt, "receipt saved in Shopify").not.toBeNull();
+    track({ kind: "receipt", id: receipt!._id });
     expect(receipt!.invoice_number).toBe(invoiceNumber);
     expect(receipt!.invoice_date).toBe("2026-12-01");
     expect(receipt!.status).toBe("open");

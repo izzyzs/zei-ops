@@ -1,4 +1,5 @@
 import { gql, noUserErrors } from "./admin-api";
+import { track } from "./cleanup";
 import { env } from "./env";
 
 /**
@@ -34,6 +35,7 @@ export async function ensureTestDistributor(): Promise<string> {
     TEST_DISTRIBUTOR,
   );
   noUserErrors(data.metaobjectUpsert, "distributor upsert");
+  track({ kind: "metaobject", id: data.metaobjectUpsert.metaobject.id });
   return data.metaobjectUpsert.metaobject.id;
 }
 
@@ -93,6 +95,7 @@ export async function createTestProduct(label: string, opts: { cost?: string; pr
   noUserErrors(data.productSet, "productSet");
   const p = data.productSet.product;
   const v = p.variants.nodes[0];
+  track({ kind: "product", id: p.id, itemId: String(v.legacyResourceId) });
   await waitForBarcodeSearch(barcode, v.id);
   return { productId: p.id, variantId: v.id, itemId: String(v.legacyResourceId), inventoryItemId: v.inventoryItem.id, barcode, title };
 }

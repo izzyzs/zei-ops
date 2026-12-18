@@ -1,5 +1,6 @@
-import { control, expect, test, type AppPage } from "./support/fixtures";
+import { expect, test } from "./support/fixtures";
 import { env, robot } from "./support/env";
+import { expectOnHandSettles, expectTotals, openInvoice, scanAndCount } from "./support/receiving";
 import { createTestProduct, metaobject, metaobjectsWhere, money, onHand, TEST_DISTRIBUTOR, type TestProduct } from "./support/store";
 
 /**
@@ -21,44 +22,13 @@ test.describe.serial("Scan, count and cost", () => {
     base = await onHand(product.inventoryItemId);
   });
 
-  async function scanAndCount(app: AppPage, qty: number, cost: string | undefined, unitsAfter: number) {
-    const scan = app.getByLabel("Barcode or SKU");
-    await scan.fill(product.barcode);
-    await scan.press("Enter");
-    const howMany = app.getByLabel("How many in this box");
-    await expect(howMany).toBeVisible();
-    await howMany.fill(String(qty));
-    if (cost !== undefined) await app.getByLabel("Cost per unit ($)").fill(cost);
-    await control(app, "Save count").click();
-    // The invoice's totals only change once the save came back and the page reloaded its records from Shopify.
-    await expect(app.getByText(`1 product · ${unitsAfter} unit${unitsAfter === 1 ? "" : "s"}`)).toBeVisible({ timeout: 45_000 });
-    await expect(app.getByText(/^Not saved:/)).toHaveCount(0);
-  }
-
-  /** On-hand reaches the number and is still there 5 seconds later (no second, late adjustment). */
-  async function expectOnHandSettles(target: number) {
-    await expect.poll(() => onHand(product.inventoryItemId), { timeout: 30_000 }).toBe(target);
-    await new Promise((r) => setTimeout(r, 5_000));
-    expect(await onHand(product.inventoryItemId)).toBe(target);
-  }
-
-  async function lotsOnReceipt() {
-    return metaobjectsWhere("receiving_lot", "receipt", receiptId);
-  }
+  const lotsOnReceipt = () => metaobjectsWhere("receiving_lot", "receipt", receiptId);
 
   test("a first count of 6 adds exactly 6 to on-hand and makes one lot", async ({ app }) => {
-    await app.openApp("/app/receive/new");
-    await app.getByLabel("Distributor").selectOption(TEST_DISTRIBUTOR.handle);
-    await app.getByLabel("Invoice number").fill(invoiceNumber);
-    await control(app, "Open invoice").click();
-    await expect(app).toHaveURL(/\/app\/receive\/receipt-[^/?]+/);
-    receiptHandle = new URL(app.url()).pathname.split("/").pop()!;
-    const receipt = await metaobject("receipt", receiptHandle);
-    expect(receipt, "receipt saved in Shopify").not.toBeNull();
-    receiptId = receipt!._id;
-
-    await scanAndCount(app, 6, "3.25", 6);
-    await expectOnHandSettles(base + 6);
+    ({ handle: receiptHandle, id: receiptId } = await openInvoice(app, invoiceNumber));
+    await scanAndCount(app, product, 6, { cost: "3.25" });
+    await expectTotals(app, 1, 6);
+    await expectOnHandSettles(product, base + 6);
 
     await expect(async () => {
       const lots = await lotsOnReceipt();
@@ -75,6 +45,7 @@ test.describe.serial("Scan, count and cost", () => {
     }).toPass({ timeout: 30_000 });
 
     // The offer has a fixed handle per distributor and product (no vendor item id here).
+    const receipt = await metaobject("receipt", receiptHandle);
     const offer = await metaobject("supplier_offer", `${TEST_DISTRIBUTOR.handle}--v${product.itemId}`);
     expect(offer, "offer saved in Shopify").not.toBeNull();
     expect(offer!.variant).toBe(product.variantId);
@@ -86,8 +57,9 @@ test.describe.serial("Scan, count and cost", () => {
   test("the same product again with 4 stays one lot of 10; on-hand +10 in total", async ({ app }) => {
     expect(receiptId, "first test ran").not.toBe("");
     await app.openApp(`/app/receive/${receiptHandle}`);
-    await scanAndCount(app, 4, undefined, 10);
-    await expectOnHandSettles(base + 10);
+    await scanAndCount(app, product, 4);
+    await expectTotals(app, 1, 10);
+    await expectOnHandSettles(product, base + 10);
 
     await expect(async () => {
       const lots = await lotsOnReceipt();

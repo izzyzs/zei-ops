@@ -21,7 +21,7 @@ const port = new URL(appUrl).port || "3000";
 
 export default defineConfig({
   testDir: ".",
-  testMatch: /.*\.(e2e|setup)\.ts$/,
+  testMatch: /.*\.(e2e|setup|teardown)\.ts$/,
   // The flows share one dev store and build on each other's records in order.
   fullyParallel: false,
   workers: 1,
@@ -39,7 +39,8 @@ export default defineConfig({
     ...(process.env.E2E_CHROMIUM_PATH ? { launchOptions: { executablePath: process.env.E2E_CHROMIUM_PATH } } : {}),
   },
   projects: [
-    { name: "setup", testMatch: /global\.setup\.ts$/ },
+    { name: "setup", testMatch: /global\.setup\.ts$/, teardown: "teardown" },
+    { name: "teardown", testMatch: /global\.teardown\.ts$/ },
     { name: "flows", testMatch: /.*\.e2e\.ts$/, dependencies: ["setup"] },
   ],
   webServer: startApp
