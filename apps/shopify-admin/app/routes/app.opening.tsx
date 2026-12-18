@@ -6,7 +6,7 @@ import { parseAllowlist } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, staffName } from "../zei.server";
 import { confirm, discard, latestRun, retry, startRun, stepRun } from "../opening.server";
-import { PHASE_LABELS, type OpeningPhase, type OpeningRun } from "../openingRun";
+import { canDiscard, PHASE_LABELS, type OpeningPhase, type OpeningRun } from "../openingRun";
 
 /**
  * Go-live opening stock (build step 5b, R7): one opening lot per product
@@ -64,15 +64,20 @@ export default function OpeningPage() {
   const [goLiveDate, setGoLiveDate] = useState(today);
   const [typed, setTyped] = useState("");
 
-  const fromStep = stepper.data?.ok ? stepper.data.run : undefined;
-  const run: OpeningRun | null = fromStep !== undefined ? fromStep : loaded;
-
-  // While a run is working, take its next step every few seconds.
+  // The newest run seen: from the page load, then from each step.
+  const [run, setRun] = useState<OpeningRun | null>(loaded);
+  useEffect(() => setRun(loaded), [loaded]);
   useEffect(() => {
-    if (run?.status !== "working" || stepper.state !== "idle") return;
+    if (stepper.state === "idle" && stepper.data?.ok) setRun(stepper.data.run);
+  }, [stepper.state, stepper.data]);
+  const stepFailed = stepper.data?.ok === false;
+
+  // While a run is working, take its next step every few seconds; stop if a step errors (Try again resumes).
+  useEffect(() => {
+    if (run?.status !== "working" || stepper.state !== "idle" || stepFailed) return;
     const t = setTimeout(() => stepper.submit({ intent: "step" }, { method: "post", encType: "application/json" }), 2000);
     return () => clearTimeout(t);
-  }, [run, stepper.state]);
+  }, [run, stepper.state, stepFailed]);
 
   useEffect(() => {
     if (acts.state === "idle" && acts.data?.ok) {
@@ -95,7 +100,11 @@ export default function OpeningPage() {
         {!ok && <s-banner tone="critical">This store is not on this deployment's allowlist, so the opening step can't run here.</s-banner>}
         {error && <s-banner tone="critical">{error}</s-banner>}
 
-        {ok && (!run || (run.status === "failed" && run.phase === "review") || run.status === "done") && (
+        {stepFailed && run?.status === "working" && (
+          <button onClick={() => stepper.submit({ intent: "step" }, { method: "post", encType: "application/json" })}>Try again</button>
+        )}
+
+        {ok && (!run || run.status === "discarded" || run.status === "done") && (
           <div style={box}>
             <strong>{run?.status === "done" ? "Run again (creates nothing for products already opened)" : "Start"}</strong>
             <p style={small}>First it only reads: the snapshot, supplier offers and any opening lots already there. Nothing is written until you confirm the summary.</p>
@@ -168,12 +177,18 @@ export default function OpeningPage() {
             )}
 
             {run.status === "working" && <p style={small}>Working. You can leave this page; it picks up again when you come back.</p>}
-            {run.status === "failed" && run.phase !== "review" && (
+            {run.status === "discarded" && <p style={small}>Discarded before anything was written.</p>}
+            {run.status === "failed" && (
               <div>
                 <s-banner tone="warning">{run.error}</s-banner>
                 <button disabled={acts.state !== "idle"} onClick={() => send({ intent: "retry" })}>
                   Retry
-                </button>
+                </button>{" "}
+                {canDiscard(run) && (
+                  <button disabled={acts.state !== "idle"} onClick={() => send({ intent: "discard" })}>
+                    Discard (nothing written yet)
+                  </button>
+                )}
               </div>
             )}
             {(run.status === "done" || run.counts.lotsWritten > 0) && (

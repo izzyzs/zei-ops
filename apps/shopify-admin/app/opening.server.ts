@@ -1,7 +1,7 @@
 import { receivingLocation, type AdminGraphql } from "@zei-ops/adapter-shopify";
 import prisma from "./db.server";
 import { ledgerFor, syncFor } from "./ledger.server";
-import { advance, confirmRun, newRun, retryRun, type OpeningData, type OpeningRun } from "./openingRun";
+import { advance, canDiscard, confirmRun, newRun, retryRun, type OpeningData, type OpeningRun } from "./openingRun";
 import { assertWritableStore, receivingConfig } from "./zei.server";
 
 /**
@@ -18,8 +18,11 @@ export async function latestRun(shop: string): Promise<{ run: OpeningRun; data: 
   return r ? parse(r) : null;
 }
 
-async function save(run: OpeningRun, data: OpeningData | null) {
-  await prisma.openingRun.update({ where: { id: run.id }, data: { state: JSON.stringify(run), ...(data ? { data: JSON.stringify(data) } : {}) } });
+async function save(run: OpeningRun, data: OpeningData | null, expected?: OpeningRun) {
+  // With `expected`, saves only if nobody else saved the run since it was loaded (a second tab or machine).
+  const where = expected ? { id: run.id, state: JSON.stringify(expected) } : { id: run.id };
+  const n = await prisma.openingRun.updateMany({ where, data: { state: JSON.stringify(run), ...(data ? { data: JSON.stringify(data) } : {}) } });
+  return n.count > 0;
 }
 
 export async function startRun(shop: string, goLiveDate: string): Promise<OpeningRun> {
@@ -48,7 +51,7 @@ export async function stepRun(shop: string, graphql: AdminGraphql): Promise<Open
       startPull: (at) => syncFor(shop).start("orders", at),
       locationId: async () => (await receivingLocation(graphql, receivingConfig.location())).id,
     });
-    await save(out.run, out.dataChanged ? out.data : null);
+    if (!(await save(out.run, out.dataChanged ? out.data : null, current.run))) return (await latestRun(shop))?.run ?? null;
     return out.run;
   } finally {
     busy.delete(shop);
@@ -73,9 +76,10 @@ export async function retry(shop: string): Promise<OpeningRun> {
   return run;
 }
 
-/** Stops a run waiting for its go-ahead, so a new snapshot can be taken. Nothing has been written yet. */
+/** Stops a run that has written nothing yet, so a new snapshot can be taken. */
 export async function discard(shop: string): Promise<void> {
+  assertWritableStore(shop);
   const current = await latestRun(shop);
-  if (!current || current.run.phase !== "review") throw new Error("Only a run waiting for its go-ahead can be discarded.");
-  await save({ ...current.run, status: "failed", error: "Discarded before anything was written." }, null);
+  if (!current || !canDiscard(current.run)) throw new Error("Only a run that has written nothing yet can be discarded.");
+  await save({ ...current.run, status: "discarded", job: null, error: null }, null);
 }

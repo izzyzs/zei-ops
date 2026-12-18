@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { recordEvent } from "@zei-ops/core";
 import { MemoryLedgerRepo } from "../packages/core/src/testing/ledgerMemory";
-import { advance, confirmRun, newRun, retryRun, type OpeningData, type OpeningDeps, type OpeningRun } from "../apps/shopify-admin/app/openingRun";
+import { advance, canDiscard, confirmRun, newRun, retryRun, type OpeningData, type OpeningDeps, type OpeningRun } from "../apps/shopify-admin/app/openingRun";
 
 /**
  * A fake Shopify that runs bulk queries and bulk mutations in memory, and
@@ -201,6 +202,36 @@ describe("the opening run", () => {
     expect(again.run.counts).toEqual({ lotsWritten: 0, listsWritten: 0, costsWritten: 0, eventsRecorded: 0 });
     expect([...store.lots]).toEqual(lotsBefore);
     expect([...ledger.ledgers]).toEqual(before);
+  });
+
+  it("a run after go-live leaves Cost per item alone once the ledger has moved past the opening lot (L6)", async () => {
+    const { store, ledger, deps } = setup();
+    let { run, data } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+    ({ run, data } = await drive(run, data, deps));
+    ({ run, data } = await drive(confirmRun(run, "A", "t"), data, deps));
+    // After go-live: a delivery at $2.00, then the 3 opening units sell; the ledger moves Cost per item to $2.00.
+    await recordEvent(ledger, { kind: "receive", key: "rc-x", itemId: "2", lotHandle: "lot-x", quantity: 4, unitCost: "2.00", dateReceived: "2027-01-05", at: "2027-01-05T10:00:00.000Z" } as any);
+    await recordEvent(ledger, { kind: "sale", key: "sale-1", itemId: "2", quantity: 3, revenue: "15.00", at: "2027-01-06T10:00:00.000Z" } as any);
+    await ledger.setCostWritten("2", "2.00");
+    store.costs.set("2", "2.00");
+    store.variants[1]!.onHand = 4;
+
+    let again = newRun("run2", "dev.myshopify.com", "2027-01-02", "2027-01-07T08:00:00.000Z");
+    again = await drive(again.run, again.data, deps);
+    again = await drive(confirmRun(again.run, "A", "t"), again.data, deps);
+    expect(again.run.status).toBe("done");
+    expect(store.costs.get("2")).toBe("2.00");
+    expect(again.run.counts.costsWritten).toBe(0);
+  });
+
+  it("a run that keeps failing before anything is written can be discarded", async () => {
+    const { store, deps } = setup();
+    let { run, data } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+    store.failNext();
+    ({ run, data } = await drive(run, data, deps));
+    expect(run).toMatchObject({ phase: "snapshot", status: "failed" });
+    expect(canDiscard(run)).toBe(true);
+    expect(canDiscard({ ...run, phase: "write-lots" })).toBe(false);
   });
 
   it("stops on a failed job, and Retry finishes without doubling anything", async () => {

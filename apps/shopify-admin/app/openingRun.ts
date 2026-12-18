@@ -15,7 +15,7 @@
  * No Prisma or Remix here, so the whole run can be tested with fakes.
  */
 
-import { planOpening, recordEvent, type ExistingOpeningLot, type LedgerRepository, type OpeningPlan } from "@zei-ops/core";
+import { costPerItem, fifoOrder, planOpening, recordEvent, type ExistingOpeningLot, type LedgerRepository, type OpeningPlan } from "@zei-ops/core";
 import {
   bulkDone,
   bulkFailed,
@@ -66,7 +66,7 @@ export interface OpeningRun {
   shop: string;
   goLiveDate: string;
   phase: OpeningPhase;
-  status: "working" | "waiting" | "failed" | "done";
+  status: "working" | "waiting" | "failed" | "done" | "discarded";
   job: string | null;
   chunk: number;
   ledgerDone: number;
@@ -91,6 +91,12 @@ export interface OpeningData {
   lotIds: Record<string, string>;
   /** Each variant's lot list, read again just before the lists are written. */
   lists: Record<string, string[]>;
+  /**
+   * Opening lots from an earlier run whose offer cost Cost per item should
+   * still show, chosen once when the costs phase starts (so its files stay
+   * the same on Retry).
+   */
+  costExisting?: string[];
 }
 
 export interface OpeningDeps {
@@ -164,6 +170,10 @@ function moveOn(run: OpeningRun, at: string): OpeningRun {
   return { ...run, phase: next, job: null, chunk: 0, timings, status: next === "review" ? "waiting" : next === "done" ? "done" : "working" };
 }
 
+/** A run that has written nothing yet (still reading, or waiting for its go-ahead) can be discarded. */
+export const canDiscard = (run: OpeningRun) =>
+  ["snapshot", "offers", "lots", "review"].includes(run.phase) && (run.status === "waiting" || run.status === "failed");
+
 /** A person's go-ahead after the review. */
 export function confirmRun(run: OpeningRun, by: string, at: string): OpeningRun {
   if (run.phase !== "review" || run.status !== "waiting") throw new Error("This run isn't waiting for a go-ahead.");
@@ -185,7 +195,10 @@ function writeLines(phase: OpeningPhase, run: OpeningRun, data: OpeningData): ob
     const fresh = data.snapshot.map((v) => ({ ...v, lotIds: data.lists[v.itemId] ?? v.lotIds }));
     return variantListLines(fresh, new Map(Object.entries(data.lotIds)));
   }
-  if (phase === "costs") return costLines(written, data.snapshot, new Map(Object.entries(data.existing)));
+  if (phase === "costs") {
+    const keep = new Set(data.costExisting ?? []);
+    return costLines(written, data.snapshot, new Map(Object.entries(data.existing).filter(([h]) => keep.has(h))));
+  }
   return [];
 }
 
@@ -196,6 +209,29 @@ const QUERIES: Partial<Record<OpeningPhase, (deps: OpeningDeps) => Promise<strin
   lots: async () => LOTS_QUERY,
   "lists-read": async () => LISTS_QUERY,
 };
+
+/**
+ * Earlier opening lots that took an offer cost, where Cost per item should
+ * still be that cost: the ledger never started (a run stopped first), or the
+ * opening lot is still the oldest with units left and the ledger hasn't
+ * written its cost. Once the ledger has moved on to a later lot, Cost per
+ * item belongs to that lot (L6) and is left alone.
+ */
+async function stillOnOfferCost(data: OpeningData, ledger: LedgerRepository): Promise<string[]> {
+  const out: string[] = [];
+  for (const [handle, lot] of Object.entries(data.existing)) {
+    if (lot.costBasis !== "offer" || !lot.unitCost) continue;
+    const book = await ledger.load(handle.slice("opening-".length));
+    if (!book) {
+      out.push(handle);
+      continue;
+    }
+    // L6: the cost the ledger says Shopify should show; write only if it is this lot's and not yet written.
+    const want = costPerItem(book);
+    if (want.write && want.cost === lot.unitCost && fifoOrder(book.lots).find((l) => l.left > 0)?.lotHandle === handle) out.push(handle);
+  }
+  return out;
+}
 
 /** One bounded piece of work. Returns the run unchanged when it is waiting, failed or done. */
 export async function advance(run: OpeningRun, data: OpeningData, deps: OpeningDeps): Promise<Step> {
@@ -246,6 +282,7 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
   if (mutation) {
     let r = run;
     if (phase === "write-lots" && !r.distributor) r = { ...r, distributor: await ensureOpeningDistributor(deps.graphql) };
+    if (phase === "costs" && !data.costExisting) return { run: r, data: { ...data, costExisting: await stillOnOfferCost(data, deps.ledger) }, dataChanged: true };
     const chunks = chunk(writeLines(phase, r, data), deps.chunkSize ?? 10_000);
     if (!r.job) {
       if (r.chunk >= chunks.length) return same(moveOn(r, at));
@@ -261,13 +298,13 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
     if (phase === "write-lots") {
       const res = parseLotUpsertResults(lines);
       const lotIds = { ...data.lotIds, ...Object.fromEntries(res.ids) };
-      const failures = [...r.failures, ...res.failed.map((f) => ({ phase, line: base + f.line, error: f.error }))];
+      const failures = [...r.failures, ...res.failed.map((f) => ({ phase, line: f.line < 0 ? -1 : base + f.line, error: f.error }))];
       return { run: { ...done, failures, counts: { ...r.counts, lotsWritten: r.counts.lotsWritten + res.ids.size } }, data: { ...data, lotIds }, dataChanged: true };
     }
     const failed = failedLines(lines);
     const ok = chunks[r.chunk]!.length - failed.length;
     const counts = phase === "lists" ? { ...r.counts, listsWritten: r.counts.listsWritten + ok } : { ...r.counts, costsWritten: r.counts.costsWritten + ok };
-    return same({ ...done, counts, failures: [...r.failures, ...failed.map((f) => ({ phase, line: base + f.line, error: f.error }))] });
+    return same({ ...done, counts, failures: [...r.failures, ...failed.map((f) => ({ phase, line: f.line < 0 ? -1 : base + f.line, error: f.error }))] });
   }
 
   // ---- the ledger: opening balances for every lot in the store, in batches
