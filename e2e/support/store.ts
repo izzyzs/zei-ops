@@ -195,3 +195,30 @@ export function money(value: string | null | undefined): number | null {
   if (!value) return null;
   return Number(JSON.parse(value).amount);
 }
+
+/**
+ * A stock change made straight in Shopify, as if someone edited on-hand in
+ * Admin or POS (the app doesn't know about it until its nightly check).
+ */
+export async function adjustInShopify(product: TestProduct, delta: number): Promise<void> {
+  const locationId = await receivingLocationId();
+  const data = await gql(
+    `#graphql
+    mutation E2EDirectAdjust($input: InventoryAdjustQuantitiesInput!, $key: String!) {
+      inventoryAdjustQuantities(input: $input) @idempotent(key: $key) {
+        inventoryAdjustmentGroup { id }
+        userErrors { field message }
+      }
+    }`,
+    {
+      key: `e2e-direct-${product.itemId}-${Date.now()}`,
+      input: {
+        name: "available",
+        reason: "correction",
+        referenceDocumentUri: `logistics://e2e/direct/${env.runId()}`,
+        changes: [{ inventoryItemId: product.inventoryItemId, locationId, delta }],
+      },
+    },
+  );
+  noUserErrors(data.inventoryAdjustQuantities, "inventoryAdjustQuantities");
+}

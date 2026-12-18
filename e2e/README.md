@@ -36,6 +36,22 @@ hand before.
   (captcha), so the robot signs in with a signed token instead.
 - Shopify's product picker. "Search by name" gets the product the test queues.
 - Webhooks, when the app runs on localhost. Jobs are called directly instead.
+- A sale and refund on Margins: the app has no scope to create orders.
+
+## Flows
+
+| File | Hand test | Checked in Shopify |
+| --- | --- | --- |
+| `receive-open-invoice` | 1 | one open receipt, by the robot; opening it again makes no second one |
+| `receive-count` | 2.1–2.2 | on-hand +6, then +10 in total; one lot of 10; two posted counts; offer cost |
+| `receive-shelf-fix` | 3, 4 | on-hand set to the shelf count then +delivery; no shelf box the 2nd time; Fix lowers on-hand by the difference, keeps the original count |
+| `receive-quick-add` | 5 | product with one variant, barcode = SKU, tracked, vendor, picked + created tags, stock = count, a lot |
+| `receive-close` | 6, 7 | freight and discount spread by line value; Cost per item = the lot's cost; edits after close logged; Reopen and close again |
+| `adjust-stock` | 8 | New count sets on-hand exactly; −1 Damaged; no reason blocks |
+| `z-stock-check` | 9 (no sale) | runs last: the ledger matches Shopify for every product; a change made straight in Shopify is booked once |
+
+The run's records (products, invoices, lots, counts, offers, its distributor)
+are deleted at the end unless `E2E_KEEP=1`.
 
 ## Settings
 
@@ -48,6 +64,8 @@ hand before.
 | `E2E_APP_URL`, `E2E_START_APP=0` | Test an app that's already running (it must have the robot's session) |
 | `E2E_RUN_ID` | Name for this run's records (default: a timestamp) |
 | `E2E_TRACE=1` | Keep a Playwright trace of failed tests |
+| `ZEI_OPS_JOB_SECRET` | Any value; the app and the stock-check test share it |
+| `E2E_KEEP=1` | Keep the run's records on the store (default: the teardown deletes them) |
 
 Store-specific values live in each deployment's private repo, which runs these
 tests in its own CI. Don't run them from this public repo's CI: screenshots and
