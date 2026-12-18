@@ -37,6 +37,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | --- | --- | --- | --- | --- |
 | `packages/core` | Domain types (distributor, offer, lot, order plan) and the logic: order suggestions, budget trim, MOQ flags, cheaper-elsewhere flags, and FIFO cost assignment. Defines the interfaces below | No | No | Later |
 | `packages/ledger-postgres` | Implements `LedgerStore` with Postgres: lot balances, ledger entries, the sync bookmark and check runs | No | No | Later |
+| `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
 | `apps/shopify-admin` | The embedded Receive stock and Build order screens (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (free templates now, AI model later) | No | No | First |
@@ -485,6 +486,13 @@ The form **never changes stock or products**. Each request is saved as its own `
 Build order adds open requests for a variant to its suggested quantity. It lists confirmed not-in-catalog requests for review, counting together those with the same barcode or the same link. It lists unconfirmed requests separately, for information only; they need no action and close on their own.
 
 The form needs the `write_files` access scope for photos, and the `products/create`, `products/update` and `products/delete` webhooks for the catalog copy.
+
+**How it is built** (Dec 18):
+
+- **Setup in Admin.** A **Request form** page in the app (inside Admin) shows the QR code (print, or make a new one), the staff list (add a name with a PIN, give a new PIN, switch a name off or on) and the catalog copy's size with a Refresh button. Saved requests are seen in Admin under Content → Metaobjects, not on this page.
+- **The link.** The form's address is `/r/<secret>`, with a random secret of 32 characters. The database keeps the secret so the page can show the QR code again for reprinting. Making a new QR code stops the old address working and signs every phone out.
+- **Sign-in.** Pick a name, enter a PIN of 4 to 8 digits (stored as a salted scrypt hash). Five wrong PINs in a row lock that name for 15 minutes. The phone is remembered for 120 days by a cookie signed with a key derived from the app's API secret; it carries the staff id, the link version and the expiry, so switching a name off or making a new QR code signs those phones out at once.
+- **Catalog copy.** One row per variant: name, variant name, brand, barcode, SKU and a small image, with no cost, price or stock. Products webhooks update one product at a time; each night (and on Refresh) a bulk export of every variant refreshes the copy and removes rows for products that are gone. An empty export never empties a copy that had rows. Search needs every typed word to appear; an exact barcode or SKU match comes first.
 
 ## Build order screen
 

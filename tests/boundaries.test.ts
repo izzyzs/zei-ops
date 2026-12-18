@@ -23,3 +23,14 @@ describe("B1: core boundaries", () => {
     });
   }
 });
+
+describe("request-form package boundaries", () => {
+  // Database and sign-in code only: no Shopify, no adapter, no app.
+  const forbidden = [/@zei-ops\/adapter-/, /@zei-ops\/shopify-admin/, /@shopify\//, /adapter-shopify/];
+  for (const file of files("packages/request-form/src")) {
+    it(`${file} has no forbidden imports`, () => {
+      const imports = [...readFileSync(file, "utf8").matchAll(/(?:import|export)[^;]*?from\s+["']([^"']+)["']/g)].map((m) => m[1]!);
+      for (const spec of imports) for (const re of forbidden) expect(spec, `${file} imports ${spec}`).not.toMatch(re);
+    });
+  }
+});

@@ -2,6 +2,15 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: staff request form, part 2 (sign-in, staff list, catalog copy)
+
+- **The staff list and QR code are managed on a Request form page inside Admin.** Why: only people with Admin access should add staff or reprint the code, and Admin already signs them in. (This settles "where the staff list is managed".)
+- **A phone stays signed in for 120 days** ("a few months"), by a signed cookie rather than a session table. Switching a name off or making a new QR code signs those phones out at once. Why: no extra table to clean up, and both ways of cutting access still work.
+- **PINs are 4 to 8 digits; five wrong in a row lock the name for 15 minutes.** Why: a short PIN is only safe with a limit on guesses.
+- **The QR secret is stored as it is, not hashed,** so the page can show the code again for reprinting. Why: it opens only the sign-in screen, which still needs a name and PIN.
+- **The catalog copy is refreshed nightly with a bulk export,** plus products webhooks in between. Why: paging through tens of thousands of variants with normal queries would take most of an hour of API limit; a bulk export runs on Shopify's side.
+- **New package `packages/request-form`** for this database and sign-in code. Why: `ledger-postgres` is the cost ledger's code; this keeps the request form testable without Shopify.
+
 ## 2026-12-18: hosting setup (Fly, Postgres, schedule)
 
 - **The image is built from the repo root** (`Dockerfile`), with the workspace packages, and runs `prisma migrate deploy` on start. Why: the app imports the workspace packages, which the template's app-only Dockerfile can't see; migrating on start keeps the database in step with each deploy.

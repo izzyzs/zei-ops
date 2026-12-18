@@ -25,6 +25,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - `packages/core`: domain logic with no Shopify and no store config in it. It never imports from an adapter or an app.
 - `packages/adapter-shopify`: the only place that uses Shopify field keys, GIDs and Admin API calls.
 - `packages/ledger-postgres`: the cost ledger's database code. No Shopify and no store config in it.
+- `packages/request-form`: the request form's database code and sign-in (link, staff list, phone cookie, catalog search copy). No Shopify and no store config in it.
 - `apps/shopify-admin`: the embedded Admin screens.
 - `services/invoice-extract`: the Python invoice extractor. It runs on its own, locally, and is not deployed. All extraction goes through the `Extractor` interface and the `ExtractionResult` JSON Schema; implementations (`VisionModelExtractor`, the main reader, and the optional `TemplateExtractor`) are chosen by config. Nothing outside the service may depend on a specific implementation.
 
