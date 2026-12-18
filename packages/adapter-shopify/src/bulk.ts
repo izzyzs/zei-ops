@@ -74,7 +74,14 @@ export async function bulkJob(graphql: AdminGraphql, id: string): Promise<BulkJo
 /** Parses a JSONL result file: one object per non-empty line. */
 export function parseJsonl<T = Record<string, unknown>>(text: string): T[] {
   const out: T[] = [];
-  for (const line of text.split("\n")) if (line.trim()) out.push(JSON.parse(line) as T);
+  text.split("\n").forEach((line, i) => {
+    if (!line.trim()) return;
+    try {
+      out.push(JSON.parse(line) as T);
+    } catch {
+      throw new Error(`Bulk result line ${i + 1} is not JSON (file cut off?)`);
+    }
+  });
   return out;
 }
 

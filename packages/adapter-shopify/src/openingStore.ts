@@ -43,6 +43,29 @@ export interface SnapshotVariant extends OpeningSnapshotRow {
   lotIds: string[];
 }
 
+/** A bad lot list stops the run: treating it as empty would drop the variant's existing lot links. */
+function parseLotList(variantId: string, value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const list = JSON.parse(value);
+    if (Array.isArray(list) && list.every((x) => typeof x === "string")) return list;
+  } catch {
+    /* falls through */
+  }
+  throw new Error(`The lot list of ${variantId} is not readable: ${value.slice(0, 80)}`);
+}
+
+/** An offer's unit cost, or null when it is missing or unreadable. */
+function offerCost(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const amount = String(JSON.parse(raw).amount ?? "");
+    return /^\d+(\.\d+)?$/.test(amount) && Number(amount) > 0 ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The snapshot query's result lines → one row per variant. */
 export function parseSnapshot(lines: any[]): SnapshotVariant[] {
   return lines
@@ -56,7 +79,7 @@ export function parseSnapshot(lines: any[]): SnapshotVariant[] {
         inventoryItemId: item.id ?? "",
         onHand: typeof onHand === "number" ? onHand : null,
         shopifyCost: item.unitCost?.amount != null ? String(item.unitCost.amount) : null,
-        lotIds: l.lots?.value ? (JSON.parse(l.lots.value) as string[]) : [],
+        lotIds: parseLotList(l.id, l.lots?.value),
       };
     });
 }
@@ -74,9 +97,8 @@ export function newestOfferCosts(lines: any[]): Map<string, string> {
     if (!Array.isArray(l.fields)) continue;
     const f = new Map((l.fields as { key: string; value: string | null }[]).map((x) => [x.key, x.value]));
     const variant = f.get("variant");
-    const raw = f.get("unit_cost");
-    if (!variant || !raw) continue;
-    const cost = String(JSON.parse(raw).amount);
+    const cost = offerCost(f.get("unit_cost"));
+    if (!variant || !cost) continue;
     const date = f.get("price_date") ?? "";
     const active = (f.get("status") ?? "active") === "active";
     const itemId = numericId(variant);
@@ -99,11 +121,11 @@ export function existingOpeningLots(lines: any[]): Map<string, ExistingOpeningLo
     if (typeof l.handle !== "string" || !l.handle.startsWith("opening-") || !Array.isArray(l.fields)) continue;
     const f = new Map((l.fields as { key: string; value: string | null }[]).map((x) => [x.key, x.value]));
     if (f.get("source") !== "opening") continue;
-    const cost = f.get("unit_cost_paid");
+    const cost = offerCost(f.get("unit_cost_paid"));
     out.set(l.handle, {
       id: l.id,
       quantityReceived: Number(f.get("quantity_received") ?? 0),
-      unitCost: cost ? Number(JSON.parse(cost).amount).toFixed(2) : null,
+      unitCost: cost ? Number(cost).toFixed(2) : null,
       costBasis: (f.get("cost_basis") ?? "pending") as ExistingOpeningLot["costBasis"],
     });
   }
@@ -188,15 +210,25 @@ export const COST_MUTATION = `mutation SetOpeningCost($id: ID!, $input: Inventor
 
 /**
  * Cost per item for products whose opening lot cost came from an offer (they
- * had none in Shopify): set to that estimate (decided Dec 10, L6). Products
- * with Shopify's own cost already match their opening lot, and pending ones
- * have no cost to write yet.
+ * had none in Shopify): set to that estimate (decided Dec 10, L6). Covers
+ * lots planned now and opening lots already in the store (a run that stopped
+ * before this job), skipping products whose Cost per item already matches.
+ * Products with Shopify's own cost already match their opening lot, and
+ * pending ones have no cost to write yet.
  */
-export function costLines(items: OpeningPlanItem[], snapshot: SnapshotVariant[]): object[] {
-  const inv = new Map(snapshot.map((v) => [v.itemId, v.inventoryItemId]));
-  return items
-    .filter((i) => i.lot.costBasis === "offer" && i.lot.unitCostPaid && inv.get(i.lot.itemId))
-    .map((i) => ({ id: inv.get(i.lot.itemId), input: { cost: i.lot.unitCostPaid!.amount } }));
+export function costLines(items: OpeningPlanItem[], snapshot: SnapshotVariant[], existing: Map<string, ExistingOpeningLot> = new Map()): object[] {
+  const byItem = new Map(snapshot.map((v) => [v.itemId, v]));
+  const wanted = new Map<string, string>();
+  for (const [handle, lot] of existing) if (lot.costBasis === "offer" && lot.unitCost) wanted.set(handle.slice("opening-".length), lot.unitCost);
+  for (const { lot } of items) if (lot.costBasis === "offer" && lot.unitCostPaid) wanted.set(lot.itemId, lot.unitCostPaid.amount);
+  const out: object[] = [];
+  for (const [itemId, cost] of wanted) {
+    const v = byItem.get(itemId);
+    if (!v?.inventoryItemId) continue;
+    if (v.shopifyCost != null && Number(v.shopifyCost).toFixed(2) === Number(cost).toFixed(2)) continue;
+    out.push({ id: v.inventoryItemId, input: { cost } });
+  }
+  return out;
 }
 
 /** Any bulk job's result lines → the lines that failed (userErrors or GraphQL errors). */

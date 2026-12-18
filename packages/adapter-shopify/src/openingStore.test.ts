@@ -54,6 +54,15 @@ describe("opening snapshot", () => {
   });
 });
 
+describe("unreadable values", () => {
+  it("stops on an unreadable lot list instead of dropping its links", () => {
+    expect(() => parseSnapshot([{ ...variantLine(1, 1, null), lots: { value: "{oops" } }])).toThrow("ProductVariant/1");
+  });
+  it("names the line of a cut-off result file", () => {
+    expect(() => parseJsonl('{"a":1}\n{"a":')).toThrow("line 2");
+  });
+});
+
 describe("newest offer cost", () => {
   const offer = (variant: number, cost: string, date: string, status = "active") => ({
     id: `gid://shopify/Metaobject/${variant}${date}`,
@@ -71,6 +80,7 @@ describe("newest offer cost", () => {
       offer(1, "9.99", "2026-12-01", "inactive"),
       offer(2, "3.00", "2026-02-01", "inactive"),
       { id: "x", fields: [{ key: "variant", value: "gid://shopify/ProductVariant/3" }] }, // no cost
+      { id: "y", fields: [{ key: "variant", value: "gid://shopify/ProductVariant/2" }, { key: "unit_cost", value: "{}" }, { key: "price_date", value: "2026-12-31" }, { key: "status", value: "active" }] }, // unreadable, ignored
     ]);
     expect(costs).toEqual(new Map([["1", "1.20"], ["2", "3.00"]]));
   });
@@ -148,6 +158,18 @@ describe("opening writes", () => {
   it("writes Cost per item only where the lot's cost came from an offer", () => {
     expect(costLines(plan.items, snapshot)).toEqual([{ id: "gid://shopify/InventoryItem/20", input: { cost: "1.75" } }]);
     expect(COST_MUTATION).toContain("inventoryItemUpdate");
+  });
+
+  it("sets the cost for offer-basis lots a stopped run already wrote, and skips costs that already match", () => {
+    const existing = new Map([
+      ["opening-2", { quantityReceived: 3, unitCost: "1.75", costBasis: "offer" as const }],
+      ["opening-1", { quantityReceived: 5, unitCost: "2.50", costBasis: "shopify_cost" as const }],
+    ]);
+    const resumed = planOpening(rows, "2027-01-02", "2027-01-02T08:00:00.000Z", existing);
+    expect(resumed.items.map((i) => i.lot.itemId)).toEqual(["3"]);
+    expect(costLines(resumed.items, snapshot, existing)).toEqual([{ id: "gid://shopify/InventoryItem/20", input: { cost: "1.75" } }]);
+    const already = snapshot.map((v) => (v.itemId === "2" ? { ...v, shopifyCost: "1.75" } : v));
+    expect(costLines(resumed.items, already, existing)).toEqual([]);
   });
 
   it("R7: no opening write changes stock", () => {
