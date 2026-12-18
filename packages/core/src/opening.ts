@@ -7,12 +7,11 @@
  * nothing for them, so a re-run creates nothing new.
  */
 
+import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
 import type { LedgerEvent } from "./ledger";
 import { fromMicros, toMicros } from "./money";
 import type { CostBasis, ReceivingLot } from "./types";
 
-/** The reserved distributor of opening lots. */
-export const OPENING_DISTRIBUTOR = "unknown-opening-stock";
 export const OPENING_RECEIVED_BY = "Opening stock";
 
 export const openingLotHandle = (itemId: string) => `opening-${itemId}`;
@@ -144,7 +143,7 @@ export function planOpening(
     const lot: ReceivingLot = {
       handle,
       itemId: row.itemId,
-      distributorHandle: OPENING_DISTRIBUTOR,
+      distributorHandle: OPENING_STOCK_DISTRIBUTOR,
       quantityReceived: row.onHand,
       ...(cost ? { unitCostPaid: { amount: cost, currencyCode: "USD" } } : {}),
       dateReceived: goLiveDate,

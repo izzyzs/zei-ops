@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ledgerUnits } from "./ledger";
 import { recordEvent } from "./ledgerBook";
-import { firstDeliveryRecost, openingCost, openingLotHandle, planOpening, OPENING_DISTRIBUTOR, type OpeningSnapshotRow } from "./opening";
+import { firstDeliveryRecost, openingCost, openingLotHandle, planOpening, type OpeningSnapshotRow } from "./opening";
+import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
 import { MemoryLedgerRepo } from "./testing/ledgerMemory";
 import { seeded } from "./testing/memory";
 
@@ -34,7 +35,7 @@ describe("R7: the opening step", () => {
         expect(lot).toMatchObject({
           handle: openingLotHandle(row.itemId),
           quantityReceived: row.onHand,
-          distributorHandle: OPENING_DISTRIBUTOR,
+          distributorHandle: OPENING_STOCK_DISTRIBUTOR,
           source: "opening",
           status: "closed",
           dateReceived: GO_LIVE,
