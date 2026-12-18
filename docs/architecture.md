@@ -9,7 +9,7 @@ Phase 1 includes receiving from the imported invoice and FIFO margins. Order pla
 ```
 Admin users with Products access (Shopify Admin on desktop)
    └─> zei-ops app (embedded in Admin)
-         ├─ Import invoice ──writes──> supplier offers only, after review
+         ├─ Import invoice ──writes──> supplier offers only, after review (hidden since Dec 18: not in the menu)
          │     (AI reading planned in the app server; the Python reader stays as an accuracy check)
          ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, new products (Quick add), ledger
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first

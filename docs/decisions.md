@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: Import invoice is hidden
+
+- **The Import invoice page is taken out of the app's menu and the Home page, but its code stays.** The page still opens at `/app/import` for testing, and the core import rules (O1–O4) and their tests are unchanged. Why: since the Dec 16 receiving rework, receiving starts from an invoice opened by hand, so the page is no longer part of any daily flow. Its only remaining use, loading a distributor's invoice to record current costs, isn't needed yet. It comes back to the menu when a process needs it again (for example vendor-cost import or filling in missing costs).
+
 ## 2026-12-17: Store setup runs from the Home page
 
 - **Home checks the store's setup on every visit and offers "Update store setup" when it is out of date.** The check is a dry run of the setup script (no writes); the button runs it for real, on allowlisted stores only. Why: the setup script existed but nothing in the app ran it, so a store set up before the Dec 16 receiving rework kept the old `receipt` definition (required `lines`, no `history`), and saving an invoice failed with "Field definition "history" does not exist; Invoice lines can't be blank". New builds that add or drop fields now reach a store with one click.
