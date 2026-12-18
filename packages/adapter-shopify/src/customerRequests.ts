@@ -38,9 +38,11 @@ export function requestFields(r: CustomerRequest) {
 
 type FieldNode = { key: string; value: string | null };
 
-export function requestFromFields(handle: string, fields: FieldNode[]): CustomerRequest {
+/** The request as stored, or null when its status isn't one of the three (e.g. mistyped in Admin). */
+export function requestFromFields(handle: string, fields: FieldNode[]): CustomerRequest | null {
   const f = new Map(fields.map((x) => [x.key, x.value ?? undefined]));
-  const status = f.get("status");
+  const status = (f.get("status") ?? "").trim().toLowerCase();
+  if (status !== "open" && status !== "ordered" && status !== "closed") return null;
   const variant = f.get("variant");
   return {
     handle,
@@ -52,7 +54,7 @@ export function requestFromFields(handle: string, fields: FieldNode[]): Customer
     quantity: Number(f.get("quantity") ?? 1),
     requestedBy: f.get("requested_by") ?? "",
     requestedAt: f.get("requested_at") ?? "",
-    status: status === "ordered" || status === "closed" ? (status as RequestStatus) : "open",
+    status: status as RequestStatus,
   };
 }
 
@@ -63,6 +65,23 @@ const UPSERT = `#graphql
       userErrors { field message }
     }
   }`;
+
+const EXISTS = `#graphql
+  query CustomerRequestExists($handle: String!) {
+    metaobjectByHandle(handle: { type: "customer_request", handle: $handle }) { id }
+  }`;
+
+/** A handle the phone made from a random id: long enough that two phones never pick the same one. */
+export const REQUEST_HANDLE = /^req-[a-z0-9-]{16,64}$/;
+
+/** The first bytes of a JPEG, PNG or WebP file, so a file labelled as a photo really is one. */
+async function looksLikePhoto(data: Blob, mimeType: string): Promise<boolean> {
+  const b = new Uint8Array(await data.slice(0, 12).arrayBuffer());
+  if (mimeType === "image/jpeg") return b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (mimeType === "image/png") return b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.slice(from, to));
+  return ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP";
+}
 
 const errors = (list: { message: string }[]) => list.map((e) => e.message).join("; ");
 
@@ -90,12 +109,22 @@ export function requestFormWriter(graphql: AdminGraphql, fetcher?: Fetcher): Req
       if (!(REQUEST_PHOTO_TYPES as readonly string[]).includes(photo.mimeType)) throw new PhotoRefused("Only photos (JPEG, PNG or WebP) can be attached.");
       if (photo.data.size === 0) throw new PhotoRefused("The photo is empty. Take it again.");
       if (photo.data.size > REQUEST_PHOTO_MAX_BYTES) throw new PhotoRefused("The photo is too big. Take it again.");
+      if (!(await looksLikePhoto(photo.data, photo.mimeType))) throw new PhotoRefused("That file isn't a photo.");
       const ext = photo.mimeType.split("/")[1]!.replace("jpeg", "jpg");
       const filename = `request-${(photo.filename.replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9-]+/g, "-").slice(0, 40) || "photo")}.${ext}`;
       return uploadFile(graphql, { filename, mimeType: photo.mimeType, data: photo.data, kind: "IMAGE" }, fetcher);
     },
+    /**
+     * Adds the request once. If a record with this handle is already there, the
+     * first try was saved, so a retry writes nothing: it can't overwrite a saved
+     * request, or reopen one that was ordered or closed. Only the record's
+     * existence is read, and nothing of it goes back to the form (Q3).
+     */
     async add(r) {
       if (r.status !== "open") throw new Error("The request form only adds open requests");
+      if (!REQUEST_HANDLE.test(r.handle)) throw new Error(`Not a request handle: ${r.handle}`);
+      const existing: any = (await graphql(EXISTS, { handle: r.handle })).metaobjectByHandle;
+      if (existing) return;
       await upsert(graphql, r.handle, requestFields(r));
     },
   };
@@ -114,7 +143,10 @@ export async function openRequests(graphql: AdminGraphql): Promise<CustomerReque
   const out: CustomerRequest[] = [];
   for (let after: string | null = null; ; ) {
     const page: any = (await graphql(OPEN, { after })).metaobjects;
-    for (const n of page.nodes) out.push(requestFromFields(n.handle, n.fields));
+    for (const n of page.nodes) {
+      const r = requestFromFields(n.handle, n.fields);
+      if (r) out.push(r);
+    }
     if (!page.pageInfo.hasNextPage) break;
     after = page.pageInfo.endCursor;
   }

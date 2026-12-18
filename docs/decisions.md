@@ -4,9 +4,9 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-18: staff request form, part 1 (records and rules)
 
-- **A request's handle is `req-{id}`, with the id made on the phone before the first save** and reused by every retry, so a retry upserts the same record. Why: the same rule as receiving counts (all writes are upserts by handle).
-- **The form's writer can only upload one photo and add one open request** (`requestFormWriter`), and has no read method. Photos are JPEG, PNG or WebP up to 5 MB, saved as images in Shopify Files. Descriptions and contacts are cut to one line of 200 characters; quantity is 1 to 999, default 1; a link must be an http or https address. Why: Q1 and Q3 hold by construction, and a phone can't fill a record with a pasted page.
-- **The nightly job closes unconfirmed requests** after `ZEI_OPS_REQUEST_CLOSE_DAYS` (default 45), writing only the status. It runs after the ledger check, and each runs even if the other fails. The `customer_request` definition uses the description as its display name. Why: Q2; a broken ledger check shouldn't stop requests closing.
+- **A request's handle is `req-{id}`, with a random id (16+ lowercase letters, digits or dashes) made on the phone before the first save** and reused by every retry. If a record with that handle already exists, the save writes nothing. Why: all writes are upserts by handle, and a retry must never overwrite a saved request or reopen one that was ordered or closed.
+- **The form's writer can only upload one photo and add one open request** (`requestFormWriter`), and has no read method. Photos are JPEG, PNG or WebP up to 5 MB (checked by their first bytes, not only the label), saved as images in Shopify Files. Descriptions and contacts are cut to one line of 200 characters; quantity is 1 to 999, default 1; a link must be an http or https address. Why: Q1 and Q3 hold by construction, and a phone can't fill a record with a pasted page.
+- **The nightly job closes unconfirmed requests** after `ZEI_OPS_REQUEST_CLOSE_DAYS` (default 45), writing only the status. It runs after the ledger check, one after the other so they don't share the API limit, and each runs even if the other fails. A record whose status isn't open, ordered or closed is skipped. The `customer_request` definition uses the description as its display name. Why: Q2; a broken ledger check shouldn't stop requests closing.
 
 ## 2026-12-18: free goods, alert and backups for the first deployment
 

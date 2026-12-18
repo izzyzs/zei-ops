@@ -5,8 +5,6 @@
  * unconfirmed: it never counts for ordering and closes on its own (Q2).
  */
 
-import { slugify } from "./handles";
-
 export type RequestStatus = "open" | "ordered" | "closed";
 
 export interface CustomerRequest {
@@ -50,11 +48,15 @@ export class RequestInvalid extends Error {
   }
 }
 
-/** `req-{id}`. The id is made on the phone before the first save and reused by every retry. */
+/**
+ * `req-{id}`. The id is a random token made on the phone before the first save
+ * and reused by every retry: 16 to 64 lowercase letters, digits or dashes, so
+ * two phones never pick the same one. Taken as it is, never reshaped, so two
+ * different ids can't become the same handle.
+ */
 export function requestHandle(id: string): string {
-  const slug = slugify(id);
-  if (!slug) throw new Error("Request id is empty");
-  return `req-${slug}`;
+  if (!/^[a-z0-9-]{16,64}$/.test(id)) throw new RequestInvalid("Reload the form and try again (bad request id).");
+  return `req-${id}`;
 }
 
 const oneLine = (text: string | undefined) => (text ?? "").replace(/\s+/g, " ").trim();

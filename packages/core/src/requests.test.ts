@@ -71,9 +71,12 @@ describe("buildRequest", () => {
 });
 
 describe("requestHandle", () => {
-  it("prefixes the phone's id", () => {
-    expect(requestHandle("20261218-AB12cd")).toBe("req-20261218-ab12cd");
-    expect(() => requestHandle("--")).toThrow();
+  it("prefixes the phone's id, taken as it is", () => {
+    expect(requestHandle("20261218-ab12cd34ef")).toBe("req-20261218-ab12cd34ef");
+  });
+
+  it("refuses short, uppercase or odd ids, so two ids never share a handle", () => {
+    for (const id of ["abc", "20261218-AB12cd34ef", "20261218_ab12cd34ef", "x".repeat(65)]) expect(() => requestHandle(id)).toThrow(RequestInvalid);
   });
 });
 

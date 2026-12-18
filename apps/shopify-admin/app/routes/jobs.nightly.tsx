@@ -10,8 +10,11 @@ import { closeUnconfirmedRequests } from "../requests.server";
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop, graphql } = await jobContext(request);
-  const [ledger, requests] = await Promise.allSettled([nightlyCheck(shop, graphql), closeUnconfirmedRequests(shop, graphql)]);
-  const result = (r: PromiseSettledResult<unknown>) => (r.status === "fulfilled" ? r.value : { error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+  // One after the other, so the two don't compete for the same Admin API limit.
+  const settle = <T,>(p: () => Promise<T>) => p().then((value) => ({ status: "fulfilled" as const, value }), (reason) => ({ status: "rejected" as const, reason }));
+  const ledger = await settle(() => nightlyCheck(shop, graphql));
+  const requests = await settle(() => closeUnconfirmedRequests(shop, graphql));
+  const result = (r: { status: string; value?: unknown; reason?: unknown }) => (r.status === "fulfilled" ? r.value : { error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
   const failed = ledger.status === "rejected" || requests.status === "rejected";
   return Response.json({ ...(result(ledger) as object), requests: result(requests) }, { status: failed ? 500 : 200 });
 };
