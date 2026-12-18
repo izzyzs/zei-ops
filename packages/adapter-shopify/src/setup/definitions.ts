@@ -221,6 +221,24 @@ export const METAOBJECTS: MetaobjectDef[] = [
       { key: "notes", name: "Notes", type: "multi_line_text_field" },
     ],
   },
+  {
+    // The staff request form (build step 4a). Add-only from the form (Q1, Q3).
+    type: "customer_request",
+    name: "Customer request",
+    displayNameKey: "free_text",
+    fields: [
+      { key: "variant", name: "Variant", type: "variant_reference", description: "Empty when the item isn't in the catalog" },
+      { key: "barcode", name: "Barcode", type: "single_line_text_field", adminFilterable: true, description: "A scanned barcode that matched no product" },
+      { key: "photo", name: "Photo", type: "file_reference", description: "A screenshot or a photo of the product" },
+      { key: "link", name: "Link", type: "url", description: "The product's page" },
+      { key: "free_text", name: "Description", type: "single_line_text_field", description: "A request with only this is unconfirmed" },
+      { key: "quantity", name: "Quantity", type: "number_integer", required: true, min: 1 },
+      { key: "customer_contact", name: "Customer contact", type: "single_line_text_field", description: "Never shown on the form after saving" },
+      { key: "requested_by", name: "Requested by", type: "single_line_text_field", required: true },
+      { key: "requested_at", name: "Requested at", type: "date_time", required: true },
+      { key: "status", name: "Status", type: "single_line_text_field", required: true, choices: ["open", "ordered", "closed"], adminFilterable: true },
+    ],
+  },
 ];
 
 export const VARIANT_METAFIELDS: VariantMetafieldDef[] = [
