@@ -8,5 +8,6 @@ export * from "./receiving";
 export * from "./receivingProduct";
 export * from "./products";
 export * from "./ledgerSync";
+export * from "./distributors";
 export * from "./customerRequests";
 export * from "./backup";
