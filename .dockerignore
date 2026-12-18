@@ -1,0 +1,14 @@
+**/node_modules
+**/.react-router
+**/build
+**/.cache
+**/*.sqlite
+**/*.sqlite-journal
+**/.env
+**/.env.*
+**/shopify.app.*.toml
+.git
+.github
+services
+tests
+docs

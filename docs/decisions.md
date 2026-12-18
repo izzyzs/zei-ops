@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: hosting setup (Fly, Postgres, schedule)
+
+- **The image is built from the repo root** (`Dockerfile`), with the workspace packages, and runs `prisma migrate deploy` on start. Why: the app imports the workspace packages, which the template's app-only Dockerfile can't see; migrating on start keeps the database in step with each deploy.
+- **Postgres has its own Prisma schema copy and migrations** (`apps/shopify-admin/prisma/postgres/`), generated from the SQLite schema; local runs keep SQLite. CI checks the copy, applies the migrations to a real Postgres, and runs the ledger's SQL tests there through the same Prisma code the app uses. Why: Prisma can't switch providers at runtime, and the ledger's raw SQL must be proven on the database it runs on (Postgres returns SUM and COUNT as bigint, now turned into plain numbers).
+- **The schedule runs in the deployment repo's GitHub Actions**, calling `/jobs/pull` hourly and `/jobs/nightly` nightly with the job secret. Why: it needs no extra Fly machine, a call wakes the stopped app, and the dead-man's switch catches a schedule that stops.
+- **Each hosted deployment is its own Shopify app**, separate from the local development app. Why: `shopify app dev` rewrites its app's URLs to the developer's tunnel while it runs, which would break a hosted install that shares the app.
+
 ## 2026-12-18: staff request form, part 1 (records and rules)
 
 - **A request's handle is `req-{id}`, with a random id (16+ lowercase letters, digits or dashes) made on the phone before the first save** and reused by every retry. If a record with that handle already exists, the save writes nothing. Why: all writes are upserts by handle, and a retry must never overwrite a saved request or reopen one that was ordered or closed.

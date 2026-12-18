@@ -8,6 +8,7 @@ This repo is public. It holds product code and product docs only. Each store tha
 
 - `docs/architecture.md`: code boundaries, interfaces, data model, the receiving save sequence and the extractor interface.
 - `docs/invariants.md`: rules that must always hold, each with a test.
+- `docs/hosting.md`: how a deployment is hosted (Fly, Postgres, schedule, secrets).
 - `docs/decisions.md`: product decisions and why. Read it before starting work. Add an entry whenever a decision is made.
 
 If the code and the docs disagree, stop and ask. Don't quietly pick one.
