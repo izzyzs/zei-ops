@@ -115,7 +115,11 @@ export async function listReceipts(graphql: AdminGraphql, status: Receipt["statu
   const out: StoredReceipt[] = [];
   for (let after: string | null = null; out.length < limit; ) {
     const page: any = (await graphql(LIST, { query: `fields.status:${status}`, after })).metaobjects;
-    for (const n of page.nodes) out.push(receiptFromFields(n.id, n.handle, n.fields));
+    for (const n of page.nodes) {
+      const r = receiptFromFields(n.id, n.handle, n.fields);
+      // Checked here too: if the store's status field isn't filterable yet, Shopify ignores the filter.
+      if (r.status === status) out.push(r);
+    }
     if (!page.pageInfo.hasNextPage) break;
     after = page.pageInfo.endCursor;
   }

@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { receiptHandle } from "@zei-ops/core";
-import { getReceipt, loadDistributors, uploadFile } from "@zei-ops/adapter-shopify";
+import { receiptHandle, similarInvoices } from "@zei-ops/core";
+import { getReceipt, listReceipts, loadDistributors, uploadFile } from "@zei-ops/adapter-shopify";
+import type { AdminGraphql } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, assertWritableStore, staffName } from "../zei.server";
 import { openInvoiceFor } from "../receiving.server";
@@ -13,16 +14,34 @@ import { openInvoiceFor } from "../receiving.server";
  * the first scan are done on paper: pick the distributor, type the invoice
  * number and date, and optionally attach the first-scan PDF. Saves an open
  * receipt and nothing else (R6). If the invoice already has one, that one
- * opens as it is, open or closed (C5).
+ * opens as it is, open or closed (C5). Open invoices are listed first with
+ * Continue, and a number that looks like one of the distributor's existing
+ * invoices (a likely typo) must be confirmed as a different invoice before
+ * it opens (decided Dec 18).
  */
 
 const MAX_SCAN_BYTES = 20 * 1024 * 1024;
 
+/** Open invoices, then recent closed ones: what a new invoice number is checked against. */
+async function existingInvoices(graphql: AdminGraphql) {
+  const [open, closed] = await Promise.all([listReceipts(graphql, "open"), listReceipts(graphql, "closed", 250)]);
+  return [...open, ...closed].map(({ handle, distributorHandle, invoiceNumber, invoiceDate, status, startedBy }) => ({
+    handle,
+    distributorHandle,
+    invoiceNumber,
+    invoiceDate,
+    status,
+    startedBy,
+  }));
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
-  const distributors = await loadDistributors(adminGraphql(admin));
+  const graphql = adminGraphql(admin);
+  const [distributors, existing] = await Promise.all([loadDistributors(graphql), existingInvoices(graphql)]);
   return {
     distributors: distributors.map(({ handle, name }) => ({ handle, name })).sort((a, b) => a.name.localeCompare(b.name)),
+    existing,
     staff: staffName(session),
   };
 };
@@ -47,6 +66,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
     // The same invoice has one receipt: if it exists, open it and upload nothing.
     if (await getReceipt(graphql, handle)) return redirect(`/app/receive/${handle}?existed=1`);
+    // A look-alike number is probably a typo for an invoice that's already open (Dec 18).
+    if (text(form, "different") !== "1") {
+      const alike = similarInvoices({ handle, distributorHandle, invoiceNumber }, await existingInvoices(graphql));
+      if (alike.length) {
+        throw new Error(
+          `This looks like INV ${alike.map((r) => r.invoiceNumber).join(", INV ")}, already in the app. Continue that one, or tick "It's a different invoice".`,
+        );
+      }
+    }
 
     const scan = form.get("firstScan");
     let firstScanFile: string | undefined;
@@ -71,15 +99,28 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local
 
 export default function OpenInvoice() {
-  const { distributors, staff } = useLoaderData<typeof loader>();
+  const { distributors, existing, staff } = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
   const [distributor, setDistributor] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [scan, setScan] = useState<File | null>(null);
+  const [different, setDifferent] = useState(false);
+  const names = useMemo(() => new Map(distributors.map((d) => [d.handle, d.name])), [distributors]);
+  const open = existing.filter((r) => r.status === "open");
+  const typedHandle = useMemo(() => {
+    try {
+      return distributor && invoiceNumber.trim() ? receiptHandle(distributor, invoiceNumber) : "";
+    } catch {
+      return "";
+    }
+  }, [distributor, invoiceNumber]);
+  const same = typedHandle ? existing.find((r) => r.handle === typedHandle) : undefined;
+  const alike = typedHandle ? similarInvoices({ handle: typedHandle, distributorHandle: distributor, invoiceNumber }, existing) : [];
   const busy = fetcher.state !== "idle";
   const error = fetcher.data && "error" in fetcher.data ? fetcher.data.error : null;
-  const ready = !!distributor && !!invoiceNumber.trim() && /^\d{4}-\d{2}-\d{2}$/.test(invoiceDate) && !!staff;
+  const ready =
+    !!distributor && !!invoiceNumber.trim() && /^\d{4}-\d{2}-\d{2}$/.test(invoiceDate) && !!staff && (!alike.length || different);
 
   function submit() {
     const form = new FormData();
@@ -87,6 +128,7 @@ export default function OpenInvoice() {
     form.set("invoiceNumber", invoiceNumber);
     form.set("invoiceDate", invoiceDate);
     if (scan) form.set("firstScan", scan);
+    if (alike.length && different) form.set("different", "1");
     fetcher.submit(form, { method: "post", encType: "multipart/form-data" });
   }
 
@@ -98,7 +140,22 @@ export default function OpenInvoice() {
       <s-link slot="breadcrumb-actions" href="/app/receive">
         Receive stock
       </s-link>
-      <s-section>
+      {open.length ? (
+        <s-section heading="Already open">
+          <s-paragraph>If the delivery is one of these, continue it instead of opening it again.</s-paragraph>
+          <s-unordered-list>
+            {open.map((r) => (
+              <s-list-item key={r.handle}>
+                <s-link href={`/app/receive/${r.handle}`}>
+                  {names.get(r.distributorHandle) ?? r.distributorHandle} · INV {r.invoiceNumber} · {r.invoiceDate}
+                </s-link>{" "}
+                (opened by {r.startedBy})
+              </s-list-item>
+            ))}
+          </s-unordered-list>
+        </s-section>
+      ) : null}
+      <s-section heading="New invoice">
         <s-paragraph>
           Do the delivery stamp and the first scan on paper as usual, then open the invoice here. Products are scanned into it on the next
           page. If this invoice was already opened, it opens again instead of a new one.
@@ -118,7 +175,15 @@ export default function OpenInvoice() {
         >
           <label style={field}>
             Distributor
-            <select value={distributor} onChange={(e) => setDistributor(e.target.value)} style={input} autoFocus>
+            <select
+              value={distributor}
+              onChange={(e) => {
+                setDistributor(e.target.value);
+                setDifferent(false);
+              }}
+              style={input}
+              autoFocus
+            >
               <option value="">Pick one…</option>
               {distributors.map((d) => (
                 <option key={d.handle} value={d.handle}>
@@ -129,7 +194,14 @@ export default function OpenInvoice() {
           </label>
           <label style={field}>
             Invoice number
-            <input value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} style={input} />
+            <input
+              value={invoiceNumber}
+              onChange={(e) => {
+                setInvoiceNumber(e.target.value);
+                setDifferent(false);
+              }}
+              style={input}
+            />
           </label>
           <label style={field}>
             Invoice date
@@ -141,6 +213,33 @@ export default function OpenInvoice() {
           </label>
           <button type="submit" hidden />
         </form>
+        {same ? (
+          <s-banner tone="info">
+            INV {same.invoiceNumber} is already in the app ({same.status}).{" "}
+            <s-link href={`/app/receive/${same.handle}`}>Open it</s-link>, or press Open invoice and it opens as it is.
+          </s-banner>
+        ) : null}
+        {alike.length ? (
+          <s-banner tone="warning">
+            <div>
+              This looks like an invoice that's already in the app. Check the number on the paper invoice:
+              <ul style={{ margin: "6px 0" }}>
+                {alike.map((r) => (
+                  <li key={r.handle}>
+                    <s-link href={`/app/receive/${r.handle}`}>
+                      INV {r.invoiceNumber} · {r.invoiceDate}
+                    </s-link>{" "}
+                    ({r.status}, opened by {r.startedBy})
+                  </li>
+                ))}
+              </ul>
+              <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input type="checkbox" checked={different} onChange={(e) => setDifferent(e.target.checked)} />
+                It's a different invoice. Open INV {invoiceNumber.trim()} as new.
+              </label>
+            </div>
+          </s-banner>
+        ) : null}
         <div style={{ marginTop: 16, display: "flex", gap: 12, alignItems: "center" }}>
           <s-button variant="primary" onClick={submit} disabled={!ready || busy}>
             {busy ? "Opening…" : "Open invoice"}

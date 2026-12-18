@@ -2,6 +2,12 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: Open invoices are continued, not typed again
+
+- **Receive stock lists open invoices first, each with a Continue button, and Open invoice sits below them for a new delivery only.** The Open invoice page also lists what's already open. Why: a person coming back to a delivery shouldn't type its details again, since a typo in the invoice number starts a second invoice for the same order, and nobody notices until much later.
+- **A number that looks like one of the distributor's invoices already in the app (open or closed) must be confirmed before it opens.** "Looks like" means the same once spaces, dashes, "INV" and leading zeros are dropped, or one keystroke apart (a wrong, missing, extra or swapped character; numbers of 4+ characters). The page names the look-alikes with links, and Open invoice stays off until "It's a different invoice" is ticked; the server checks again. Why: the exact same number already reopens the same invoice (one receipt per invoice), so only near-misses could make a duplicate. It warns rather than refuses, because two real invoices can be one digit apart.
+- **The open and closed lists also check each receipt's status in the app,** so they stay right on a store whose status field isn't filterable yet.
+
 ## 2026-12-17: Store setup runs from the Home page
 
 - **Home checks the store's setup on every visit and offers "Update store setup" when it is out of date.** The check is a dry run of the setup script (no writes); the button runs it for real, on allowlisted stores only. Why: the setup script existed but nothing in the app ran it, so a store set up before the Dec 16 receiving rework kept the old `receipt` definition (required `lines`, no `history`), and saving an invoice failed with "Field definition "history" does not exist; Invoice lines can't be blank". New builds that add or drop fields now reach a store with one click.
