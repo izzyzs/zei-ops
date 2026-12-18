@@ -35,7 +35,23 @@ export async function accessToken(): Promise<{ token: string; scope: string }> {
   return cached;
 }
 
+let guard: Promise<void> | null = null;
+
+/**
+ * Any GraphQL call. Before the first mutation of the process, the dev-store
+ * guard runs (store-guard.ts), so no test write can skip it, whichever
+ * Playwright project or flags started the run.
+ */
 export async function gql<T = any>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+  if (/^\s*(#graphql\s*)?mutation\b/.test(query)) {
+    guard ??= import("./store-guard").then((m) => m.assertDevelopmentStore());
+    await guard;
+  }
+  return rawGql<T>(query, variables);
+}
+
+/** A GraphQL call with no guard: only for reads, and for the guard itself. */
+export async function rawGql<T = any>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
   const { token } = await accessToken();
   const res = await fetch(`https://${env.shop()}/admin/api/${API_VERSION}/graphql.json`, {
     method: "POST",

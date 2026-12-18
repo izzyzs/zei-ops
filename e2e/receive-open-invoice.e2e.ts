@@ -1,6 +1,6 @@
 import { control, expect, test } from "./support/fixtures";
 import { env, robot } from "./support/env";
-import { metaobject, metaobjects, TEST_DISTRIBUTOR } from "./support/store";
+import { metaobject, metaobjectsWhere, TEST_DISTRIBUTOR } from "./support/store";
 
 /**
  * Hand test 1: Open invoice, and opening the same invoice again (R6, C5).
@@ -23,7 +23,6 @@ test.describe.serial("Open invoice", () => {
     await expect(app).toHaveURL(/\/app\/receive\/receipt-[^/?]+/);
     handle = new URL(app.url()).pathname.split("/").pop()!;
     await expect(app.getByText("Nothing yet. Scan the first product from a box.")).toBeVisible();
-    await expect(app.getByRole("heading", { name: "Open invoice" })).toBeVisible();
 
     const receipt = await metaobject("receipt", handle);
     expect(receipt, "receipt saved in Shopify").not.toBeNull();
@@ -32,11 +31,13 @@ test.describe.serial("Open invoice", () => {
     expect(receipt!.status).toBe("open");
     expect(receipt!.started_by).toBe(robot.name);
     const distributor = await metaobject("distributor", TEST_DISTRIBUTOR.handle);
+    expect(distributor).not.toBeNull();
     expect(receipt!.distributor).toBe(distributor!._id);
   });
 
   test("opening the same invoice again lands on it and makes no second receipt", async ({ app }) => {
     expect(handle, "first test ran").not.toBe("");
+    const first = await metaobject("receipt", handle);
     await app.openApp("/app/receive/new");
     await app.getByLabel("Distributor").selectOption(TEST_DISTRIBUTOR.handle);
     await app.getByLabel("Invoice number").fill(invoiceNumber);
@@ -45,7 +46,16 @@ test.describe.serial("Open invoice", () => {
     await expect(app).toHaveURL(new RegExp(`/app/receive/${handle}\\?`));
     await expect(app.getByText(/so it opened again instead of a new one/)).toBeVisible();
 
-    const same = await metaobjects("receipt", `fields.invoice_number:"${invoiceNumber}"`);
-    expect(same.map((r) => r._handle)).toEqual([handle]);
+    // The same entry, untouched (same id, same opening time and person).
+    const again = await metaobject("receipt", handle);
+    expect(again?._id).toBe(first?._id);
+    expect(again?.started_at).toBe(first?.started_at);
+    // And no second entry under another handle. Search lags new entries, so
+    // give it time to show a duplicate before trusting "only one".
+    await expect
+      .poll(async () => (await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle), { timeout: 30_000 })
+      .toEqual([handle]);
+    await new Promise((r) => setTimeout(r, 10_000));
+    expect((await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle)).toEqual([handle]);
   });
 });

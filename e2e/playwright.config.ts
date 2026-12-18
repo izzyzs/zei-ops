@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { defineConfig, devices } from "@playwright/test";
 
 /**
@@ -9,6 +10,11 @@ import { defineConfig, devices } from "@playwright/test";
  * is needed but the store. Set E2E_APP_URL and E2E_START_APP=0 to point at an
  * app that is already running.
  */
+// A git-ignored e2e/.env, when run by hand.
+if (existsSync(new URL("./.env", import.meta.url))) process.loadEnvFile(new URL("./.env", import.meta.url));
+// One name for this run's records, set once here so every worker shares it.
+process.env.E2E_RUN_ID ||= new Date().toISOString().replace(/\D/g, "").slice(2, 14);
+
 const startApp = process.env.E2E_START_APP !== "0";
 const appUrl = process.env.E2E_APP_URL || "http://localhost:3000";
 const port = new URL(appUrl).port || "3000";

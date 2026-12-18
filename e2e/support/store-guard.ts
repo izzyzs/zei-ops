@@ -1,4 +1,4 @@
-import { gql } from "./admin-api";
+import { rawGql } from "./admin-api";
 import { env } from "./env";
 
 /**
@@ -20,7 +20,7 @@ export async function assertDevelopmentStore(): Promise<void> {
   if (!allowed.includes(shop)) {
     throw new Error(`${shop} is not on ZEI_OPS_ALLOWED_STORES. The browser tests only run on an allowlisted development store.`);
   }
-  const data = await gql<{ shop: { myshopifyDomain: string; plan: { partnerDevelopment: boolean; publicDisplayName: string } } }>(
+  const data = await rawGql<{ shop: { myshopifyDomain: string; plan: { partnerDevelopment: boolean; publicDisplayName: string } } }>(
     `#graphql
     query E2EStoreGuard { shop { myshopifyDomain plan { partnerDevelopment publicDisplayName } } }`,
   );

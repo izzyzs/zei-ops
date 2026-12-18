@@ -8,9 +8,21 @@ import { env } from "./env";
  * the run id, so it's easy to find and clear on the dev store.
  */
 
-export const TEST_DISTRIBUTOR = { handle: "e2e-test-distributor", name: "E2E Test Distributor" };
+/**
+ * One distributor per run, so an earlier run's open invoices never look like
+ * this run's (the look-alike invoice warning compares within a distributor).
+ */
+export const TEST_DISTRIBUTOR = {
+  handle: `e2e-${env.runId().toLowerCase()}`,
+  name: `E2E Distributor ${env.runId()}`,
+};
 
 export async function ensureTestDistributor(): Promise<string> {
+  const defs = await gql(`#graphql
+    query E2EDefinitions { metaobjectDefinitionByType(type: "distributor") { id } }`);
+  if (!defs.metaobjectDefinitionByType) {
+    throw new Error("The store has no zei-ops definitions yet. Open the app's Home on the dev store and run store setup first.");
+  }
   const data = await gql(
     `#graphql
     mutation E2EDistributor($handle: String!, $name: String!) {
@@ -81,7 +93,25 @@ export async function createTestProduct(label: string, opts: { cost?: string; pr
   noUserErrors(data.productSet, "productSet");
   const p = data.productSet.product;
   const v = p.variants.nodes[0];
+  await waitForBarcodeSearch(barcode, v.id);
   return { productId: p.id, variantId: v.id, itemId: String(v.legacyResourceId), inventoryItemId: v.inventoryItem.id, barcode, title };
+}
+
+/**
+ * Barcode lookups go through Shopify's search index, which lags a new product
+ * by a few seconds. Wait until the barcode finds it, as a scan would.
+ */
+async function waitForBarcodeSearch(barcode: string, variantId: string): Promise<void> {
+  for (let i = 0; i < 30; i++) {
+    const data = await gql(
+      `#graphql
+      query E2EBarcode($q: String!) { productVariants(first: 5, query: $q) { nodes { id } } }`,
+      { q: `barcode:${barcode}` },
+    );
+    if (data.productVariants.nodes.some((n: any) => n.id === variantId)) return;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`Shopify's search still doesn't find barcode ${barcode} after 60 seconds.`);
 }
 
 /** On-hand at the receiving location, read from Shopify. */
@@ -124,8 +154,18 @@ export async function metaobject(type: string, handle: string): Promise<(Fields 
   return Object.assign({ _id: m.id as string }, Object.fromEntries(m.fields.map((f: any) => [f.key, f.value])));
 }
 
-/** Every entry of a type whose field matches (Admin search syntax, e.g. `fields.receipt:"gid://…"`). */
-export async function metaobjects(type: string, query: string): Promise<(Fields & { _id: string; _handle: string })[]> {
+/**
+ * Every entry of a type whose field equals a value. The Admin search narrows
+ * it (`fields.<key>:"<value>"`), then each entry is checked here too, so a
+ * filter Shopify ignored can't let other entries through. Search is an index
+ * and lags new entries: assert inside expect.poll / toPass, never once.
+ */
+export async function metaobjectsWhere(type: string, key: string, value: string) {
+  const all = await metaobjects(type, `fields.${key}:"${value}"`);
+  return all.filter((m) => m[key] === value);
+}
+
+async function metaobjects(type: string, query: string): Promise<(Fields & { _id: string; _handle: string })[]> {
   const out: (Fields & { _id: string; _handle: string })[] = [];
   let after: string | null = null;
   for (;;) {

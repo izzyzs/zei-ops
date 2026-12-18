@@ -20,8 +20,8 @@ export const env = {
   appUrl: () => process.env.E2E_APP_URL?.trim() || "http://localhost:3000",
   /** The receiving location's name, if the store has more than one. */
   location: () => process.env.ZEI_OPS_LOCATION?.trim() || undefined,
-  /** A different name for this run's records (default: a timestamp). */
-  runId: () => process.env.E2E_RUN_ID?.trim() || new Date().toISOString().replace(/\D/g, "").slice(2, 14),
+  /** This run's name, on every record it makes (set once in playwright.config.ts). */
+  runId: () => required("E2E_RUN_ID"),
 };
 
 /** The staff member the tests sign in as. It shows in every record they make. */

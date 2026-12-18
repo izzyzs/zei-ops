@@ -9,14 +9,16 @@ hand before.
 
 1. Playwright builds the app and starts it on `localhost` (its own SQLite
    session table), unless `E2E_START_APP=0`.
-2. The setup step refuses to go on unless the store is on
+2. Before the first write, the tests refuse to go on unless the store is on
    `ZEI_OPS_ALLOWED_STORES` **and** Shopify reports it as a development store
    (`shop.plan.partnerDevelopment`).
 3. It gets the app's Admin API token for the store with the client credentials
    grant (app and store in the same Dev Dashboard organization) and stores it as
    the sessions of a test staff member, **E2E Robot**. Every record the tests
    make is signed "E2E Robot", and every product, invoice and distributor they
-   make is named "E2E …", so they're easy to find and clear.
+   make is named "E2E …" with the run's id (each run has its own distributor),
+   so they're easy to find and clear. Store setup must already have run on the
+   store (the app's Home page); the tests stop with a message if it hasn't.
 4. Each page is opened the way Shopify Admin opens it in its iframe
    (`embedded=1`, `shop`, `host`, `id_token`), with a session token signed with
    the app's secret. The app's real sign-in code checks it.
@@ -25,6 +27,8 @@ hand before.
    requests and handles in-app links.
 6. After each step, the test reads Shopify directly (`support/store.ts`, its
    own GraphQL, never the app's adapter): on-hand, lots, counts, offers, receipts.
+   Shopify's search lags new records, so list checks retry for a while, and
+   on-hand must stay at its new number for a few seconds (no late second change).
 
 ## What it does not cover
 
