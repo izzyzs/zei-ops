@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: free goods, alert and backups for the first deployment
+
+- **Free goods are received at $0.** Units a distributor sent at no charge are received with a cost of $0: that is what was paid, and the invoice still adds up line by line. Freight is spread by line value, so a $0 lot takes none. A $0 receipt never changes the distributor's offer, which stays their price for paid units (imports already leave free lines uncosted, O6). If one product has both paid and free units on the same invoice, its one lot takes the paid amount divided by all units. Why: margins stay true to what was paid, and the paper invoice reconciles.
+- **The nightly check reports to a dead-man's-switch URL set in deployment config** (`ZEI_OPS_HEALTHCHECK_URL`, a Healthchecks.io-style check): success when it finds no mismatch, `/fail` with a summary when it does. The service alerts the owner on a fail or when no report arrives on schedule. Why: an alert sent only by the app can't report that the app never ran; one URL covers both cases with no email provider in the app. Unset means no report (development).
+- **Backups for the first deployment:** database dumps to an S3-compatible bucket outside the app's host (Cloudflare R2 for the first store, 30 days), and the metaobject JSON export committed to a private git repo of the deployment's choosing. Both are set in deployment config. Why: a copy outside the host survives losing the host account; git shows which records changed each night.
+- **The app is deployed before go-live, against a development store,** so scheduled jobs run unattended and the restore test runs on a real deployment before any live store depends on them.
+
 ## 2026-12-18: Import invoice is hidden
 
 - **The Import invoice page is taken out of the app's menu and the Home page, but its code stays.** The page still opens at `/app/import` for testing, and the core import rules (O1–O4) and their tests are unchanged. Why: since the Dec 16 receiving rework, receiving starts from an invoice opened by hand, so the page is no longer part of any daily flow. Its only remaining use, loading a distributor's invoice to record current costs, isn't needed yet. It comes back to the menu when a process needs it again (for example vendor-cost import or filling in missing costs).
@@ -267,7 +274,5 @@ Also decided Dec 15, from a discussion on how much checking the build needs:
 
 ## Open
 
-- Where backups are stored and how the nightly-check alert is sent (each deployment chooses; to be settled before the first go-live).
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
-- Unit cost rules: whether unit cost includes shipping and invoice discounts, and how free goods are handled.
 - How a receiving count still pending after 24 hours is resolved (Shopify no longer recognizes its idempotency key), for example a person checks the stock history and marks it posted or cancelled. Retry refuses it for now (Dec 16).
