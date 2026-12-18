@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: hosting setup (Fly, Postgres, schedule)
+
+- **The image is built from the repo root** (`Dockerfile`), with the workspace packages, and runs `prisma migrate deploy` on start. Why: the app imports the workspace packages, which the template's app-only Dockerfile can't see; migrating on start keeps the database in step with each deploy.
+- **Postgres has its own Prisma schema copy and migrations** (`apps/shopify-admin/prisma/postgres/`), generated from the SQLite schema; local runs keep SQLite. CI checks the copy, applies the migrations to a real Postgres, and runs the ledger's SQL tests there through the same Prisma code the app uses. Why: Prisma can't switch providers at runtime, and the ledger's raw SQL must be proven on the database it runs on (Postgres returns SUM and COUNT as bigint, now turned into plain numbers).
+- **The schedule runs in the deployment repo's GitHub Actions**, calling `/jobs/pull` hourly and `/jobs/nightly` nightly with the job secret. Why: it needs no extra Fly machine, a call wakes the stopped app, and the dead-man's switch catches a schedule that stops.
+- **Each hosted deployment is its own Shopify app**, separate from the local development app. Why: `shopify app dev` rewrites its app's URLs to the developer's tunnel while it runs, which would break a hosted install that shares the app.
+
 ## 2026-12-18: free goods, alert and backups for the first deployment
 
 - **Free goods are received at $0.** Units a distributor sent at no charge are received with a cost of $0: that is what was paid, and the invoice still adds up line by line. Freight is spread by line value, so a $0 lot takes none. A $0 receipt never changes the distributor's offer, which stays their price for paid units (imports already leave free lines uncosted). If one product has both paid and free units on the same invoice, its one lot takes the paid amount divided by all units. Why: margins stay true to what was paid, and the paper invoice reconciles.

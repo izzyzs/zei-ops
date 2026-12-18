@@ -1,0 +1,32 @@
+# Example Fly config for one zei-ops deployment. Each deployment keeps its own
+# copy (with its app name) in its private deployment repo and deploys with
+#   fly deploy --config <its fly.toml> --dockerfile Dockerfile
+# from a checkout of this repo. See docs/hosting.md.
+
+app = "zei-ops-example"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3000"
+  NODE_ENV = "production"
+  # Not secret, set per deployment:
+  # SHOPIFY_APP_URL = "https://zei-ops-example.fly.dev"
+  # SCOPES = "<same as access_scopes in shopify.app.toml>"
+  # ZEI_OPS_ALLOWED_STORES = "<store>.myshopify.com"
+  # ZEI_OPS_LOCATION = "<location name>"
+  # ZEI_OPS_PUBLICATIONS = "Online Store,Point of Sale"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Stops when idle and starts on the next request (a page, a webhook or a job call).
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
