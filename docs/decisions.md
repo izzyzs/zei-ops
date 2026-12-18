@@ -6,6 +6,8 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 - **`POST /jobs/backup` dumps the database to the bucket from inside the app** (`pg_dump` custom format, key by date and time, SHA-256 returned), and **`POST /jobs/export` returns every app metaobject as JSON** with a manifest; the deployment's backups workflow commits that to its private repo. Why: the database is only reachable from the host's private network, so the dump runs where the database is; the export needs no write access anywhere, so the app never holds a git token.
 - **Entries and fields are sorted in the export**, so a night with no changes gives identical files and git shows only real changes.
+- **Customer contacts are left out of the export** (`customer_request.customer_contact`): they stay only in Shopify. Why: the request form never shows contacts back (Q3), and a git repo would keep them forever.
+- **`pg_dump` gets its connection through libpq environment variables**, never on its command line, and any error text has the password removed. It uses `DIRECT_DATABASE_URL` when set, since a pooled address can't serve a dump.
 - **The nightly check's report to the dead-man's switch is sent from the job route only**, not from the Margins page's "Run the stock check now" button, so a manual run in the day can't stand in for a missed night. A report that can't be sent never fails the check.
 
 ## 2026-12-18: hosting setup (Fly, Postgres, schedule)
