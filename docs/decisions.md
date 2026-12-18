@@ -12,6 +12,11 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **The form refuses a request body over 6 MB, or one for an unknown address, before reading it; PINs are checked with async scrypt; each wrong try is counted before the PIN is compared; the camera reads only retail barcodes (EAN, UPC, Code 128, ITF).** Why: the form's address is reachable by anyone who sees the QR code, so it must not let a stranger fill memory, stall the app or try PINs past the limit; QR codes and Code 39 can hold characters a barcode field refuses.
 - **New package `packages/request-form`** for this database and sign-in code. Why: `ledger-postgres` is the cost ledger's code; this keeps the request form testable without Shopify.
 
+## 2026-12-18: restore test
+
+- **Each nightly dump records the fingerprint of the exact snapshot it holds.** A repeatable-read transaction exports its snapshot, hashes every table (row count plus a hash of the sorted row hashes), and `pg_dump --snapshot` dumps that same snapshot while the transaction is open. The fingerprint goes into the bucket beside the dump. Why: the spec's restore test says the restored ledger "must match the original", and the live database keeps changing, so the only exact original is the dump's own snapshot.
+- **The restore test restores a dump into a fresh database and compares fingerprints** (`scripts/restore-check.ts`); CI runs it on every change against a real Postgres. Why: a backup that has never been restored isn't known to work.
+
 ## 2026-12-18: opening step, part 3 (first delivery fills a pending opening lot)
 
 - **When a delivery is confirmed in the ledger, a pending opening lot for that product takes its cost:** the lot in Shopify is updated first (an upsert of `unit_cost_paid` and `cost_basis` first_delivery, by handle), then the ledger records the recost once (key `first-delivery-<opening lot>`), then Cost per item follows (L6). If the Shopify write fails, the ledger still shows the lot pending and the next delivery tries again. Why: the Dec 8 rule; writing Shopify first means the two can't end up disagreeing for good.
