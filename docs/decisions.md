@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: staff request form, part 2 (sign-in, staff list, catalog copy)
+
+- **The staff list and QR code are managed on a Request form page inside Admin.** Why: only people with Admin access should add staff or reprint the code, and Admin already signs them in. (This settles "where the staff list is managed".)
+- **A phone stays signed in for 120 days** ("a few months"), by a signed cookie rather than a session table. Switching a name off or making a new QR code signs those phones out at once. Why: no extra table to clean up, and both ways of cutting access still work.
+- **PINs are 4 to 8 digits; five wrong in a row lock the name for 15 minutes.** Why: a short PIN is only safe with a limit on guesses.
+- **The QR secret is stored as it is, not hashed,** so the page can show the code again for reprinting. Why: it opens only the sign-in screen, which still needs a name and PIN.
+- **The catalog copy is refreshed nightly with a bulk export,** plus products webhooks in between. The refresh is its own scheduled job (`/jobs/catalog`), not part of `/jobs/nightly`, and the Admin page's Refresh button waits until it ends. Why: paging through tens of thousands of variants with normal queries would take most of an hour of API limit, while a bulk export runs on Shopify's side; a refresh that can take many minutes shouldn't hold up or fail the ledger's nightly check, and a host that stops idle machines could cut off a refresh left running in the background.
+- **The form refuses a request body over 6 MB, or one for an unknown address, before reading it; PINs are checked with async scrypt; each wrong try is counted before the PIN is compared; the camera reads only retail barcodes (EAN, UPC, Code 128, ITF).** Why: the form's address is reachable by anyone who sees the QR code, so it must not let a stranger fill memory, stall the app or try PINs past the limit; QR codes and Code 39 can hold characters a barcode field refuses.
+- **New package `packages/request-form`** for this database and sign-in code. Why: `ledger-postgres` is the cost ledger's code; this keeps the request form testable without Shopify.
+
 ## 2026-12-18: opening step, part 1 (core plan)
 
 - **`planOpening` in core plans the go-live opening lots from a snapshot** (each product's on-hand and cost, plus its newest offer cost): one closed lot per product with stock, handle `opening-<item>`, at its on-hand count, with Shopify's cost, else the offer (estimate), else pending; and the ledger's opening event for each. It plans no stock change. For opening lots already written it plans no new lot, only their ledger events again (no-ops if recorded), so a re-run creates nothing new and a run that stopped between Shopify and the ledger still ends balanced (R7, L3). A product listed twice with different values makes it refuse the snapshot. Costs are rounded to the cent exactly; one that rounds to $0 counts as no cost. Why: the rules are the spec's (Dec 8); keeping them pure lets R7 be tested before the Shopify side exists.

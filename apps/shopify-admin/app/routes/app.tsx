@@ -23,6 +23,7 @@ export default function App() {
         <s-link href="/app/adjust">Adjust stock</s-link>
         <s-link href="/app/margins">Margins</s-link>
         <s-link href="/app/distributors">Distributors</s-link>
+        <s-link href="/app/requests">Request form</s-link>
       </s-app-nav>
       <Outlet />
     </AppProvider>

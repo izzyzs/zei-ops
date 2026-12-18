@@ -161,3 +161,49 @@ model CheckRun {
   @@id([shop, runId])
   @@map("check_run")
 }
+
+// The request form (build step 4a). The SQL lives in packages/request-form,
+// which reads and writes these tables directly; the models are here so
+// Prisma's migrations know about them.
+model RequestFormLink {
+  shop      String @id
+  secret    String @unique(map: "request_form_link_secret")
+  version   Int
+  createdAt String @map("created_at")
+
+  @@map("request_form_link")
+}
+
+model RequestStaff {
+  shop        String
+  staffId     String  @map("staff_id")
+  name        String
+  pinHash     String  @map("pin_hash")
+  active      Int
+  failedTries Int     @map("failed_tries")
+  lockedUntil String? @map("locked_until")
+  createdAt   String  @map("created_at")
+
+  @@id([shop, staffId])
+  @@map("request_staff")
+}
+
+model CatalogItem {
+  shop         String
+  itemId       String  @map("item_id")
+  productId    String  @map("product_id")
+  title        String
+  variantTitle String? @map("variant_title")
+  vendor       String?
+  barcode      String?
+  sku          String?
+  imageUrl     String? @map("image_url")
+  searchText   String  @map("search_text")
+  refreshedAt  String  @map("refreshed_at")
+
+  @@id([shop, itemId])
+  @@index([shop, productId], map: "catalog_item_product")
+  @@index([shop, barcode], map: "catalog_item_barcode")
+  @@index([shop, sku], map: "catalog_item_sku")
+  @@map("catalog_item")
+}
