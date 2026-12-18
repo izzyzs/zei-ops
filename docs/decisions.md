@@ -9,6 +9,13 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **The handle is made once from the name and never changes; a rename warns** that products keep the old Vendor and past invoices keep their old label. Why: receipt, lot and offer handles start with the distributor's handle, so changing it would break the one-record-per-invoice rule.
 - **Delete only for a distributor nothing references yet** (no receipts, lots, offers or order plans), checked again just before deleting. Why: to undo a typo without ever leaving invoices or costs pointing at nothing. The reserved opening-stock distributor can't be changed on the page.
 
+## 2026-12-18: free goods, alert and backups for the first deployment
+
+- **Free goods are received at $0.** Units a distributor sent at no charge are received with a cost of $0: that is what was paid, and the invoice still adds up line by line. Freight is spread by line value, so a $0 lot takes none. A $0 receipt never changes the distributor's offer, which stays their price for paid units (imports already leave free lines uncosted). If one product has both paid and free units on the same invoice, its one lot takes the paid amount divided by all units. Why: margins stay true to what was paid, and the paper invoice reconciles.
+- **The nightly check reports to a dead-man's-switch URL set in deployment config** (`ZEI_OPS_HEALTHCHECK_URL`, a Healthchecks.io-style check): success when it finds no mismatch, `/fail` with a summary when it does. The service alerts the owner on a fail or when no report arrives on schedule. Why: an alert sent only by the app can't report that the app never ran; one URL covers both cases with no email provider in the app. Unset means no report (development).
+- **Backups for the first deployment:** database dumps to an S3-compatible bucket outside the app's host (Cloudflare R2 for the first store, 30 days), and the metaobject JSON export committed to a private git repo of the deployment's choosing. Both are set in deployment config. Why: a copy outside the host survives losing the host account; git shows which records changed each night.
+- **The app is deployed before go-live, against a development store,** so scheduled jobs run unattended and the restore test runs on a real deployment before any live store depends on them.
+
 ## 2026-12-18: Open invoices are continued, not typed again
 
 - **Receive stock lists open invoices first, each with a Continue button, and Open invoice sits below them for a new delivery only.** The Open invoice page also lists what's already open. Why: a person coming back to a delivery shouldn't type its details again, since a typo in the invoice number starts a second invoice for the same order, and nobody notices until much later.
@@ -280,7 +287,5 @@ Also decided Dec 15, from a discussion on how much checking the build needs:
 
 ## Open
 
-- Where backups are stored and how the nightly-check alert is sent (each deployment chooses; to be settled before the first go-live).
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
-- Unit cost rules: whether unit cost includes shipping and invoice discounts, and how free goods are handled.
 - How a receiving count still pending after 24 hours is resolved (Shopify no longer recognizes its idempotency key), for example a person checks the stock history and marks it posted or cancelled. Retry refuses it for now (Dec 16).

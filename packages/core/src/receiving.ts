@@ -200,7 +200,7 @@ export function planClose(
   const subtotal = invoiceSubtotal(lots);
   const total = fromMicros(toMicros(subtotal) + toMicros(freight) - toMicros(discount), 2);
   if (toMicros(subtotal) === 0n && (toMicros(freight) > 0n || toMicros(discount) > 0n)) {
-    return refuse("Nothing received on this invoice has a cost yet, so freight or a discount can't be spread.");
+    return refuse("Everything received on this invoice is at $0 (free goods), so freight or a discount has nothing to spread over. Close with 0 freight and no discount, or fix a cost.");
   }
   if (toMicros(total) < 0n) return refuse("The invoice discount is more than the products and freight together.");
 

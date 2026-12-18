@@ -277,6 +277,51 @@ describe("O2: a count never overwrites a newer offer price", () => {
   });
 });
 
+describe("Free goods (decided Dec 18): received at $0, never change an offer", () => {
+  const paidOffer = {
+    handle: "acme-wholesale--d8123",
+    itemId: "1001",
+    distributorHandle: "acme-wholesale",
+    vendorItemId: "D8123",
+    unitCost: { amount: "2.10", currencyCode: "USD" as const },
+    packSize: 1,
+    priceSource: "invoice" as const,
+    priceDate: "2026-12-01",
+    status: "active" as const,
+  };
+
+  it("a $0 count adds stock and a $0 lot, and leaves the offer's cost alone", async () => {
+    const deps = await setup();
+    deps.records.offers.set(paidOffer.handle, paidOffer);
+    const r = await saveCount(deps, input({ cost: "0.00" }));
+    expect(r.offer).toBe("free");
+    expect(r.lot).toMatchObject({ quantityReceived: 6, unitCostPaid: { amount: "0.00" } });
+    expect(toMicros(r.lot.unitCostPaid!.amount)).toBe(0n);
+    expect(deps.inventory.onHandByItem.get("1001")).toBe(10);
+    expect(deps.records.offers.get(paidOffer.handle)?.unitCost.amount).toBe("2.10");
+  });
+
+  it("a cost changed to $0 leaves the offer at the paid price", async () => {
+    const deps = await setup();
+    await saveCount(deps, input());
+    const r = await changeCost(deps, { receiptHandle: RECEIPT, lotHandle: LOT1, cost: "0.00", by: "Cy", at: "t" });
+    expect(r.offer).toBe("free");
+    expect(deps.records.offers.get("acme-wholesale--d8123")?.unitCost.amount).toBe("2.50");
+  });
+
+  it("at Close a $0 lot takes no freight, and the paid lots still add up (C6)", async () => {
+    const deps = await setup({ "1001": 0, "1002": 0 });
+    await saveCount(deps, input({ quantity: 12 }));
+    await saveCount(deps, input({ itemId: "1002", vendorItemId: "N440", countHandle: "rc-b1", quantity: 6, cost: "0.00" }));
+    const r = await closeInvoice(deps, close);
+    if (!r.ok) throw new Error(r.reason);
+    expect(toMicros(deps.records.lots.get(LOT2)!.unitCostPaid!.amount)).toBe(0n);
+    expect(deps.records.lots.get(LOT1)?.unitCostPaid?.amount).toBe("2.95");
+    expect(deps.records.offers.get("acme-wholesale--n440")).toBeUndefined();
+    expect(r.summary).toMatchObject({ subtotal: "30.00", total: "35.40", units: 18 });
+  });
+});
+
 describe("R8: a shelf count changes on-hand by shelf − on-hand, once", () => {
   it("corrects on-hand first, then adds the count", async () => {
     const deps = await setup({ "1001": 4 });
