@@ -54,7 +54,7 @@ test.describe.serial("Close, edits after close, Reopen", () => {
       const total = all.reduce((s, l) => s + Number(l.quantity_received) * money(l.unit_cost_paid)!, 0);
       expect(Math.abs(total - 32)).toBeLessThanOrEqual(0.06);
       // Spread by line value (b's line is $10, c's $15), so every unit cost grows by 32/25:
-      // b 2.50 → 3.20, c 7.50 → 9.60. An even split per line would give 3.38 and 8.90.
+      // b 2.50 → 3.20, c 7.50 → 9.60. An even split per line ($3.50 each) would give 3.38 and 9.25.
       const lb = all.find((l) => l.variant === b.variantId)!;
       const lc = all.find((l) => l.variant === c.variantId)!;
       expect(money(lb.unit_cost_paid)).toBe(3.2);
