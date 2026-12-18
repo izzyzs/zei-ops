@@ -7,8 +7,9 @@
  * (lines total + extras) / lines total, so backordered lines (no amount on
  * this invoice) get the same treatment as shipped ones.
  *
- * Free lines (price 0) stay 0 and are reported, because how free goods count
- * is still an open decision.
+ * Free lines (price 0) stay 0 and are reported. An import never writes a $0
+ * cost to an offer; free goods are received at $0 (decided Dec 18) and never
+ * change an offer.
  */
 
 import { fromMicros, toMicros } from "./money";
