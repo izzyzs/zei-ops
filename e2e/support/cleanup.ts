@@ -52,12 +52,19 @@ export async function cleanUp(distributorHandle: string): Promise<string[]> {
   if (process.env.E2E_KEEP === "1") return ["E2E_KEEP=1: kept everything"];
   const made = readMade();
   const notes: string[] = [];
+  // Search lags new records: give the last test's lots and counts time to be indexed.
+  await new Promise((r) => setTimeout(r, 15_000));
+  const del = async (id: string, what: string) => {
+    if (!(await deleteMetaobject(id))) notes.push(`${what} ${id} not deleted`);
+  };
   for (const r of made.filter((m) => m.kind === "receipt")) {
     for (const lotId of await idsWhere("receiving_lot", "receipt", r.id)) {
-      for (const countId of await idsWhere("receiving_count", "lot", lotId)) await deleteMetaobject(countId);
-      await deleteMetaobject(lotId);
+      for (const countId of await idsWhere("receiving_count", "lot", lotId)) await del(countId, "count");
+      await del(lotId, "lot");
     }
-    await deleteMetaobject(r.id);
+    // Counts are also found by receipt, for a lot search that came back short.
+    for (const countId of await idsWhere("receiving_count", "receipt", r.id)) await del(countId, "count");
+    await del(r.id, "receipt");
   }
   for (const p of made.filter((m) => m.kind === "product") as Extract<Made, { kind: "product" }>[]) {
     const offer = await gql(

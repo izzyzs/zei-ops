@@ -1,5 +1,5 @@
 import { control, expect, test, type AppPage } from "./support/fixtures";
-import { robot } from "./support/env";
+import { env, robot } from "./support/env";
 import { expectOnHandSettles, scan } from "./support/receiving";
 import { createTestProduct, onHand, type TestProduct } from "./support/store";
 
@@ -20,7 +20,9 @@ test.describe.serial("Adjust stock", () => {
   async function openProduct(app: AppPage) {
     await app.openApp("/app/adjust");
     await scan(app, product.barcode);
-    await expect(app.getByText(product.title, { exact: true })).toBeVisible();
+    // The panel opens on the product (its title also shows in Recent changes once changed).
+    await expect(app.getByText(product.title, { exact: true }).first()).toBeVisible();
+    await expect(app.getByText(/on hand/).first()).toBeVisible();
   }
 
   test("New count 20 with Recount sets on-hand to exactly 20", async ({ app }) => {
@@ -43,7 +45,7 @@ test.describe.serial("Adjust stock", () => {
   });
 
   test("a −1 change with Damaged and a note takes exactly one out", async ({ app }) => {
-    const note = "E2E box crushed";
+    const note = `E2E box crushed ${env.runId()}`;
     await openProduct(app);
     await app.getByRole("radio", { name: "Change (+ or −)" }).check();
     await app.getByRole("spinbutton", { name: "Change" }).fill("-1");

@@ -12,6 +12,13 @@ import { env, robot } from "./env";
  * whose database they can reach.
  */
 export async function seedRobotSessions(): Promise<void> {
+  // The app's database is a fixed file (prisma/dev.sqlite), the same one `shopify app dev` uses. On a
+  // developer's machine that holds their real sessions and ledger, which the tests would overwrite.
+  if (!process.env.CI && process.env.E2E_ALLOW_DEV_DB !== "1") {
+    throw new Error(
+      "The tests start the app on apps/shopify-admin/prisma/dev.sqlite, which is your `shopify app dev` database. Run them in CI, or set E2E_ALLOW_DEV_DB=1 after moving that file aside.",
+    );
+  }
   const shop = env.shop();
   const { token, scope } = await accessToken();
   const expires = new Date(Date.now() + 23 * 3600 * 1000);

@@ -7,8 +7,11 @@ hand before.
 
 ## How a run works
 
-1. Playwright builds the app and starts it on `localhost` (its own SQLite
-   session table), unless `E2E_START_APP=0`.
+1. Playwright builds the app and starts it on `localhost`, unless
+   `E2E_START_APP=0`. The app's database is the fixed file
+   `apps/shopify-admin/prisma/dev.sqlite`, fresh on a CI machine. On your own
+   machine that's your `shopify app dev` database, so the tests refuse to run
+   there unless `E2E_ALLOW_DEV_DB=1` (move the file aside first).
 2. Before the first write, the tests refuse to go on unless the store is on
    `ZEI_OPS_ALLOWED_STORES` **and** Shopify reports it as a development store
    (`shop.plan.partnerDevelopment`).
@@ -65,6 +68,7 @@ are deleted at the end unless `E2E_KEEP=1`.
 | `E2E_RUN_ID` | Name for this run's records (default: a timestamp) |
 | `E2E_TRACE=1` | Keep a Playwright trace of failed tests |
 | `ZEI_OPS_JOB_SECRET` | Any value; the app and the stock-check test share it |
+| `E2E_ALLOW_DEV_DB=1` | Allow a run outside CI (see step 1) |
 | `E2E_KEEP=1` | Keep the run's records on the store (default: the teardown deletes them) |
 
 Store-specific values live in each deployment's private repo, which runs these
@@ -75,5 +79,6 @@ logs show store data.
 
 ```sh
 npx playwright install chromium     # once
-E2E_SHOP=… ZEI_OPS_ALLOWED_STORES=… SHOPIFY_API_KEY=… SHOPIFY_API_SECRET=… npm run e2e
+mv apps/shopify-admin/prisma/dev.sqlite /tmp/   # keep your dev database out of it
+E2E_ALLOW_DEV_DB=1 E2E_SHOP=… ZEI_OPS_ALLOWED_STORES=… SHOPIFY_API_KEY=… SHOPIFY_API_SECRET=… npm run e2e
 ```

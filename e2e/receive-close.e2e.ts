@@ -32,7 +32,7 @@ test.describe.serial("Close, edits after close, Reopen", () => {
     ({ handle: receiptHandle, id: receiptId } = await openInvoice(app, invoiceNumber));
     await scanAndCount(app, b, 4, { cost: "2.50" });
     await expectTotals(app, 1, 4);
-    await scanAndCount(app, c, 2, { cost: "5.00" });
+    await scanAndCount(app, c, 2, { cost: "7.50" });
     await expectTotals(app, 2, 6);
 
     await fillClose(app, "12", "5");
@@ -50,14 +50,15 @@ test.describe.serial("Close, edits after close, Reopen", () => {
       const all = await lots();
       expect(all).toHaveLength(2);
       expect(all.every((l) => l.status === "closed")).toBe(true);
-      // Units × unit cost across the invoice = products $20 + freight $12 − discount $5, to the cent per unit.
+      // Units × unit cost across the invoice = products $25 + freight $12 − discount $5 = $32, to the cent per unit.
       const total = all.reduce((s, l) => s + Number(l.quantity_received) * money(l.unit_cost_paid)!, 0);
-      expect(Math.abs(total - 27)).toBeLessThanOrEqual(0.06);
-      // Spread by line value: both lines are $10, so each takes $3.50.
+      expect(Math.abs(total - 32)).toBeLessThanOrEqual(0.06);
+      // Spread by line value (b's line is $10, c's $15), so every unit cost grows by 32/25:
+      // b 2.50 → 3.20, c 7.50 → 9.60. An even split per line would give 3.38 and 8.90.
       const lb = all.find((l) => l.variant === b.variantId)!;
       const lc = all.find((l) => l.variant === c.variantId)!;
-      expect(money(lb.unit_cost_paid)).toBeCloseTo(2.5 + 3.5 / 4, 2);
-      expect(money(lc.unit_cost_paid)).toBeCloseTo(5 + 3.5 / 2, 2);
+      expect(money(lb.unit_cost_paid)).toBe(3.2);
+      expect(money(lc.unit_cost_paid)).toBe(9.6);
     }).toPass({ timeout: 30_000 });
 
     // b's only lot is this one, so its Cost per item is this lot's unit cost.

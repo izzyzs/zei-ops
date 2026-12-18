@@ -49,7 +49,8 @@ export default defineConfig({
         cwd: "..",
         // The login page answers 200 without a session.
         url: `${appUrl}/auth/login`,
-        reuseExistingServer: !process.env.CI,
+        // Never another server: it would have someone else's database.
+        reuseExistingServer: false,
         timeout: 240_000,
         stdout: "pipe",
         stderr: "pipe",
