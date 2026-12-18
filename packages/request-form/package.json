@@ -1,0 +1,11 @@
+{
+  "name": "@zei-ops/request-form",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@zei-ops/core": "0.0.0",
+    "@zei-ops/ledger-postgres": "0.0.0"
+  }
+}
