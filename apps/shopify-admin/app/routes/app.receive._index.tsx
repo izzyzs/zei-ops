@@ -6,9 +6,11 @@ import { authenticate } from "../shopify.server";
 import { adminGraphql } from "../zei.server";
 
 /**
- * Receive stock, flow step 1: open invoices to keep receiving, closed ones by
- * distributor, and Open invoice for a new delivery. A closed invoice still
- * opens and can be changed; changes are logged (C5).
+ * Receive stock, flow step 1: open invoices first, each with Continue, so a
+ * delivery that's already open is picked rather than typed again (Dec 18);
+ * below them, Open invoice for a new delivery; then closed ones by
+ * distributor. A closed invoice still opens and can be changed; changes are
+ * logged (C5).
  */
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -48,10 +50,10 @@ export default function ReceiveStock() {
   const { open, closed } = useLoaderData<typeof loader>();
   return (
     <s-page heading="Receive stock">
-      <s-button slot="primary-action" variant="primary" href="/app/receive/new">
-        Open invoice
-      </s-button>
       <s-section heading="Open invoices">
+        {open.length ? (
+          <s-paragraph>Still receiving one of these? Press Continue. Don't open it again, or a typo can start a second invoice.</s-paragraph>
+        ) : null}
         {open.length ? (
           <table className="zei-list" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
@@ -62,6 +64,7 @@ export default function ReceiveStock() {
                 <th>Opened</th>
                 <th>By</th>
                 <th style={{ textAlign: "right" }}>Products · units</th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -77,13 +80,25 @@ export default function ReceiveStock() {
                   <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                     {r.products} · {r.units}
                   </td>
+                  <td style={{ textAlign: "right", paddingLeft: 14 }}>
+                    <s-button href={`/app/receive/${r.handle}`}>Continue</s-button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
-          <s-paragraph>No open invoices. After the delivery stamp and first scan, press Open invoice.</s-paragraph>
+          <s-paragraph>No open invoices.</s-paragraph>
         )}
+      </s-section>
+      <s-section heading="New delivery">
+        <s-paragraph>
+          {open.length ? "Only for a delivery that isn't in the list above. " : ""}After the delivery stamp and the first scan on paper, open its
+          invoice.
+        </s-paragraph>
+        <s-button variant={open.length ? "secondary" : "primary"} href="/app/receive/new">
+          Open invoice
+        </s-button>
       </s-section>
       <s-section heading="Closed invoices">
         {closed.length ? (

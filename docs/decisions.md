@@ -2,6 +2,12 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: Open invoices are continued, not typed again
+
+- **Receive stock lists open invoices first, each with a Continue button, and Open invoice sits below them for a new delivery only.** The Open invoice page also lists what's already open. Why: a person coming back to a delivery shouldn't type its details again, since a typo in the invoice number starts a second invoice for the same order, and nobody notices until much later.
+- **A number that looks like one of the distributor's invoices already in the app must be confirmed before it opens.** "Looks like" means the same once spaces, dashes, "INV" and leading zeros are dropped (open or closed invoices), or one keystroke apart, a wrong, missing, extra or swapped character in numbers of 4+ characters (open invoices only, since consecutive invoices like last week's 1009334 and this week's 1009335 are one keystroke apart by nature). The page names the look-alikes with links, and Open invoice stays off until "It's a different invoice" is ticked; the server checks again. Why: the exact same number already reopens the same invoice (one receipt per invoice), so only near-misses could make a duplicate. It warns rather than refuses, because two real invoices can be one digit apart.
+- **The open and closed lists also check each receipt's status in the app,** so they stay right on a store whose status field isn't filterable yet (reading at most 5 pages there; Update store setup on Home makes it filterable).
+
 ## 2026-12-18: Import invoice is hidden
 
 - **The Import invoice page is taken out of the app's menu and the Home page, but its code stays.** The page still opens at `/app/import` for testing, and the core import rules (O1–O4) and their tests are unchanged. Why: since the Dec 16 receiving rework, receiving starts from an invoice opened by hand, so the page is no longer part of any daily flow. Its only remaining use, loading a distributor's invoice to record current costs, isn't needed yet. It comes back to the menu when a process needs it again (for example vendor-cost import or filling in missing costs).
