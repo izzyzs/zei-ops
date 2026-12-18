@@ -207,3 +207,16 @@ model CatalogItem {
   @@index([shop, sku], map: "catalog_item_sku")
   @@map("catalog_item")
 }
+
+// The go-live opening step's runs (build step 5b): the run's state, and its
+// large data (snapshot, offer costs, lot ids) saved apart.
+model OpeningRun {
+  id        String   @id
+  shop      String
+  state     String
+  data      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@index([shop, createdAt])
+}
