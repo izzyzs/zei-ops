@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16 # the runner's pg_dump is 16; the dump test needs a client at least as new as the server
+        image: postgres:17 # matches the runner's pg_dump (17): a newer pg_dump writes settings an older server can't restore
         env:
           POSTGRES_USER: zei
           POSTGRES_PASSWORD: zei

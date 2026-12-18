@@ -9,6 +9,12 @@ import { prismaSql } from "./prismaSql.server";
 
 const env = (k: string) => (process.env[k] ?? "").trim();
 
+/** The raw-query part of a Prisma transaction client (typed here so the SQLite-generated client also checks). */
+type Tx = {
+  $queryRawUnsafe(query: string, ...values: unknown[]): Promise<unknown>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
+};
+
 export type DumpReport = { key: string; bytes: number; sha256: string; at: string; fingerprintKey: string; fingerprint: Fingerprint };
 
 /** libpq settings from a connection URL, so the password is never on a command line. */
@@ -53,7 +59,7 @@ export async function dumpWithFingerprint(url: string): Promise<{ dump: Buffer; 
   const client = new PrismaClient({ datasourceUrl: url });
   try {
     return await client.$transaction(
-      async (tx) => {
+      async (tx: Tx) => {
         const [row] = (await tx.$queryRawUnsafe("SELECT pg_export_snapshot() AS snapshot")) as { snapshot: string }[];
         for (const s of FINGERPRINT_SETTINGS) await tx.$executeRawUnsafe(s.replace(/^SET /, "SET LOCAL "));
         const fingerprint = await databaseFingerprint(prismaSql(tx, true));
@@ -72,7 +78,7 @@ export async function fingerprintOf(url: string): Promise<Fingerprint> {
   const client = new PrismaClient({ datasourceUrl: url });
   try {
     return await client.$transaction(
-      async (tx) => {
+      async (tx: Tx) => {
         for (const s of FINGERPRINT_SETTINGS) await tx.$executeRawUnsafe(s.replace(/^SET /, "SET LOCAL "));
         return databaseFingerprint(prismaSql(tx, true));
       },
