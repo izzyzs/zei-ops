@@ -9,7 +9,7 @@ import type { AdminGraphql } from "./setup/runSetup";
 const acme: DistributorRecord = { id: "gid://shopify/Metaobject/1", handle: "acme-wholesale", name: "Acme Wholesale" };
 
 /** In-memory stand-in for the receipt and lot metaobject endpoints. */
-function fakeStore() {
+function fakeStore({ ignoreFilter = false } = {}) {
   const objects = new Map<string, { id: string; handle: string; fields: { key: string; value: string | null; reference?: unknown }[] }>();
   const calls: string[] = [];
   let n = 100;
@@ -34,8 +34,10 @@ function fakeStore() {
         return { metaobjectByHandle: o ? withRefs(o) : null };
       }
       case "Receipts": {
-        const status = vars.query.split(":")[1];
-        const nodes = [...objects.values()].filter((o) => o.fields.some((f) => f.key === "status" && f.value === status)).map(withRefs);
+        const status = ignoreFilter ? undefined : vars.query.split(":")[1];
+        const nodes = [...objects.values()]
+          .filter((o) => !status || o.fields.some((f) => f.key === "status" && f.value === status))
+          .map(withRefs);
         return { metaobjects: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
       }
       case "LotsForInvoice":
@@ -103,6 +105,15 @@ describe("receipt records", () => {
 
   it("lists receipts by status", async () => {
     const { graphql } = fakeStore();
+    const store = receiptStore(graphql, acme);
+    await store.upsertReceipt(acmeReceipt());
+    await store.upsertReceipt(acmeReceipt({ handle: "receipt-acme-wholesale-90001", invoiceNumber: "90001", status: "closed" }));
+    expect((await listReceipts(graphql, "open")).map((r) => r.handle)).toEqual(["receipt-acme-wholesale-88213"]);
+    expect((await listReceipts(graphql, "closed")).map((r) => r.handle)).toEqual(["receipt-acme-wholesale-90001"]);
+  });
+
+  it("lists receipts by status even when the store ignores the status filter", async () => {
+    const { graphql } = fakeStore({ ignoreFilter: true });
     const store = receiptStore(graphql, acme);
     await store.upsertReceipt(acmeReceipt());
     await store.upsertReceipt(acmeReceipt({ handle: "receipt-acme-wholesale-90001", invoiceNumber: "90001", status: "closed" }));
