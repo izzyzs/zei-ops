@@ -41,6 +41,7 @@ jobs:
           --health-cmd "pg_isready -U zei" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgresql://zei:zei@localhost:5432/zei
+      DIRECT_DATABASE_URL: postgresql://zei:zei@localhost:5432/zei
       ZEI_OPS_TEST_PG_URL: postgresql://zei:zei@localhost:5432/zei
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t zei-ops-app .
-      - run: docker run --rm zei-ops-app sh -c "pg_dump --version && node --version && npx prisma --version >/dev/null && echo ok"
+      - run: docker run --rm zei-ops-app sh -c "pg_dump --version && node --version && ls build/server/index.js && echo ok"
 
   invoice-extract:
     # E1-E3 contract tests and the template extractor, on a synthetic scan

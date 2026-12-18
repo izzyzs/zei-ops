@@ -18,7 +18,8 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 
 | Secret | What |
 | --- | --- |
-| `DATABASE_URL` | Set by `fly mpg attach` |
+| `DATABASE_URL` | Set by `fly mpg attach`. If it is a pooled (PgBouncer) address, add `?pgbouncer=true` |
+| `DIRECT_DATABASE_URL` | The database's direct address, for migrations on start. Defaults to `DATABASE_URL` |
 | `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET` | The hosted app's Shopify client ID and secret |
 | `ZEI_OPS_JOB_SECRET` | Shared with the schedule workflow; the job routes refuse every call without it |
 

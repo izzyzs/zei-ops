@@ -5,9 +5,10 @@ import { seeded } from "../../../core/src/testing/memory";
 import { sqlLedger, sqlSync, type Sql } from "../sqlLedger";
 
 /**
- * The SQL ledger tests, run on any database: SQLite in every test run, and
- * Postgres through Prisma when a test database is given (CI), so the SQL the
- * hosted app runs is tested on the database it runs on.
+ * A copy of the SQL ledger tests in ../sqlLedger.test.ts (which run on
+ * SQLite), for any database: CI runs it on Postgres through Prisma, so the
+ * SQL the hosted app runs is tested on the database it runs on. Keep the two
+ * in step; the invariant tests themselves stay in sqlLedger.test.ts.
  */
 
 const SHOP = "acme-dev.myshopify.com";

@@ -29,4 +29,6 @@ COPY --from=build /app/packages packages
 COPY --from=build /app/apps/shopify-admin apps/shopify-admin
 WORKDIR /app/apps/shopify-admin
 EXPOSE 3000
-CMD ["sh", "-c", "npx prisma migrate deploy --schema prisma/postgres/schema.prisma && npm run start"]
+# Migrations need a direct connection; the app may use a pooled one. Without
+# DIRECT_DATABASE_URL, both use DATABASE_URL.
+CMD ["sh", "-c", "export DIRECT_DATABASE_URL=${DIRECT_DATABASE_URL:-$DATABASE_URL} && npx prisma migrate deploy --schema prisma/postgres/schema.prisma && npm run start"]

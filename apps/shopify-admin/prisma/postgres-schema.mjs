@@ -19,7 +19,7 @@ const datasource = /datasource db \{[^}]*\}/;
 if (!datasource.test(source)) throw new Error("No datasource block in schema.prisma");
 const postgres =
   "// Generated from ../schema.prisma by ../postgres-schema.mjs. Do not edit by hand.\n\n" +
-  source.replace(datasource, 'datasource db {\n  provider = "postgresql"\n  url      = env("DATABASE_URL")\n}');
+  source.replace(datasource, 'datasource db {\n  provider = "postgresql"\n  url       = env("DATABASE_URL")\n  directUrl = env("DIRECT_DATABASE_URL")\n}');
 const target = join(here, "postgres", "schema.prisma");
 
 if (process.argv.includes("--check")) {
