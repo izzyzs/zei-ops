@@ -2,6 +2,11 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: opening step, part 1 (core plan)
+
+- **`planOpening` in core plans the go-live opening lots from a snapshot** (each product's on-hand and cost, plus its newest offer cost): one closed lot per product with stock, handle `opening-<item>`, at its on-hand count, with Shopify's cost, else the offer (estimate), else pending; and the ledger's opening event for each. It plans no stock change. For opening lots already written it plans no new lot, only their ledger events again (no-ops if recorded), so a re-run creates nothing new and a run that stopped between Shopify and the ledger still ends balanced (R7, L3). A product listed twice with different values makes it refuse the snapshot. Costs are rounded to the cent exactly; one that rounds to $0 counts as no cost. Why: the rules are the spec's (Dec 8); keeping them pure lets R7 be tested before the Shopify side exists.
+- **A pending opening lot takes the first delivery's cost through a recost event** keyed `first-delivery-<opening lot>`, with cost basis `first_delivery`, so it applies once (L3) and sales already taken from that lot are re-costed like any recost. It uses the delivery's entered cost (before freight is spread at Close). Why: the Dec 8 rule, reusing the ledger's existing recost path.
+
 ## 2026-12-18: backup and alert job routes (step 5b)
 
 - **`POST /jobs/backup` dumps the database to the bucket from inside the app** (`pg_dump` custom format, key by date and time, SHA-256 returned), and **`POST /jobs/export` returns every app metaobject as JSON** with a manifest; the deployment's backups workflow commits that to its private repo. Why: the database is only reachable from the host's private network, so the dump runs where the database is; the export needs no write access anywhere, so the app never holds a git token.
