@@ -1,0 +1,211 @@
+/**
+ * The go-live opening step on Shopify (R7): bulk queries that read the
+ * snapshot (every variant's on-hand at the store's location, its cost, its
+ * lot list), the newest offer cost per variant, and opening lots already
+ * written; and the lines for the bulk mutations that write the opening lots,
+ * add them to each variant's lot list, and set Cost per item where the lot's
+ * cost came from an offer. Nothing here changes stock: there is no inventory
+ * quantity mutation in this file.
+ */
+
+import { OPENING_STOCK_DISTRIBUTOR, type ExistingOpeningLot, type OpeningPlanItem, type OpeningSnapshotRow } from "@zei-ops/core";
+import { lotFields } from "./receiving";
+import { NAMESPACE } from "./setup/definitions";
+import type { AdminGraphql } from "./setup/runSetup";
+import type { DistributorRecord } from "./offers";
+
+const numericId = (gid: string) => gid.split("/").pop() ?? gid;
+const errors = (list: { message: string }[]) => list.map((e) => e.message).join("; ");
+
+// ---------------------------------------------------------------- reads (bulk queries)
+
+export function snapshotQuery(locationId: string): string {
+  return `{
+  productVariants {
+    edges {
+      node {
+        id
+        inventoryItem {
+          id
+          tracked
+          unitCost { amount }
+          inventoryLevel(locationId: ${JSON.stringify(locationId)}) { quantities(names: ["on_hand"]) { name quantity } }
+        }
+        lots: metafield(namespace: "${NAMESPACE}", key: "receiving_lots") { value }
+      }
+    }
+  }
+}`;
+}
+
+export interface SnapshotVariant extends OpeningSnapshotRow {
+  inventoryItemId: string;
+  lotIds: string[];
+}
+
+/** The snapshot query's result lines → one row per variant. */
+export function parseSnapshot(lines: any[]): SnapshotVariant[] {
+  return lines
+    .filter((l) => typeof l.id === "string" && l.id.includes("/ProductVariant/"))
+    .map((l) => {
+      const item = l.inventoryItem ?? {};
+      const level = item.inventoryLevel;
+      const onHand = item.tracked && level ? (level.quantities?.find((q: { name: string }) => q.name === "on_hand")?.quantity ?? null) : null;
+      return {
+        itemId: numericId(l.id),
+        inventoryItemId: item.id ?? "",
+        onHand: typeof onHand === "number" ? onHand : null,
+        shopifyCost: item.unitCost?.amount != null ? String(item.unitCost.amount) : null,
+        lotIds: l.lots?.value ? (JSON.parse(l.lots.value) as string[]) : [],
+      };
+    });
+}
+
+export const OFFERS_QUERY = `{
+  metaobjects(type: "supplier_offer") {
+    edges { node { id fields { key value } } }
+  }
+}`;
+
+/** Each variant's newest offer cost (by price date; active offers first). */
+export function newestOfferCosts(lines: any[]): Map<string, string> {
+  const best = new Map<string, { date: string; active: boolean; cost: string }>();
+  for (const l of lines) {
+    if (!Array.isArray(l.fields)) continue;
+    const f = new Map((l.fields as { key: string; value: string | null }[]).map((x) => [x.key, x.value]));
+    const variant = f.get("variant");
+    const raw = f.get("unit_cost");
+    if (!variant || !raw) continue;
+    const cost = String(JSON.parse(raw).amount);
+    const date = f.get("price_date") ?? "";
+    const active = (f.get("status") ?? "active") === "active";
+    const itemId = numericId(variant);
+    const cur = best.get(itemId);
+    if (!cur || Number(active) > Number(cur.active) || (active === cur.active && date > cur.date)) best.set(itemId, { date, active, cost });
+  }
+  return new Map([...best].map(([k, v]) => [k, v.cost]));
+}
+
+export const LOTS_QUERY = `{
+  metaobjects(type: "receiving_lot") {
+    edges { node { id handle fields { key value } } }
+  }
+}`;
+
+/** Opening lots already in the store, by handle, with their ids. */
+export function existingOpeningLots(lines: any[]): Map<string, ExistingOpeningLot & { id: string }> {
+  const out = new Map<string, ExistingOpeningLot & { id: string }>();
+  for (const l of lines) {
+    if (typeof l.handle !== "string" || !l.handle.startsWith("opening-") || !Array.isArray(l.fields)) continue;
+    const f = new Map((l.fields as { key: string; value: string | null }[]).map((x) => [x.key, x.value]));
+    if (f.get("source") !== "opening") continue;
+    const cost = f.get("unit_cost_paid");
+    out.set(l.handle, {
+      id: l.id,
+      quantityReceived: Number(f.get("quantity_received") ?? 0),
+      unitCost: cost ? Number(JSON.parse(cost).amount).toFixed(2) : null,
+      costBasis: (f.get("cost_basis") ?? "pending") as ExistingOpeningLot["costBasis"],
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the reserved distributor
+
+const UPSERT_DISTRIBUTOR = `#graphql
+  mutation EnsureOpeningDistributor($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
+    metaobjectUpsert(handle: $handle, metaobject: $metaobject) { metaobject { id handle } userErrors { field message } }
+  }`;
+
+export const OPENING_DISTRIBUTOR_NAME = "Unknown (opening stock)";
+
+/** The reserved distributor opening lots point to; upserted by handle, so safe to repeat. */
+export async function ensureOpeningDistributor(graphql: AdminGraphql): Promise<DistributorRecord> {
+  const r: any = (
+    await graphql(UPSERT_DISTRIBUTOR, {
+      handle: { type: "distributor", handle: OPENING_STOCK_DISTRIBUTOR },
+      metaobject: { fields: [{ key: "name", value: OPENING_DISTRIBUTOR_NAME }] },
+    })
+  ).metaobjectUpsert;
+  if (r.userErrors.length) throw new Error(errors(r.userErrors));
+  return { id: r.metaobject.id, handle: OPENING_STOCK_DISTRIBUTOR, name: OPENING_DISTRIBUTOR_NAME };
+}
+
+// ---------------------------------------------------------------- writes (bulk mutation lines)
+
+export const LOT_UPSERT_MUTATION = `mutation UpsertOpeningLot($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
+  metaobjectUpsert(handle: $handle, metaobject: $metaobject) { metaobject { id handle } userErrors { field message } }
+}`;
+
+export function lotUpsertLines(items: OpeningPlanItem[], distributor: DistributorRecord): object[] {
+  return items.map(({ lot }) => ({ handle: { type: "receiving_lot", handle: lot.handle }, metaobject: { fields: lotFields(lot, { distributor }) } }));
+}
+
+export interface BulkLineResult {
+  ids: Map<string, string>;
+  failed: { line: number; error: string }[];
+}
+
+/** The lot upsert job's result lines → lot id by handle, and the lines that failed. */
+export function parseLotUpsertResults(lines: any[]): BulkLineResult {
+  const ids = new Map<string, string>();
+  const failed: BulkLineResult["failed"] = [];
+  for (const l of lines) {
+    const r = l.data?.metaobjectUpsert;
+    if (r?.metaobject?.id) ids.set(r.metaobject.handle, r.metaobject.id);
+    const errs = [...(r?.userErrors ?? []), ...(l.errors ?? [])];
+    if (errs.length || !r?.metaobject) failed.push({ line: Number(l.__lineNumber ?? -1), error: errs.length ? errors(errs) : "no result" });
+  }
+  return { ids, failed };
+}
+
+export const LIST_SET_MUTATION = `mutation SetOpeningLotList($metafields: [MetafieldsSetInput!]!) {
+  metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message } }
+}`;
+
+/**
+ * Adds each opening lot to its variant's lot list, at the end (lists are
+ * newest first and the opening lot is the oldest). Variants whose list has it
+ * already get no line.
+ */
+export function variantListLines(snapshot: SnapshotVariant[], lotIdsByHandle: Map<string, string>): object[] {
+  const out: object[] = [];
+  for (const v of snapshot) {
+    const id = lotIdsByHandle.get(`opening-${v.itemId}`);
+    if (!id || v.lotIds.includes(id)) continue;
+    out.push({
+      metafields: [
+        { ownerId: `gid://shopify/ProductVariant/${v.itemId}`, namespace: NAMESPACE, key: "receiving_lots", type: "list.metaobject_reference", value: JSON.stringify([...v.lotIds, id]) },
+      ],
+    });
+  }
+  return out;
+}
+
+export const COST_MUTATION = `mutation SetOpeningCost($id: ID!, $input: InventoryItemInput!) {
+  inventoryItemUpdate(id: $id, input: $input) { inventoryItem { id } userErrors { field message } }
+}`;
+
+/**
+ * Cost per item for products whose opening lot cost came from an offer (they
+ * had none in Shopify): set to that estimate (decided Dec 10, L6). Products
+ * with Shopify's own cost already match their opening lot, and pending ones
+ * have no cost to write yet.
+ */
+export function costLines(items: OpeningPlanItem[], snapshot: SnapshotVariant[]): object[] {
+  const inv = new Map(snapshot.map((v) => [v.itemId, v.inventoryItemId]));
+  return items
+    .filter((i) => i.lot.costBasis === "offer" && i.lot.unitCostPaid && inv.get(i.lot.itemId))
+    .map((i) => ({ id: inv.get(i.lot.itemId), input: { cost: i.lot.unitCostPaid!.amount } }));
+}
+
+/** Any bulk job's result lines → the lines that failed (userErrors or GraphQL errors). */
+export function failedLines(lines: any[]): { line: number; error: string }[] {
+  const out: { line: number; error: string }[] = [];
+  for (const l of lines) {
+    const payload = l.data ? (Object.values(l.data)[0] as any) : null;
+    const errs = [...(payload?.userErrors ?? []), ...(l.errors ?? [])];
+    if (errs.length) out.push({ line: Number(l.__lineNumber ?? -1), error: errors(errs) });
+  }
+  return out;
+}
