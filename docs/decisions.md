@@ -2,6 +2,12 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: backup and alert job routes (step 5b)
+
+- **`POST /jobs/backup` dumps the database to the bucket from inside the app** (`pg_dump` custom format, key by date and time, SHA-256 returned), and **`POST /jobs/export` returns every app metaobject as JSON** with a manifest; the deployment's backups workflow commits that to its private repo. Why: the database is only reachable from the host's private network, so the dump runs where the database is; the export needs no write access anywhere, so the app never holds a git token.
+- **Entries and fields are sorted in the export**, so a night with no changes gives identical files and git shows only real changes.
+- **The nightly check's report to the dead-man's switch is sent from the job route only**, not from the Margins page's "Run the stock check now" button, so a manual run in the day can't stand in for a missed night. A report that can't be sent never fails the check.
+
 ## 2026-12-18: hosting setup (Fly, Postgres, schedule)
 
 - **The image is built from the repo root** (`Dockerfile`), with the workspace packages, and runs `prisma migrate deploy` on start. Why: the app imports the workspace packages, which the template's app-only Dockerfile can't see; migrating on start keeps the database in step with each deploy.
