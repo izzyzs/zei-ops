@@ -49,13 +49,20 @@ export function looksLikeSameInvoice(a: string, b: string): boolean {
 
 /**
  * The distributor's existing invoices that look like the one being typed,
- * leaving out the exact same invoice (that one simply opens again).
+ * leaving out the exact same invoice (that one simply opens again). Open
+ * invoices count when one keystroke apart; closed ones only when the same
+ * number typed differently, because consecutive invoices (last week's
+ * 1009334, this week's 1009335) are one keystroke apart by nature.
  */
-export function similarInvoices<T extends { handle: string; distributorHandle: string; invoiceNumber: string }>(
+export function similarInvoices<T extends { handle: string; distributorHandle: string; invoiceNumber: string; status: "open" | "closed" }>(
   typed: { handle: string; distributorHandle: string; invoiceNumber: string },
   existing: T[],
 ): T[] {
+  const key = invoiceKey(typed.invoiceNumber);
   return existing.filter(
-    (r) => r.distributorHandle === typed.distributorHandle && r.handle !== typed.handle && looksLikeSameInvoice(r.invoiceNumber, typed.invoiceNumber),
+    (r) =>
+      r.distributorHandle === typed.distributorHandle &&
+      r.handle !== typed.handle &&
+      (r.status === "open" ? looksLikeSameInvoice(r.invoiceNumber, typed.invoiceNumber) : !!key && invoiceKey(r.invoiceNumber) === key),
   );
 }

@@ -116,7 +116,8 @@ export default function OpenInvoice() {
     }
   }, [distributor, invoiceNumber]);
   const same = typedHandle ? existing.find((r) => r.handle === typedHandle) : undefined;
-  const alike = typedHandle ? similarInvoices({ handle: typedHandle, distributorHandle: distributor, invoiceNumber }, existing) : [];
+  // The exact same invoice just opens again, so look-alikes only matter for a new number.
+  const alike = typedHandle && !same ? similarInvoices({ handle: typedHandle, distributorHandle: distributor, invoiceNumber }, existing) : [];
   const busy = fetcher.state !== "idle";
   const error = fetcher.data && "error" in fetcher.data ? fetcher.data.error : null;
   const ready =

@@ -113,7 +113,8 @@ export async function getReceipt(graphql: AdminGraphql, handle: string): Promise
 /** Receipts with this status, most recently changed first. */
 export async function listReceipts(graphql: AdminGraphql, status: Receipt["status"], limit = 250): Promise<StoredReceipt[]> {
   const out: StoredReceipt[] = [];
-  for (let after: string | null = null; out.length < limit; ) {
+  // Without a working filter every receipt comes back; read at most 5 pages so a page load stays quick.
+  for (let after: string | null = null, pages = 0; out.length < limit && pages < 5; pages++) {
     const page: any = (await graphql(LIST, { query: `fields.status:${status}`, after })).metaobjects;
     for (const n of page.nodes) {
       const r = receiptFromFields(n.id, n.handle, n.fields);

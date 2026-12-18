@@ -30,10 +30,14 @@ describe("looksLikeSameInvoice", () => {
 });
 
 describe("similarInvoices", () => {
-  const r = (d: string, n: string) => ({ handle: receiptHandle(d, n), distributorHandle: d, invoiceNumber: n });
-  const existing = [r("acme-wholesale", "88213"), r("acme-wholesale", "90001"), r("northside-distributors", "88214")];
+  const r = (d: string, n: string, status: "open" | "closed" = "open") => ({ handle: receiptHandle(d, n), distributorHandle: d, invoiceNumber: n, status });
+  const existing = [r("acme-wholesale", "88213"), r("acme-wholesale", "90001"), r("northside-distributors", "88214"), r("acme-wholesale", "77100", "closed")];
   it("finds the distributor's look-alikes only", () => {
     expect(similarInvoices(r("acme-wholesale", "88214"), existing).map((x) => x.invoiceNumber)).toEqual(["88213"]);
+  });
+  it("checks closed invoices only for the same number typed differently, not the next number in sequence", () => {
+    expect(similarInvoices(r("acme-wholesale", "77101"), existing)).toEqual([]);
+    expect(similarInvoices(r("acme-wholesale", "INV 077100"), existing).map((x) => x.invoiceNumber)).toEqual(["77100"]);
   });
   it("leaves out the exact same invoice, which opens again", () => {
     expect(similarInvoices(r("acme-wholesale", "88213"), existing)).toEqual([]);
