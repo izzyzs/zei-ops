@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-18: Distributors page
+
+- **Distributors are added and edited on a Distributors page in the app** (Ismael asked for it). Since receiving starts from an invoice opened by hand, a new distributor needs no template or reader setup, only its record, and Content → Metaobjects was the only way to make one. The page lists distributors with Add and Edit for every `distributor` field. Why: adding a distributor should take a minute and no Admin know-how.
+- **A distributor's name is its products' Vendor, so Add offers the store's existing Vendor names** and allows a new one with a note. Names are unique ignoring case and spacing. Why: Quick add writes the name into Vendor and the cost import finds products by it, so a spelling that differs from the products' Vendor silently splits them.
+- **The handle is made once from the name and never changes; a rename warns** that products keep the old Vendor and past invoices keep their old label. Why: receipt, lot and offer handles start with the distributor's handle, so changing it would break the one-record-per-invoice rule.
+- **Delete only for a distributor nothing references yet** (no receipts, lots, offers or order plans), checked again just before deleting. Why: to undo a typo without ever leaving invoices or costs pointing at nothing. The reserved opening-stock distributor can't be changed on the page.
+
 ## 2026-12-18: hosting setup (Fly, Postgres, schedule)
 
 - **The image is built from the repo root** (`Dockerfile`), with the workspace packages, and runs `prisma migrate deploy` on start. Why: the app imports the workspace packages, which the template's app-only Dockerfile can't see; migrating on start keeps the database in step with each deploy.
