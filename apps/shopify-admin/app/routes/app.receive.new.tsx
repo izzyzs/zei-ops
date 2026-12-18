@@ -165,7 +165,7 @@ export default function OpenInvoice() {
           <s-banner tone="warning">Your Shopify sign-in didn't give a staff name, so an invoice can't be opened. Reload the app.</s-banner>
         ) : null}
         {!distributors.length ? (
-          <s-banner tone="warning">No distributors yet. Add one under Content → Metaobjects → Distributor, or import an invoice first.</s-banner>
+          <s-banner tone="warning">No distributors yet. Add one on the <s-link href="/app/distributors">Distributors</s-link> page first.</s-banner>
         ) : null}
         <form
           onSubmit={(e) => {

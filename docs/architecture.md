@@ -430,6 +430,19 @@ One page in the app, on the receiving desktop with the USB scanner. Anyone with 
 4. If the count changed in the meantime, Shopify refuses the change, nothing is saved, the entry is cancelled and the screen shows the new count to enter again. If Shopify doesn't answer, the entry stays pending and the list of recent changes offers Retry, which sends the same request under the same key (so it can't change stock twice) for up to 23 hours.
 5. Damaged and lost or stolen only remove units; only a recount can add units. A change can't leave less than 0 on hand. The page lists the latest changes with who, when, reason, note and status.
 
+## Distributors page
+
+> Added Dec 18. Distributors are set up in the app, not under Content → Metaobjects.
+
+One page in the app menu, **Distributors**. Anyone who can open the app can use it. It lists every `distributor` with its ordering pattern and interval, order minimum, website and notes.
+
+1. **Add distributor.** A form with the `distributor` fields: name (required), order minimum, ordering pattern, days between orders, website and notes. The name box offers the store's existing product Vendor names that aren't a distributor yet, because a distributor's name is also the Vendor on its products: Quick add sets it, and the cost import finds the distributor's products by it. A name that matches a Vendor except for case or spacing is saved with the Vendor's exact spelling. A name no product uses yet is allowed, with a note. Names are unique ignoring case and spacing, and two names that make the same handle count as the same. The handle is a slug of the name, made once; Add checks that it's free first, so it doesn't overwrite an existing distributor (upsert by handle; two people adding the same new name in the same moment would end with one record holding the second save).
+2. **Edit.** The same form, with the same name checks. Every field can be changed, and a cleared field is removed. Only the fields the person changed are written, so a save never undoes someone else's edit to another field. The handle never changes, even on a rename, because receipt, lot and offer handles start with it. A rename warns that products whose Vendor has the old name keep it (change them in Shopify too) and that past invoices keep their old label.
+3. **Delete** is offered only for a distributor nothing references yet (no receipts, lots, offers or order plans), after a second click, to undo a typo. The app looks again just before deleting and refuses if anything references it by then.
+4. The reserved opening-stock distributor (`unknown-opening-stock`) is listed but can't be added, edited or deleted here.
+
+The page writes only `distributor` metaobjects. It never changes products, stock or costs.
+
 ## Staff request form
 
 Staff log out-of-stock and not-carried customer requests as they happen. It should take under 15 seconds.
