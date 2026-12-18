@@ -44,7 +44,7 @@ describe("R7: the opening step", () => {
         expect(event).toMatchObject({ kind: "opening", key: lot.handle, quantity: row.onHand });
       }
       // The plan is lots and ledger events only: nothing in it can change stock.
-      expect(Object.keys(plan).sort()).toEqual(["items", "summary"]);
+      expect(Object.keys(plan).sort()).toEqual(["items", "resumeEvents", "summary"]);
       expect(plan.items.every((i) => Object.keys(i).sort().join() === "estimated,event,lot")).toBe(true);
       const withStock = rows.filter((r) => r.onHand !== null && r.onHand > 0).length;
       expect(plan.summary.lotsPlanned).toBe(withStock);
@@ -54,10 +54,14 @@ describe("R7: the opening step", () => {
   it("a re-run, or a run after one that stopped part way, plans nothing new for products already opened", () => {
     const rows = randomSnapshot(7);
     const first = planOpening(rows, GO_LIVE, at);
-    const half = new Set(first.items.slice(0, Math.floor(first.items.length / 2)).map((i) => i.lot.handle));
+    const written = (items: typeof first.items) =>
+      new Map(items.map((i) => [i.lot.handle, { quantityReceived: i.lot.quantityReceived, unitCost: i.lot.unitCostPaid?.amount ?? null, costBasis: i.lot.costBasis }]));
+    const half = written(first.items.slice(0, Math.floor(first.items.length / 2)));
     const resumed = planOpening(rows, GO_LIVE, at, half);
     expect(resumed.items.map((i) => i.lot.handle)).toEqual(first.items.filter((i) => !half.has(i.lot.handle)).map((i) => i.lot.handle));
-    const all = new Set(first.items.map((i) => i.lot.handle));
+    // The written half still gets its ledger events, in case the run stopped before recording them.
+    expect(resumed.resumeEvents).toEqual(first.items.slice(0, half.size).map((i) => i.event));
+    const all = written(first.items);
     expect(planOpening(rows, GO_LIVE, at, all).items).toEqual([]);
     expect(planOpening(rows, GO_LIVE, at, all).summary.alreadyOpened).toBe(first.items.length);
   });
@@ -84,6 +88,21 @@ describe("R7: the opening step", () => {
     expect(plan.summary).toMatchObject({ products: 4, withStock: 1, skippedNoStock: 2, skippedUntracked: 1, units: 2 });
   });
 
+  it("a run that stopped after writing lots but before the ledger still ends with the right balances", async () => {
+    const rows = randomSnapshot(11, 40);
+    const first = planOpening(rows, GO_LIVE, at);
+    const repo = new MemoryLedgerRepo();
+    for (const { event } of first.items.slice(0, 5)) await recordEvent(repo, event); // ledger got only 5 before the stop
+    const writtenLots = new Map(first.items.map((i) => [i.lot.handle, { quantityReceived: i.lot.quantityReceived, unitCost: i.lot.unitCostPaid?.amount ?? null, costBasis: i.lot.costBasis }]));
+    const resumed = planOpening(rows, GO_LIVE, at, writtenLots);
+    for (const e of resumed.resumeEvents) await recordEvent(repo, e);
+    for (const { lot } of first.items) expect(ledgerUnits((await repo.load(lot.itemId))!)).toBe(lot.quantityReceived);
+  });
+
+  it("refuses a product listed twice with different values", () => {
+    expect(() => planOpening([{ itemId: "1", onHand: null }, { itemId: "1", onHand: 3 }], GO_LIVE, at)).toThrow(/twice/);
+  });
+
   it("refuses a go-live date that isn't YYYY-MM-DD", () => {
     expect(() => planOpening([], "12/20/2026", at)).toThrow(/YYYY-MM-DD/);
   });
@@ -95,6 +114,8 @@ describe("opening lot cost (decided Dec 8)", () => {
     expect(openingCost({ shopifyCost: "0.00", newestOfferCost: "3.00" })).toEqual({ cost: "3.00", basis: "offer" });
     expect(openingCost({ shopifyCost: null, newestOfferCost: null })).toEqual({ cost: null, basis: "pending" });
     expect(openingCost({ shopifyCost: "abc", newestOfferCost: "0" })).toEqual({ cost: null, basis: "pending" });
+    // Below half a cent rounds to $0, which is no cost: fall through to the offer.
+    expect(openingCost({ shopifyCost: "0.004", newestOfferCost: "1.239" })).toEqual({ cost: "1.24", basis: "offer" });
   });
 
   it("marks offer and pending costs as estimated, and leaves unit cost empty only when pending (R5)", () => {

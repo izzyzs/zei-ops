@@ -8,7 +8,7 @@
  */
 
 import type { LedgerEvent } from "./ledger";
-import { toMicros } from "./money";
+import { fromMicros, toMicros } from "./money";
 import type { CostBasis, ReceivingLot } from "./types";
 
 /** The reserved distributor of opening lots. */
@@ -35,8 +35,21 @@ export interface OpeningPlanItem {
   estimated: boolean;
 }
 
+/** An opening lot already written to the store (a re-run, or a run that stopped part way). */
+export interface ExistingOpeningLot {
+  quantityReceived: number;
+  unitCost: string | null;
+  costBasis: CostBasis;
+}
+
 export interface OpeningPlan {
   items: OpeningPlanItem[];
+  /**
+   * Ledger events for opening lots already written: recording them again is
+   * a no-op if the ledger has them (L3), and starts the balance if a run
+   * stopped between writing the lot and recording its event.
+   */
+  resumeEvents: Extract<LedgerEvent, { kind: "opening" }>[];
   summary: {
     products: number;
     withStock: number;
@@ -53,7 +66,8 @@ const usableCost = (c: string | null | undefined): string | null => {
   if (c === null || c === undefined) return null;
   const t = c.trim();
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
-  return toMicros(t) > 0n ? Number(t).toFixed(2) : null;
+  const cents = fromMicros(toMicros(t), 2); // rounded to the cent, exactly
+  return toMicros(cents) > 0n ? cents : null;
 };
 
 /** The opening lot's cost: Shopify's cost, else the newest offer (estimate), else pending. */
@@ -66,11 +80,17 @@ export function openingCost(row: Pick<OpeningSnapshotRow, "shopifyCost" | "newes
 }
 
 /**
- * Plans the opening step. `existing` holds the handles of opening lots already
- * written (a re-run, or a run that stopped part way): those products get
- * nothing new. A product appearing twice in the snapshot is planned once.
+ * Plans the opening step. `existing` holds the opening lots already written,
+ * by handle: those products get no new lot, only a resume event (R7). A
+ * product listed twice with the same values is planned once; listed twice
+ * with different values, the snapshot is refused.
  */
-export function planOpening(rows: OpeningSnapshotRow[], goLiveDate: string, at: string, existing: ReadonlySet<string> = new Set()): OpeningPlan {
+export function planOpening(
+  rows: OpeningSnapshotRow[],
+  goLiveDate: string,
+  at: string,
+  existing: ReadonlyMap<string, ExistingOpeningLot> = new Map(),
+): OpeningPlan {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(goLiveDate)) throw new Error(`Go-live date must be YYYY-MM-DD: ${goLiveDate}`);
   const summary: OpeningPlan["summary"] = {
     products: 0,
@@ -83,10 +103,16 @@ export function planOpening(rows: OpeningSnapshotRow[], goLiveDate: string, at: 
     skippedUntracked: 0,
   };
   const items: OpeningPlanItem[] = [];
-  const seen = new Set<string>();
+  const resumeEvents: OpeningPlan["resumeEvents"] = [];
+  const seen = new Map<string, string>();
   for (const row of rows) {
-    if (seen.has(row.itemId)) continue;
-    seen.add(row.itemId);
+    const sig = JSON.stringify([row.onHand, row.shopifyCost ?? null, row.newestOfferCost ?? null]);
+    const before = seen.get(row.itemId);
+    if (before !== undefined) {
+      if (before !== sig) throw new Error(`Product ${row.itemId} is in the snapshot twice with different values`);
+      continue;
+    }
+    seen.set(row.itemId, sig);
     summary.products++;
     if (row.onHand === null) {
       summary.skippedUntracked++;
@@ -98,8 +124,20 @@ export function planOpening(rows: OpeningSnapshotRow[], goLiveDate: string, at: 
     }
     summary.withStock++;
     const handle = openingLotHandle(row.itemId);
-    if (existing.has(handle)) {
+    const written = existing.get(handle);
+    if (written) {
       summary.alreadyOpened++;
+      resumeEvents.push({
+        kind: "opening",
+        key: handle,
+        itemId: row.itemId,
+        lotHandle: handle,
+        quantity: written.quantityReceived,
+        unitCost: written.unitCost,
+        costBasis: written.costBasis,
+        dateReceived: goLiveDate,
+        at,
+      });
       continue;
     }
     const { cost, basis } = openingCost(row);
@@ -124,7 +162,7 @@ export function planOpening(rows: OpeningSnapshotRow[], goLiveDate: string, at: 
     summary.units += row.onHand;
     summary.byCostBasis[basis]++;
   }
-  return { items, summary };
+  return { items, resumeEvents, summary };
 }
 
 /**
