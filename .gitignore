@@ -174,3 +174,8 @@ __pycache__/
 
 # Obsidian Config Directory
 *.obsidian/
+# Playwright
+test-results/
+playwright-report/
+e2e/.env
+e2e/.created/
