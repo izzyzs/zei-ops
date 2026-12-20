@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 /**
@@ -11,7 +12,8 @@ import { defineConfig, devices } from "@playwright/test";
  * app that is already running.
  */
 // A git-ignored e2e/.env, when run by hand.
-if (existsSync(new URL("./.env", import.meta.url))) process.loadEnvFile(new URL("./.env", import.meta.url));
+const envFile = join(__dirname, ".env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
 // One name for this run's records, set once here so every worker shares it.
 process.env.E2E_RUN_ID ||= new Date().toISOString().replace(/\D/g, "").slice(2, 14);
 
