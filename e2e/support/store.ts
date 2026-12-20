@@ -216,7 +216,8 @@ export async function adjustInShopify(product: TestProduct, delta: number): Prom
         name: "available",
         reason: "correction",
         referenceDocumentUri: `logistics://e2e/direct/${env.runId()}`,
-        changes: [{ inventoryItemId: product.inventoryItemId, locationId, delta }],
+        // Required since 2026-04; null skips the compare (a test product nobody else touches).
+        changes: [{ inventoryItemId: product.inventoryItemId, locationId, delta, changeFromQuantity: null }],
       },
     },
   );

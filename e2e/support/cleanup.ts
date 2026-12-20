@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { gql } from "./admin-api";
 import { env } from "./env";
 
@@ -11,8 +11,9 @@ import { env } from "./env";
  */
 type Made = { kind: "product"; id: string; itemId: string } | { kind: "receipt"; id: string } | { kind: "metaobject"; id: string };
 
-const dir = fileURLToPath(new URL("../.created/", import.meta.url));
-const file = () => `${dir}${env.runId()}.jsonl`;
+// Playwright loads these files as CommonJS, so __dirname is there (import.meta isn't).
+const dir = join(__dirname, "..", ".created");
+const file = () => join(dir, `${env.runId()}.jsonl`);
 
 export function track(made: Made): void {
   mkdirSync(dir, { recursive: true });
@@ -52,6 +53,7 @@ export async function cleanUp(distributorHandle: string): Promise<string[]> {
   if (process.env.E2E_KEEP === "1") return ["E2E_KEEP=1: kept everything"];
   const made = readMade();
   const notes: string[] = [];
+  if (!made.length) return notes;
   // Search lags new records: give the last test's lots and counts time to be indexed.
   await new Promise((r) => setTimeout(r, 15_000));
   const del = async (id: string, what: string) => {
