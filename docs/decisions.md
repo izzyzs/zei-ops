@@ -346,6 +346,5 @@ Also decided Dec 15, from a discussion on how much checking the build needs:
 ## Open
 
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
-- Which cost the next invoice pre-fills. Close updates the distributor's offer to the landed unit cost (freight spread in), and the next invoice's cost box starts from that offer, so accepting it and typing freight at Close counts freight twice. The app does what `architecture.md` says; whether and how to change it isn't decided (found in the Dec 19–20 hand tests).
 - What a pending opening lot takes when the product's first delivery is free goods. As built, it takes $0 for good, so every unit from before go-live would show no cost (found in a docs review, Dec 22).
 - How a receiving count still pending after 24 hours is resolved (Shopify no longer recognizes its idempotency key), for example a person checks the stock history and marks it posted or cancelled. Retry refuses it for now (Dec 16).
