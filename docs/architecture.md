@@ -1,8 +1,8 @@
 # Architecture
 
-zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, four app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins** and **Build order**) and a staff request form. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins**, **Distributors**, **Request form** setup and, still to build, **Build order**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
 
-Phase 1 includes receiving from the imported invoice and FIFO margins. Order plans never pre-fill receipts: receiving always starts from the invoice that actually arrived.
+Phase 1 includes receiving into an invoice opened by hand (since Dec 16; nothing is read from the invoice to pre-fill it) and FIFO margins. Order plans never pre-fill receipts: receiving always starts from the invoice that actually arrived.
 
 ## Architecture
 
@@ -14,6 +14,7 @@ Admin users with Products access (Shopify Admin on desktop)
          ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, new products (Quick add), ledger
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
          ├─ Margins        ──reads───> Shopify revenue + ledger cost
+         ├─ Distributors   ──writes──> distributor records only
          └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
 All staff (phones) ──> Request form (its own page and sign-in, outside Admin)
    ──writes──> customer_request and its photo only; shows no saved requests back
@@ -39,8 +40,8 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | `packages/ledger-postgres` | Implements `LedgerStore` with Postgres: lot balances, ledger entries, the sync bookmark and check runs | No | No | Later |
 | `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
-| `apps/shopify-admin` | The embedded Receive stock and Build order screens (Shopify CLI app) | Yes | No | No |
-| `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (free templates now, AI model later) | No | No | First |
+| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Margins, Distributors, Request form setup, and later Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
+| `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (AI reading, and an optional free template reader). Runs locally, not deployed | No | No | First |
 | Deployment repo (separate, private, one per store) | Store config: distributor templates, thresholds, store IDs and deployment settings | Yes | Yes | No |
 
 **Interfaces the core defines** (each adapter implements them):
@@ -259,11 +260,11 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 | 4a | `metaobjectUpdate` (receiving_lot) | Sets `quantity_received` to the sum of the lot's posted counts (R5) |
 | 4b | Ledger, then `inventoryItemUpdate` if needed | Marks the step 2a entries confirmed. If the product had no units left before this count, sets Shopify's "Cost per item" to this lot's cost |
 | 5 | `metaobjectUpsert` (supplier_offer, by handle), then `metafieldsSet` (variant) | Upserts the distributor's offer with the lot's cost and the invoice date, unless the offer has a newer `price_date` (O2); adds the offer and the lot to the variant's lists if they're missing |
-| 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this lot's cost and `cost_basis` to first_delivery, in Shopify and in the ledger's lot balance |
+| 6 | `metaobjectUpdate` (opening lot), only if the variant's opening lot has `cost_basis` pending | Sets its `unit_cost_paid` to this delivery's entered cost, before Close spreads freight (confirmed Dec 19), and `cost_basis` to first_delivery, in Shopify and in the ledger's lot balance |
 
 **What Quick add does before the count:** looks the barcode up again; if no product has it, calls `productSet` as an upsert by a handle made from the title and the barcode (`{title slug}-{barcode}`): title, vendor = the distributor's name, status active, tags, one variant with the barcode, SKU = barcode, retail price, cost, inventory tracked and stocked at the receiving location with quantity 0. Then it publishes the product to the sales channels named in deployment config (`ZEI_OPS_PUBLICATIONS`, names or ids, e.g. "Online Store,Point of Sale"; none if empty), which needs the `read_publications` and `write_publications` scopes. A retry looks the barcode up again and also reads the product by that handle directly, since Shopify's search can lag a new product by a moment, so it finds the product the first try made and never creates a second one (N1). A handle already held by a product with another barcode is refused, never overwritten. Stock is added only by the count that follows (R2). (Changed Dec 17 from `productCreate`, which has no retry-safe form.)
 
-**What Close does:** computes each lot's `unit_cost_paid` = `entered_cost` × (1 + (freight − invoice discount) ÷ invoice subtotal), where the subtotal is the sum of cost × units received over the invoice's lots; writes it to each lot; updates each lot's distributor offer to that unit cost unless the offer has a newer price date (O2); re-costs any ledger entries already taken from those lots and updates Shopify's "Cost per item" where L6 needs it; then sets the receipt's `freight`, `invoice_discount`, `closed_by`, `closed_at` and status closed. Each step sets values, so a failed Close is simply pressed again. Close on a closed invoice with other freight or discount writes the new values, spreads them again and logs the values replaced; with the same values it changes nothing. Reopen sets the receipt's and its lots' status to open and logs who and when; it changes no cost and no stock until someone counts or changes a cost.
+**What Close does:** computes each lot's `unit_cost_paid` = `entered_cost` × (1 + (freight − invoice discount) ÷ invoice subtotal), where the subtotal is the sum of cost × units received over the invoice's lots (a $0 free-goods lot adds nothing and takes no freight); writes it to each lot; updates each lot's distributor offer to that unit cost unless the offer has a newer price date (O2) or the lot's cost is $0; re-costs any ledger entries already taken from those lots and updates Shopify's "Cost per item" where L6 needs it; then sets the receipt's `freight`, `invoice_discount`, `closed_by`, `closed_at` and status closed. Each step sets values, so a failed Close is simply pressed again. Close on a closed invoice with other freight or discount writes the new values, spreads them again and logs the values replaced; with the same values it changes nothing. Reopen sets the receipt's and its lots' status to open and logs who and when; it changes no cost and no stock until someone counts or changes a cost.
 
 **What an edit to a closed invoice adds:** after a count or correction is posted (steps 1–4b), it is written to the receipt's history with the lot's units before and after (keyed by the count handle, so a retry doesn't log it twice); after a cost change, the change is logged as on an open invoice. Then every lot's `unit_cost_paid` is set again from the receipt's freight and discount, and the offers follow (step 5). All of these set values, so Retry repeats them safely.
 
@@ -369,18 +370,18 @@ The tables are plain SQL that SQLite (local) and Postgres (hosted) both accept. 
 | Sale | Shopify order, read by the bookmark pull (webhooks only make it faster) | Units are taken from the oldest lot with units left. A sale that spans two lots gets one entry per lot |
 | Return or cancellation with restock | Shopify refund or cancellation | Units go back to the lot the sale took them from |
 | Delivery counted | Receive stock (this app) | A lot balance at the product's first count on an invoice, then a receive entry per count; a correction count is a negative receive entry with its own key. Close re-costs the lot with freight spread in |
-| Shelf count at receiving | Receive stock (this app) | An adjust entry: a decrease comes from the oldest lot, an increase goes into the newest lot |
-| Damaged, lost, stolen or recounted | Adjust stock screen (this app) | An adjust entry with its reason, taken from the oldest lot or added to the newest lot |
-| Count edited directly in Admin or POS | Nightly check | An unexplained entry: an increase goes into the newest lot, a decrease goes into the damaged/stolen catch-all from the oldest lot |
+| Shelf count at receiving | Receive stock (this app) | An adjust entry: a decrease comes from the oldest lot; an increase refills lots newest first, up to what each received, and the rest is held with no cost |
+| Damaged, lost, stolen or recounted | Adjust stock screen (this app) | An adjust entry with its reason: a decrease comes from the oldest lot; an increase refills lots newest first, up to what each received, and the rest is held with no cost |
+| Count edited directly in Admin or POS | Nightly check | An unexplained entry: a decrease goes into the damaged/stolen catch-all from the oldest lot; an increase refills lots newest first, up to what each received, and the rest is held with no cost |
 
-If units appear for a product that has no lot at all, they are held with no cost and flagged on the Margins page until a delivery gives them one.
+Units that don't fit in any lot are held with no cost and flagged on the Margins page: every unit of a product that has no lot at all, or an increase beyond what its lots received, because a lot never holds more than it received (L4). Sales and decreases take these units first; a sale's are costed at the oldest lot's cost and flagged as an estimate.
 
 **Writes to two places.** Receive stock and Adjust stock change both Shopify and the ledger, in this order: (1) save the ledger entry as pending, with a unique key; (2) change Shopify's count with `inventoryAdjustQuantities` using the same key as its `@idempotent` key; (3) mark the entry confirmed. A pending entry counts toward nothing and is retried or cancelled, so the ledger never claims a change Shopify didn't make, and a retry can never apply a change twice. Shopify's own notice of that change arrives later and adds nothing, because the totals already agree.
 
 **Keeping it in sync**
 
-- **Bookmark pull.** The app asks Shopify for every order and refund updated since its bookmark, applies them, then moves the bookmark forward. It runs whenever the app is awake (each webhook wakes it) and at least hourly from a scheduled machine. Each order line and refund line is applied once (keyed by its Shopify ID), so webhooks, pulls and retries can overlap safely. Webhooks (`orders/updated`, `orders/cancelled`, `refunds/create`) only make it faster: each one starts the pull and the pull reads the orders itself. The first pull marks when the ledger's sales start; nothing from before is imported. A scheduler outside the app calls `POST /jobs/pull` and `POST /jobs/nightly` with `Authorization: Bearer $ZEI_OPS_JOB_SECRET` and the shop in the body.
-- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads the on-hand count of every product the ledger knows (100 at a time; a one-pass bulk query over the whole catalog comes with go-live's opening lots, when every stocked product is known), compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`. If it finds any mismatch, or doesn't run, it alerts the owner named in deployment config.
+- **Bookmark pull.** The app asks Shopify for every order and refund updated since its bookmark, applies them, then moves the bookmark forward. It runs whenever the app is awake (each webhook wakes it) and at least hourly on a schedule (GitHub Actions in the deployment repo calls the app's job route). Each order line and refund line is applied once (keyed by its Shopify ID), so webhooks, pulls and retries can overlap safely. Webhooks (`orders/updated`, `orders/cancelled`, `refunds/create`) only make it faster: each one starts the pull and the pull reads the orders itself. The first pull marks when the ledger's sales start; nothing from before is imported. A scheduler outside the app calls `POST /jobs/pull` and `POST /jobs/nightly` with `Authorization: Bearer $ZEI_OPS_JOB_SECRET` and the shop in the body.
+- **Nightly check,** after the store closes (time set in config). It first runs the bookmark pull, so a missed sale is never mistaken for a loss. Then it reads the on-hand count of every product the ledger knows (100 at a time), compares each with the ledger, and books any difference as unexplained. Each run is saved in `check_run`. If it finds any mismatch, or doesn't run, it alerts the owner named in deployment config.
 - **Rebuild.** Lots, orders and refunds stay in Shopify, and adjustment reasons are kept in the ledger, so the ledger can be rebuilt from go-live and come out the same (invariant L5). The database is still backed up, because the adjustment reasons live only there (see Backups and go-live checks).
 
 **Cost per item in Shopify.** The app keeps each product's "Cost per item" equal to the unit cost of its oldest lot with units left. It writes it only when that changes: when a lot runs out, or when a delivery arrives for a product that had none left (`inventoryItemUpdate`). Shopify saves the cost on every sale, so its own profit report stays close to FIFO. The two differ only when a sale spans two lots, or in the short gap before the update. At go-live this also gives products with no cost the estimated cost of their opening lot, flagged as an estimate.
@@ -453,14 +454,14 @@ Staff log out-of-stock and not-carried customer requests as they happen. It shou
 The form is meant for all staff on their phones, and the embedded app only reaches people with Admin access. So the form is its own page, served by the same hosted app outside Shopify Admin, with its own light sign-in. It is not a POS extension: a store may run POS on only one or two devices, and requests come up on the floor.
 
 - A QR code posted in a staff area opens the page. The code's address carries a secret, so it can't be guessed.
-- The first time on a phone, the person picks their name and enters a short PIN. The phone is then remembered for a few months (exact length set at build), so sign-in happens once per phone, not once per request.
+- The first time on a phone, the person picks their name and enters a PIN of 4 to 8 digits. The phone is then remembered for 120 days, so sign-in happens once per phone, not once per request.
 - The staff list and PINs live in the app's database. PINs are stored hashed. A name can be switched off, and a new QR code replaces a leaked one.
 - The sign-in can stay this light because the form is **add-only**: it saves new requests and never shows saved requests or customer contacts back (invariant Q3).
 
 **Finding the product**
 
 - One box at the top: type (name, brand, barcode) or scan the barcode with the phone's camera. Camera scanning is for this form only; receiving stays on the desktop USB scanner.
-- Search runs on the app's own copy of the catalog (name, brand, barcode, variant) in its database, not on Shopify for every keystroke. The copy is refreshed by product webhooks and checked nightly.
+- Search runs on the app's own copy of the catalog (name, brand, barcode, variant) in its database, not on Shopify for every keystroke. The copy is refreshed by product webhooks and fully each night by its own job (`/jobs/catalog`).
 - Picking a product saves the request against that product, with a count and an optional customer contact.
 
 **Items not in the catalog**

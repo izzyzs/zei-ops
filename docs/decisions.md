@@ -2,6 +2,11 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-20: hand tests and browser tests on the dev store
+
+- **The receiving, stock and Margins flows were hand-tested on a development store Dec 19–20, and all 18 browser tests pass** (PR 56). Not tested by hand: a barcode shared by two products, a dropped network during a save, the scheduled job routes, and the request form on a phone.
+- **`architecture.md` now matches the Dec 17 rule for increases** (refill lots newest first, up to what each received, the rest held with no cost). It still said "into the newest lot", which L4 doesn't allow. The code was already right; corrected Dec 22 with the rest of the docs.
+
 ## 2026-12-18: staff request form, part 2 (sign-in, staff list, catalog copy)
 
 - **The staff list and QR code are managed on a Request form page inside Admin.** Why: only people with Admin access should add staff or reprint the code, and Admin already signs them in. (This settles "where the staff list is managed".)
@@ -341,4 +346,5 @@ Also decided Dec 15, from a discussion on how much checking the build needs:
 ## Open
 
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
+- What a pending opening lot takes when the product's first delivery is free goods. As built, it takes $0 for good, so every unit from before go-live would show no cost (found in a docs review, Dec 22).
 - How a receiving count still pending after 24 hours is resolved (Shopify no longer recognizes its idempotency key), for example a person checks the stock history and marks it posted or cancelled. Retry refuses it for now (Dec 16).
