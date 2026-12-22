@@ -268,13 +268,3 @@ export function planReopen(
     changed: true,
   };
 }
-
-/**
- * The cost to save with a count (flow step 3). The Receive product panel's
- * cost box always starts empty, so the cost comes from the paper (decided
- * Dec 22). Left empty, it keeps the cost already typed for the product on this
- * invoice; with none typed yet it is undefined, and the panel asks for it.
- */
-export function countCost(typed: string, lotCost?: string): string | undefined {
-  return typed.trim() || lotCost;
-}

@@ -8,7 +8,6 @@ import {
   quantityReceived,
   shelfAdjustment,
   spreadUnitCost,
-  countCost,
 } from "./receiving";
 import { acmeReceipt } from "./testing/receiptFixture";
 import type { ReceivingCount, ReceivingLot } from "./types";
@@ -184,17 +183,5 @@ describe("Reopen plan", () => {
   it("on an open receipt only puts right lots left closed", () => {
     const plan = planReopen(acmeReceipt(), [lot()], { by: "Cy", at: "t" });
     expect(plan).toMatchObject({ changed: false, lots: [] });
-  });
-});
-
-describe("cost saved with a count", () => {
-  it("is what was typed, even over the cost already on this invoice", () => {
-    expect(countCost("2.50")).toBe("2.50");
-    expect(countCost(" 2.60 ", "2.50")).toBe("2.60");
-    expect(countCost("0", "2.50")).toBe("0");
-  });
-  it("left empty, keeps this invoice's cost, and is missing when none was typed yet", () => {
-    expect(countCost("", "2.50")).toBe("2.50");
-    expect(countCost("  ")).toBeUndefined();
   });
 });

@@ -3,7 +3,7 @@ import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "re
 import { useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { countCost, similarTags, tagKey, type HistoryEntry, type ReceivingCount, type ReceivingLot, type TagPick } from "@zei-ops/core";
+import { similarTags, tagKey, type HistoryEntry, type ReceivingCount, type ReceivingLot, type TagPick } from "@zei-ops/core";
 import { receivingLocation, stockLevels, variantTitles, type ReceivingProduct } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, assertWritableStore, receivingConfig, staffName } from "../zei.server";
@@ -516,14 +516,15 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
     if (blocked) return;
     const n = Number(qty);
     if (qty.trim() === "" || !Number.isInteger(n) || n <= 0) return setError("Type how many are in this box: a whole number above 0.");
-    const c = price(countCost(cost, lotCost) ?? "");
-    if (!c) return setError("Type the cost per unit from the invoice line, like 2.50.");
+    // Left empty, no cost is sent and the lot keeps the one it has when this is saved, even if someone changed it since.
+    const c = cost.trim() === "" && lotCost ? undefined : price(cost);
+    if (c === null) return setError("Type the cost per unit from the invoice line, like 2.50.");
     let shelfCount: number | undefined;
     if (firstCount && shelf.trim() !== "") {
       shelfCount = Number(shelf);
       if (!Number.isInteger(shelfCount) || shelfCount < 0) return setError("A shelf count is a whole number, 0 or more.");
     }
-    const costNote = lot?.enteredCost && lot.enteredCost.amount !== c ? `, cost ${lot.enteredCost.amount} → ${c}` : "";
+    const costNote = c && lotCost && lotCost !== c ? `, cost ${lotCost} → ${c}` : "";
     onSend(`+${n} ${product.title}${costNote}${shelfCount !== undefined ? `, shelf ${shelfCount}` : ""}`, {
       intent: "count",
       id: newId(),
@@ -572,7 +573,7 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
           <label style={{ display: "flex", flexDirection: "column", gap: 2 }} title="Free goods (no charge on the invoice): type 0. A $0 cost never changes this distributor's offer.">
             Cost per unit ($)
             <input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} onKeyDown={enterSaves(save)} style={{ width: 100, fontSize: 16 }} />
-            <span style={small}>{lotCost ? `leave empty to keep $${lotCost}, typed on this invoice` : "from the invoice line"}</span>
+            <span style={small}>{lotCost ? `leave empty to keep this invoice's cost ($${lotCost})` : "from the invoice line"}</span>
           </label>
           {firstCount ? (
             <label style={{ display: "flex", flexDirection: "column", gap: 2 }} title="Optional. What is on the shelf now, before this delivery. If it differs from Shopify, on-hand is corrected first.">
