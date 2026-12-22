@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-22: scanning a just-created product
+
+- **When a scanned code isn't found, the app searches once more by SKU alone** (Receive stock, Adjust stock and Quick add's check before it creates a product). Why: measured on the development store, Shopify's barcode search was unreliable for 6 to 20 seconds after a product was created, found one moment and missed the next, while a search by SKU alone found it right away in all 7 tries. This broke the nightly browser test on Dec 21 and 22. It helps only products whose SKU is their barcode, which Quick add always sets. A code nobody has costs one more search.
+
 ## 2026-12-20: hand tests and browser tests on the dev store
 
 - **The receiving, stock and Margins flows were hand-tested on a development store Dec 19–20, and all 18 browser tests pass** (PR 56). Not tested by hand: a barcode shared by two products, a dropped network during a save, the scheduled job routes, and the request form on a phone.

@@ -555,11 +555,22 @@ const CODES = `#graphql
 const barcodesOf = (n: { barcodes?: { nodes: { value: string }[] } }) => (n.barcodes?.nodes ?? []).map((b) => b.value).filter(Boolean);
 const escape = (code: string) => code.replace(/["\\]/g, "\\$&");
 
-/** Products whose barcode, then SKU, is exactly this code (the USB scanner types it). */
+/**
+ * Products whose barcode, then SKU, is exactly this code (the USB scanner types it).
+ *
+ * For up to about 20 seconds after a product is created, Shopify's barcode
+ * search finds it one moment and misses it the next, while a search by SKU
+ * alone already finds it. So a miss is checked once more by SKU alone.
+ */
 export async function findVariantsByCode(graphql: AdminGraphql, code: string): Promise<CatalogItem[]> {
   const c = code.trim();
   if (!c) return [];
-  const nodes: any[] = (await graphql(BY_CODE, { query: `barcode:"${escape(c)}" OR sku:"${escape(c)}"` })).productVariants.nodes;
+  const found = await exactMatches(graphql, c, `barcode:"${escape(c)}" OR sku:"${escape(c)}"`);
+  return found.length ? found : exactMatches(graphql, c, `sku:"${escape(c)}"`);
+}
+
+async function exactMatches(graphql: AdminGraphql, c: string, query: string): Promise<CatalogItem[]> {
+  const nodes: any[] = (await graphql(BY_CODE, { query })).productVariants.nodes;
   const items = nodes
     .map(
       (n): CatalogItem => ({
