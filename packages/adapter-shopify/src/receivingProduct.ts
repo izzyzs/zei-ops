@@ -1,7 +1,7 @@
 /**
  * What the Receive product panel shows for a scanned product (Receive stock,
  * flow step 3): its name and codes, Shopify's on-hand at the receiving
- * location, Shopify's "Cost per item", and this distributor's offer for it,
+ * location, and this distributor's offer for it,
  * found through the variant's offer list, else by the offer handle made from
  * the variant. Reads only.
  */
@@ -16,10 +16,8 @@ export interface ReceivingProduct extends CatalogItem {
   onHand: number | null;
   /** False when Shopify doesn't track stock for it (receiving refuses those). */
   tracked: boolean;
-  /** Shopify's "Cost per item", if it has one. */
-  shopifyCost?: string;
   /** This distributor's offer for the product, if it has one. */
-  offer?: Pick<StoredOffer, "handle" | "vendorItemId" | "unitCost" | "priceDate">;
+  offer?: Pick<StoredOffer, "handle" | "vendorItemId">;
 }
 
 const PRODUCT = `#graphql
@@ -32,7 +30,6 @@ const PRODUCT = `#graphql
       product { title }
       inventoryItem {
         tracked
-        unitCost { amount }
         inventoryLevel(locationId: $location) { quantities(names: ["on_hand"]) { name quantity } }
       }
       offers: metafield(namespace: "${NAMESPACE}", key: "supplier_offers") {
@@ -45,8 +42,6 @@ const OFFER_BY_HANDLE = `#graphql
   query ReceivingOfferByHandle($handle: MetaobjectHandleInput!) {
     metaobjectByHandle(handle: $handle) { id handle fields { key value } }
   }`;
-
-const money = (amount: string | number | undefined | null) => (amount === undefined || amount === null ? undefined : Number(amount).toFixed(2));
 
 export async function receivingProduct(
   graphql: AdminGraphql,
@@ -75,9 +70,6 @@ export async function receivingProduct(
     barcodes: (v.barcodes?.nodes ?? []).map((b: { value: string }) => b.value).filter(Boolean),
     tracked: !!v.inventoryItem?.tracked,
     onHand: level ? (level.quantities.find((q: { name: string }) => q.name === "on_hand")?.quantity ?? 0) : null,
-    shopifyCost: money(v.inventoryItem?.unitCost?.amount),
-    offer: offer
-      ? { handle: offer.handle, vendorItemId: offer.vendorItemId, unitCost: { amount: money(offer.unitCost.amount)!, currencyCode: "USD" }, priceDate: offer.priceDate }
-      : undefined,
+    offer: offer ? { handle: offer.handle, vendorItemId: offer.vendorItemId } : undefined,
   };
 }

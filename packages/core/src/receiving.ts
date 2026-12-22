@@ -268,23 +268,3 @@ export function planReopen(
     changed: true,
   };
 }
-
-/** Where the cost on the Receive product panel came from. */
-export type CostSource = "lot" | "offer" | "shopify" | "none";
-
-/**
- * The cost the Receive product panel starts with (flow step 3): this
- * invoice's lot cost if the product was already received on it, else the
- * distributor's offer cost, else Shopify's "Cost per item", else empty. The
- * receiver changes it when the invoice line says otherwise.
- */
-export function startingCost(sources: { lotCost?: string; offerCost?: string; shopifyCost?: string }): { cost: string; source: CostSource } {
-  const usable = (c: string | undefined) => (c !== undefined && /^\d+(\.\d+)?$/.test(c.trim()) ? Number(c).toFixed(2) : undefined);
-  const lot = usable(sources.lotCost);
-  if (lot) return { cost: lot, source: "lot" };
-  const offer = usable(sources.offerCost);
-  if (offer && Number(offer) > 0) return { cost: offer, source: "offer" };
-  const shopify = usable(sources.shopifyCost);
-  if (shopify && Number(shopify) > 0) return { cost: shopify, source: "shopify" };
-  return { cost: "", source: "none" };
-}

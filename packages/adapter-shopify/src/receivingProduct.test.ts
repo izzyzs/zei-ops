@@ -34,7 +34,6 @@ function fake(opts: { offers?: unknown[]; byHandle?: unknown; tracked?: boolean;
           product: { title: "Edge brush" },
           inventoryItem: {
             tracked: opts.tracked ?? true,
-            unitCost: { amount: "1.9" },
             inventoryLevel: opts.level === false ? null : { quantities: [{ name: "on_hand", quantity: 4 }] },
           },
           offers: opts.offers ? { references: { nodes: opts.offers } } : null,
@@ -48,7 +47,7 @@ function fake(opts: { offers?: unknown[]; byHandle?: unknown; tracked?: boolean;
 }
 
 describe("receivingProduct", () => {
-  it("finds this distributor's offer on the variant's list, with its code, and reads stock and Cost per item", async () => {
+  it("finds this distributor's offer on the variant's list, with its code, and reads stock", async () => {
     const { graphql, calls } = fake({
       offers: [offerNode("o2", "northside--x1", other, "9.00"), offerNode("o1", "acme-wholesale--d8123", acme.id, "2.4", "D8123")],
     });
@@ -58,8 +57,7 @@ describe("receivingProduct", () => {
       title: "Edge brush",
       onHand: 4,
       tracked: true,
-      shopifyCost: "1.90",
-      offer: { handle: "acme-wholesale--d8123", vendorItemId: "D8123", unitCost: { amount: "2.40" } },
+      offer: { handle: "acme-wholesale--d8123", vendorItemId: "D8123" },
     });
     expect(calls).toEqual(["ReceivingProduct"]);
   });
