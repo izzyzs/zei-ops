@@ -3,7 +3,7 @@ import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "re
 import { useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { similarTags, startingCost, tagKey, type HistoryEntry, type ReceivingCount, type ReceivingLot, type TagPick } from "@zei-ops/core";
+import { countCost, similarTags, tagKey, type HistoryEntry, type ReceivingCount, type ReceivingLot, type TagPick } from "@zei-ops/core";
 import { receivingLocation, stockLevels, variantTitles, type ReceivingProduct } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, assertWritableStore, receivingConfig, staffName } from "../zei.server";
@@ -499,10 +499,10 @@ const enterSaves = (save: () => void) => (e: React.KeyboardEvent) => {
 function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys }: PanelProps & { product: ReceivingProduct }) {
   const lot = lotByItem.get(product.itemId);
   const lotCounts = lot ? (countsByLot.get(lot.handle) ?? []) : [];
-  const start = startingCost({ lotCost: lot?.enteredCost?.amount, offerCost: product.offer?.unitCost.amount, shopifyCost: product.shopifyCost });
+  const lotCost = lot?.enteredCost?.amount;
   const firstCount = !lot || (!lotCounts.length && lot.shelfCount === undefined);
   const [qty, setQty] = useState("");
-  const [cost, setCost] = useState(start.cost);
+  const [cost, setCost] = useState("");
   const [shelf, setShelf] = useState("");
   const [error, setError] = useState("");
   const qtyRef = useFocus();
@@ -516,7 +516,7 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
     if (blocked) return;
     const n = Number(qty);
     if (qty.trim() === "" || !Number.isInteger(n) || n <= 0) return setError("Type how many are in this box: a whole number above 0.");
-    const c = price(cost);
+    const c = price(countCost(cost, lotCost) ?? "");
     if (!c) return setError("Type the cost per unit from the invoice line, like 2.50.");
     let shelfCount: number | undefined;
     if (firstCount && shelf.trim() !== "") {
@@ -536,13 +536,6 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
       today: today(),
     });
   };
-
-  const sourceNote = {
-    lot: "this invoice's cost so far",
-    offer: `this distributor's last cost${product.offer?.priceDate ? ` (${product.offer.priceDate})` : ""}`,
-    shopify: "Shopify's cost per item",
-    none: "no cost on file: type it from the invoice",
-  }[start.source];
 
   return (
     <div style={box} onKeyDown={keys}>
@@ -579,7 +572,7 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
           <label style={{ display: "flex", flexDirection: "column", gap: 2 }} title="Free goods (no charge on the invoice): type 0. A $0 cost never changes this distributor's offer.">
             Cost per unit ($)
             <input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} onKeyDown={enterSaves(save)} style={{ width: 100, fontSize: 16 }} />
-            <span style={small}>{sourceNote}</span>
+            <span style={small}>{lotCost ? `leave empty to keep $${lotCost}, typed on this invoice` : "from the invoice line"}</span>
           </label>
           {firstCount ? (
             <label style={{ display: "flex", flexDirection: "column", gap: 2 }} title="Optional. What is on the shelf now, before this delivery. If it differs from Shopify, on-hand is corrected first.">

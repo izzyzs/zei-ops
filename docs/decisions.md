@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-22: the cost box starts empty
+
+- **On Receive product, the cost box always starts empty** (replaces the Dec 16 starting cost from the distributor's offer or Cost per item). For a product already received on the same invoice, leaving it empty keeps the cost typed there. Why: after Close the offer includes freight, so accepting it on the next invoice added freight twice; an empty box makes staff read the paper and can't hide a price change.
+
 ## 2026-12-18: staff request form, part 2 (sign-in, staff list, catalog copy)
 
 - **The staff list and QR code are managed on a Request form page inside Admin.** Why: only people with Admin access should add staff or reprint the code, and Admin already signs them in. (This settles "where the staff list is managed".)

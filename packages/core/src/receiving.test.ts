@@ -8,7 +8,7 @@ import {
   quantityReceived,
   shelfAdjustment,
   spreadUnitCost,
-  startingCost,
+  countCost,
 } from "./receiving";
 import { acmeReceipt } from "./testing/receiptFixture";
 import type { ReceivingCount, ReceivingLot } from "./types";
@@ -187,12 +187,14 @@ describe("Reopen plan", () => {
   });
 });
 
-describe("starting cost on the Receive product panel", () => {
-  it("takes this invoice's lot cost, then the offer, then Shopify's cost per item, else empty", () => {
-    expect(startingCost({ lotCost: "2.50", offerCost: "2.40", shopifyCost: "2.00" })).toEqual({ cost: "2.50", source: "lot" });
-    expect(startingCost({ offerCost: "2.4", shopifyCost: "2.00" })).toEqual({ cost: "2.40", source: "offer" });
-    expect(startingCost({ offerCost: "0.00", shopifyCost: "2" })).toEqual({ cost: "2.00", source: "shopify" });
-    expect(startingCost({ shopifyCost: "0.00" })).toEqual({ cost: "", source: "none" });
-    expect(startingCost({})).toEqual({ cost: "", source: "none" });
+describe("cost saved with a count", () => {
+  it("is what was typed, even over the cost already on this invoice", () => {
+    expect(countCost("2.50")).toBe("2.50");
+    expect(countCost(" 2.60 ", "2.50")).toBe("2.60");
+    expect(countCost("0", "2.50")).toBe("0");
+  });
+  it("left empty, keeps this invoice's cost, and is missing when none was typed yet", () => {
+    expect(countCost("", "2.50")).toBe("2.50");
+    expect(countCost("  ")).toBeUndefined();
   });
 });

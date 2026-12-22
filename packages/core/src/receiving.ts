@@ -269,22 +269,12 @@ export function planReopen(
   };
 }
 
-/** Where the cost on the Receive product panel came from. */
-export type CostSource = "lot" | "offer" | "shopify" | "none";
-
 /**
- * The cost the Receive product panel starts with (flow step 3): this
- * invoice's lot cost if the product was already received on it, else the
- * distributor's offer cost, else Shopify's "Cost per item", else empty. The
- * receiver changes it when the invoice line says otherwise.
+ * The cost to save with a count (flow step 3). The Receive product panel's
+ * cost box always starts empty, so the cost comes from the paper (decided
+ * Dec 22). Left empty, it keeps the cost already typed for the product on this
+ * invoice; with none typed yet it is undefined, and the panel asks for it.
  */
-export function startingCost(sources: { lotCost?: string; offerCost?: string; shopifyCost?: string }): { cost: string; source: CostSource } {
-  const usable = (c: string | undefined) => (c !== undefined && /^\d+(\.\d+)?$/.test(c.trim()) ? Number(c).toFixed(2) : undefined);
-  const lot = usable(sources.lotCost);
-  if (lot) return { cost: lot, source: "lot" };
-  const offer = usable(sources.offerCost);
-  if (offer && Number(offer) > 0) return { cost: offer, source: "offer" };
-  const shopify = usable(sources.shopifyCost);
-  if (shopify && Number(shopify) > 0) return { cost: shopify, source: "shopify" };
-  return { cost: "", source: "none" };
+export function countCost(typed: string, lotCost?: string): string | undefined {
+  return typed.trim() || lotCost;
 }
