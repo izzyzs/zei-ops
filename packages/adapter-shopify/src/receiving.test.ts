@@ -444,6 +444,20 @@ describe("scanning and the receiving location", () => {
     expect(items[0]!.title).toBe("Bonnet · Black");
   });
 
+  it("finds a just-created product by SKU while Shopify's barcode search still misses it", async () => {
+    const queries: string[] = [];
+    const graphql: AdminGraphql = async (_query, vars) => {
+      const q = String(vars!.query);
+      queries.push(q);
+      const node = { legacyResourceId: "3001", sku: "777", barcodes: { nodes: [{ value: "777" }] }, title: "Default Title", product: { title: "New lotion" } };
+      return { productVariants: { nodes: q === 'sku:"777"' ? [node] : [] } };
+    };
+    expect((await findVariantsByCode(graphql, "777")).map((i) => i.itemId)).toEqual(["3001"]);
+    expect(queries).toEqual(['barcode:"777" OR sku:"777"', 'sku:"777"']);
+    // A code nobody has is still not found.
+    expect(await findVariantsByCode(graphql, "778")).toEqual([]);
+  });
+
   it("uses the only location, or the configured one, and refuses to guess", async () => {
     expect(await receivingLocation(fakeShopify().graphql, undefined)).toEqual({ id: LOCATION, name: "Shop" });
     const two = fakeShopify({ locations: 2 }).graphql;

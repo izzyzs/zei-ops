@@ -59,7 +59,12 @@ export interface TestProduct {
   title: string;
 }
 
-/** A new tracked single-variant product, stocked at 0 at the receiving location. */
+/**
+ * A new tracked single-variant product, stocked at 0 at the receiving
+ * location. It doesn't wait for Shopify's barcode search, which misses a new
+ * product for up to about 20 seconds: the app must find a scan of it anyway
+ * (by SKU), so the tests scan it right away.
+ */
 export async function createTestProduct(label: string, opts: { cost?: string; price?: string } = {}): Promise<TestProduct> {
   const run = env.runId();
   const barcode = `E2E${run}${Math.floor(Math.random() * 1e4).toString().padStart(4, "0")}`;
@@ -96,25 +101,7 @@ export async function createTestProduct(label: string, opts: { cost?: string; pr
   const p = data.productSet.product;
   const v = p.variants.nodes[0];
   track({ kind: "product", id: p.id, itemId: String(v.legacyResourceId) });
-  await waitForBarcodeSearch(barcode, v.id);
   return { productId: p.id, variantId: v.id, itemId: String(v.legacyResourceId), inventoryItemId: v.inventoryItem.id, barcode, title };
-}
-
-/**
- * Barcode lookups go through Shopify's search index, which lags a new product
- * by a few seconds. Wait until the barcode finds it, as a scan would.
- */
-async function waitForBarcodeSearch(barcode: string, variantId: string): Promise<void> {
-  for (let i = 0; i < 30; i++) {
-    const data = await gql(
-      `#graphql
-      query E2EBarcode($q: String!) { productVariants(first: 5, query: $q) { nodes { id } } }`,
-      { q: `barcode:${barcode}` },
-    );
-    if (data.productVariants.nodes.some((n: any) => n.id === variantId)) return;
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-  throw new Error(`Shopify's search still doesn't find barcode ${barcode} after 60 seconds.`);
 }
 
 /** On-hand at the receiving location, read from Shopify. */

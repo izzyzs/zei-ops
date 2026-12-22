@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-22: scanning a just-created product
+
+- **When a scanned code isn't found, the app searches once more by SKU alone** (Receive stock, Adjust stock and Quick add's check before it creates a product). Why: measured on the development store, Shopify's barcode search was unreliable for 6 to 20 seconds after a product was created, found one moment and missed the next, while a search by SKU alone found it right away in all 7 tries. This broke the nightly browser test on Dec 21 and 22. It helps only products whose SKU is their barcode, which Quick add always sets. A code nobody has costs one more search.
+
 ## 2026-12-22: the cost box starts empty
 
 - **On Receive product, the cost box always starts empty** (replaces the Dec 16 starting cost from the distributor's offer or Cost per item). For a product already received on the same invoice, leaving it empty keeps the cost typed there. Why: after Close the offer includes freight, so accepting it on the next invoice added freight twice; an empty box makes staff read the paper and can't hide a price change.
