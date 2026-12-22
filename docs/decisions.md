@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-22: AI invoice reading in the app server (step 4b)
+
+- **A new package, `packages/invoice-reader`, holds the TypeScript reader:** the `Extractor` interface, `VisionModelExtractor` on the official Anthropic SDK, and the loader for the deployment's reader config. The result format, the shape check and the total check are in `core`, so sheets typed by hand go through the same checks. Why: the AI SDK and the reader config are neither domain logic nor Shopify code.
+- **It uses the same prompt, fields and YAML config as the Python reader,** and a test fails if they drift apart. Why: the accuracy test (Dec 14) measured that prompt, and one config file should mean one thing.
+- **A read runs in the background and is saved in the app's database** (`InvoiceRead`: status and result, kept 30 days; the invoice file itself is not kept). The page asks how it is going every two seconds. Why: a long invoice can take longer than a host lets one request stay open, a host may run more than one machine, and the asking keeps an idle-stopping machine awake. A read cut off by a restart shows as interrupted after a minute and can be tried again.
+- **When a read fails, the page says why in plain words and offers Try again or Enter by hand** (decided Dec 14). The same by-hand sheet opens on a finished reading as **Correct the lines**. Why: until now a misread price could only be skipped, not fixed.
+- **A price read as per pack is divided by the pack size** before it becomes a unit cost, and the line is flagged and never ticked in advance (O6). Why: the import used the printed price as it was, which was right for the first distributor, whose prices are per unit, but would store a pack price as a unit cost for others. Descriptions like "12PK" can be mistaken for a pack price, so a person confirms or clears the pack size.
+- **A distributor set to the template reader gets a message to load its `.json`,** because that reader is not deployed.
+- **The Import invoice page stays out of the menu** (decided Dec 18) and opens at `/app/import`.
+
 ## 2026-12-20: hand tests and browser tests on the dev store
 
 - **The receiving, stock and Margins flows were hand-tested on a development store Dec 19–20, and all 18 browser tests pass** (PR 56). Not tested by hand: a barcode shared by two products, a dropped network during a save, the scheduled job routes, and the request form on a phone.

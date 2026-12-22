@@ -217,3 +217,18 @@ model OpeningRun {
 
   @@index([shop, createdAt])
 }
+
+// Invoices read by AI on the Import invoice page: one row per read, so the
+// page can ask how a read is going whichever machine is running it.
+model InvoiceRead {
+  id          String   @id
+  shop        String
+  distributor String
+  filename    String
+  status      String
+  result      String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@index([shop, createdAt])
+}

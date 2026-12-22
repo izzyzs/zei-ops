@@ -86,7 +86,7 @@ export function planImport(input: PlanInput): ImportPlan {
   }
 
   const costs = landedUnitCosts(
-    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total })),
+    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total, packSize: l.pack_size })),
     invoice.header.freight,
     invoice.adjustments.map((a) => a.amount),
   );
@@ -192,7 +192,7 @@ export function reviewInvoice(
   const matcher = new Matcher(catalog, offers);
   const byId = new Map(catalog.map((c) => [c.itemId, c]));
   const costs = landedUnitCosts(
-    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total })),
+    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total, packSize: l.pack_size })),
     invoice.header.freight,
     invoice.adjustments.map((a) => a.amount),
   );
@@ -211,6 +211,9 @@ export function reviewInvoice(
     else if (!SURE.includes(r.kind)) flags.push(r.kind === "title_code_near" ? "Item code is close, not exact" : "Matched on words only");
     if (!line.vendor_item_id && !line.barcode) flags.push("No item code read");
     if (line.confidence < options.confidenceThreshold) flags.push("Price or quantity hard to read");
+    if (line.pack_size && line.pack_size > 1 && unitCost != null) {
+      flags.push(`Read as a price per pack of ${line.pack_size}, so unit cost is the price ÷ ${line.pack_size}`);
+    }
     if (unitCost == null) flags.push("Free on this invoice, so it won't be costed");
 
     const only = candidates.length === 1 ? candidates[0]! : null;

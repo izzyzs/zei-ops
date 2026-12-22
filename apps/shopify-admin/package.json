@@ -34,6 +34,7 @@
     "@shopify/shopify-app-session-storage-prisma": "^11.0.0",
     "@zei-ops/adapter-shopify": "0.0.0",
     "@zei-ops/core": "0.0.0",
+    "@zei-ops/invoice-reader": "0.0.0",
     "@zei-ops/ledger-postgres": "0.0.0",
     "@zei-ops/request-form": "0.0.0",
     "@zxing/browser": "^0.1.5",

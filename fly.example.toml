@@ -18,6 +18,7 @@ primary_region = "iad"
   # ZEI_OPS_ALLOWED_STORES = "<store>.myshopify.com"
   # ZEI_OPS_LOCATION = "<location name>"
   # ZEI_OPS_PUBLICATIONS = "Online Store,Point of Sale"
+  # ZEI_OPS_EXTRACT_CONFIG = "deployment/extract.yaml"
 
 [http_service]
   internal_port = 3000
