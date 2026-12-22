@@ -4,7 +4,7 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 
 ## What is in this repo
 
-- `Dockerfile` (repo root): builds the app with the workspace packages. It generates the Prisma client from `apps/shopify-admin/prisma/postgres/schema.prisma` and runs `prisma migrate deploy` on start, so a deploy brings the database up to date.
+- `Dockerfile` (repo root): builds the app with the workspace packages. It generates the Prisma client from `apps/shopify-admin/prisma/postgres/schema.prisma` and runs `prisma migrate deploy` on start, so a deploy brings the database up to date. On start, `apps/shopify-admin/scripts/hosted-start.sh` also adds longer connection timeouts to the database addresses, because a small managed Postgres plan pauses when idle and takes 15 to 25 seconds to wake.
 - `fly.example.toml`: the shape of a deployment's Fly config. Each deployment keeps its own copy in its private repo.
 - `apps/shopify-admin/prisma/postgres/`: the Postgres copy of the Prisma schema (generated from `prisma/schema.prisma` by `npm run prisma:postgres -w @zei-ops/shopify-admin`) and its own migrations. CI checks that the copy is current, that the Postgres migrations match the models, and runs the ledger's SQL tests on Postgres through Prisma (`tests/ledger-on-postgres.test.ts`).
 
