@@ -1,6 +1,6 @@
 # Hosting a zei-ops deployment
 
-One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres database (Fly Managed Postgres) holds Shopify sessions and the cost ledger. Local development keeps SQLite.
+One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres database (Fly Managed Postgres) holds Shopify sessions, the cost ledger, and the request form's staff list and catalog search copy. Local development keeps SQLite.
 
 ## What is in this repo
 
@@ -13,7 +13,7 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 - Its `fly.toml` (app name, region, non-secret env).
 - A deploy workflow: check out this repo at a chosen ref and run `flyctl deploy --remote-only --config <its fly.toml> --dockerfile Dockerfile`, with a Fly deploy token as a secret.
 - A backups workflow, nightly after the check: `POST /jobs/backup` (the app runs `pg_dump` in custom format and uploads it to the bucket as `db/<date>/<time>.dump`, returning its key, size and SHA-256), then `POST /jobs/export` (every app metaobject as JSON plus a manifest with counts and the last nightly check), committed to a private git repo.
-- A schedule workflow that calls the job routes with the job secret: `POST /jobs/pull` hourly and `POST /jobs/nightly` once a night after the store closes, each with `Authorization: Bearer <ZEI_OPS_JOB_SECRET>` and the body `{"shop": "<store>.myshopify.com"}`. A call wakes the stopped app.
+- A schedule workflow that calls the job routes with the job secret: `POST /jobs/pull` hourly, `POST /jobs/nightly` once a night after the store closes and `POST /jobs/catalog` once a night (the request form's catalog refresh, which can take many minutes), each with `Authorization: Bearer <ZEI_OPS_JOB_SECRET>` and the body `{"shop": "<store>.myshopify.com"}`. A call wakes the stopped app.
 
 ## Secrets (set with `fly secrets set`, never in git)
 
