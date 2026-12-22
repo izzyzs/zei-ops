@@ -246,6 +246,15 @@ describe("C4: one lot per product per invoice, every lot and count on one receip
     expect(costs).toEqual([{ what: "cost", lotHandle: LOT1, old: "2.50", new: "2.60", by: "Ben", at: changed.enteredAt }]);
   });
 
+  it("a count with no cost keeps the lot's cost at that moment, even one changed since the panel opened (decided Dec 22)", async () => {
+    const deps = await setup();
+    await saveCount(deps, input());
+    await changeCost(deps, { receiptHandle: RECEIPT, lotHandle: LOT1, cost: "2.75", by: "Ben", at: "2026-12-15T16:00:00Z" });
+    await saveCount(deps, input({ countHandle: "rc-b1", quantity: 4, cost: undefined }));
+    expect(deps.records.lots.get(LOT1)).toMatchObject({ enteredCost: { amount: "2.75" }, quantityReceived: 10 });
+    expect(deps.records.receipts.get(RECEIPT)!.history.filter((h) => h.what === "cost")).toHaveLength(1);
+  });
+
   it("changeCost without a count does the same, and never changes stock", async () => {
     const deps = await setup();
     await saveCount(deps, input());
