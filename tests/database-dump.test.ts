@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage } from "node:http";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,10 @@ describe("the database dump", () => {
     vi.stubEnv("BACKUP_S3_ACCESS_KEY_ID", "test-key");
     vi.stubEnv("BACKUP_S3_SECRET_ACCESS_KEY", "test-secret");
     try {
+      // Managed hosts add monitoring extensions that other servers don't have.
+      const source = new PrismaClient({ datasourceUrl: url });
+      await source.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
+      await source.$disconnect();
       const r = await dumpDatabase(new Date("2026-12-18T23:15:00.000Z"));
       expect(r.key).toBe("db/2026-12-18/2026-12-18T23-15-00-000Z.dump");
       expect(got).toHaveLength(2);
@@ -58,6 +63,9 @@ describe("the database dump", () => {
       // The restore test: the dump restored into a fresh database gives the same fingerprint.
       const dumpFile = join(mkdtempSync(join(tmpdir(), "zei-dump-")), "db.dump");
       writeFileSync(dumpFile, got[0]!.body);
+      const contents = execFileSync("pg_restore", ["--list", dumpFile], { encoding: "utf8" });
+      expect(contents).toContain("TABLE DATA");
+      expect(contents).not.toMatch(/EXTENSION|pg_stat_statements/);
       const fresh = `restore_${Date.now().toString(36)}`;
       const admin = new PrismaClient({ datasourceUrl: url });
       await admin.$executeRawUnsafe(`CREATE DATABASE ${fresh}`);

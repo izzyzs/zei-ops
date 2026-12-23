@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-22: extensions stay out of the database dump
+
+- **The nightly dump leaves out every Postgres extension** (`pg_dump --exclude-extension=*`, needs pg_dump 17). Why: the first restore test of a hosted dump failed, because the managed host adds its own monitoring extension (`pg_stat_monitor`) and other Postgres servers don't have it. The app's migrations use no extensions. If one ever does, the dump must include that one; the restore test in CI fails until it does.
+
 ## 2026-12-22: scanning a just-created product
 
 - **When a scanned code isn't found, the app searches once more by SKU alone** (Receive stock, Adjust stock and Quick add's check before it creates a product). Why: measured on the development store, Shopify's barcode search was unreliable for 6 to 20 seconds after a product was created, found one moment and missed the next, while a search by SKU alone found it right away in all 7 tries. This broke the nightly browser test on Dec 21 and 22. It helps only products whose SKU is their barcode, which Quick add always sets. A code nobody has costs one more search.
