@@ -55,7 +55,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         return { ok: true as const, message: body.active ? "Switched on." : "Switched off. Their phones are signed out." };
       case "set-pin":
         await staffFor(shop).setPin(String(body.staffId), String(body.pin ?? ""));
-        return { ok: true as const, message: "PIN changed." };
+        return { ok: true as const, message: "PIN changed. Their phones are signed out." };
       case "refresh-catalog": {
         // Held open until done, so the host doesn't stop the app mid-refresh. A large store takes several minutes.
         const r = await refreshCatalog(shop, adminGraphql(admin));
@@ -149,7 +149,7 @@ export default function RequestFormSetup() {
 
       <s-section heading="Staff">
         <div style={box}>
-          <p style={small}>Everyone who logs requests. A PIN is 4 to 8 digits. Switching someone off signs their phones out.</p>
+          <p style={small}>Everyone who logs requests. A PIN is 4 to 8 digits. Switching someone off, or giving them a new PIN, signs their phones out.</p>
           <table style={{ width: "100%", borderCollapse: "collapse", margin: "8px 0" }}>
             <tbody>
               {staff.map((s) => (

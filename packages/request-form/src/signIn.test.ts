@@ -31,14 +31,14 @@ describe("the phone's cookie", () => {
   const key = cookieKey("app-secret");
   it(`remembers the phone for ${REMEMBER_DAYS} days`, () => {
     const now = Date.parse("2026-12-18T15:00:00Z");
-    const s = newSession(SHOP, "staff-1", 3, now);
+    const s = newSession(SHOP, "staff-1", 3, 1, now);
     const cookie = signSession(s, key);
     expect(readSession(cookie, key, now + 1000)).toEqual(s);
     expect(readSession(cookie, key, now + REMEMBER_DAYS * 86_400_000 + 1)).toBeNull();
   });
 
   it("refuses a forged or edited cookie, or one signed with another key", () => {
-    const s = newSession(SHOP, "staff-1", 3);
+    const s = newSession(SHOP, "staff-1", 3, 1);
     const cookie = signSession(s, key);
     const [body, mac] = cookie.split(".");
     const edited = Buffer.from(JSON.stringify({ ...s, staffId: "staff-2" })).toString("base64url");

@@ -24,8 +24,8 @@ export interface FormDeps {
   links: FormLinks;
   staff: (shop: string) => {
     active(): Promise<{ staffId: string; name: string }[]>;
-    get(staffId: string): Promise<{ staffId: string; name: string; active: boolean } | null>;
-    checkPin(staffId: string, pin: string, now?: Date): Promise<{ staffId: string; name: string }>;
+    get(staffId: string): Promise<{ staffId: string; name: string; active: boolean; signInVersion: number } | null>;
+    checkPin(staffId: string, pin: string, now?: Date): Promise<{ staffId: string; name: string; signInVersion: number }>;
   };
   catalog: (shop: string) => { search(text: string, limit?: number): Promise<CatalogMatch[]>; byCode(code: string, limit?: number): Promise<CatalogMatch[]> };
   /** Checked before any write: the store must be on the deployment's allowlist. Throws if not. */
@@ -80,7 +80,7 @@ export function requestFormHandler(deps: FormDeps) {
     const session = readSession(cookieValue(cookies, COOKIE), deps.cookieKey, now().getTime());
     if (!session || session.shop !== link.shop || session.linkVersion !== link.version) return null;
     const person = await deps.staff(link.shop).get(session.staffId);
-    if (!person || !person.active) return null;
+    if (!person || !person.active || person.signInVersion !== session.staffVersion) return null;
     return { session, name: person.name };
   }
 
@@ -102,7 +102,7 @@ export function requestFormHandler(deps: FormDeps) {
       if (intent === "signin") {
         try {
           const person = await deps.staff(link.shop).checkPin(field(form, "staffId") ?? "", field(form, "pin") ?? "", now());
-          const session = newSession(link.shop, person.staffId, link.version, now().getTime());
+          const session = newSession(link.shop, person.staffId, link.version, person.signInVersion, now().getTime());
           const maxAge = Math.floor((session.exp - now().getTime()) / 1000);
           return { status: 200, body: { kind: "signed-in" }, setCookie: cookieHeader(signSession(session, deps.cookieKey), maxAge, deps.secureCookie) };
         } catch (e) {

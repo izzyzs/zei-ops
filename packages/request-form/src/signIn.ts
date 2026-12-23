@@ -2,7 +2,8 @@
  * The request form's light sign-in (docs/architecture.md, Staff request form):
  * a QR code whose address carries a secret, then a name and a PIN once per
  * phone. The phone is remembered by a signed cookie, so no session table is
- * needed. Switching a name off, or making a new QR code, signs those phones out.
+ * needed. Switching a name off, giving it a new PIN, or making a new QR code
+ * signs those phones out for good.
  */
 
 import { createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
@@ -97,14 +98,16 @@ export interface StaffMember {
   staffId: string;
   name: string;
   active: boolean;
+  /** Goes up when the name is switched off or gets a new PIN, which signs its phones out for good. */
+  signInVersion: number;
 }
 
 const cleanName = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, 60);
 
 export function staffList(sql: Sql, shop: string) {
   const all = async (): Promise<StaffMember[]> =>
-    (await sql.all<{ staff_id: string; name: string; active: number }>(`SELECT staff_id, name, active FROM request_staff WHERE shop = ? ORDER BY name`, [shop])).map(
-      (r) => ({ staffId: r.staff_id, name: r.name, active: Number(r.active) === 1 }),
+    (await sql.all<{ staff_id: string; name: string; active: number; sign_in_version: number }>(`SELECT staff_id, name, active, sign_in_version FROM request_staff WHERE shop = ? ORDER BY name`, [shop])).map(
+      (r) => ({ staffId: r.staff_id, name: r.name, active: Number(r.active) === 1, signInVersion: Number(r.sign_in_version) }),
     );
   return {
     all,
@@ -124,13 +127,20 @@ export function staffList(sql: Sql, shop: string) {
         `INSERT INTO request_staff (shop, staff_id, name, pin_hash, active, failed_tries, locked_until, created_at) VALUES (?, ?, ?, ?, 1, 0, NULL, ?)`,
         [shop, staffId, clean, await hashPin(pin), now.toISOString()],
       );
-      return { staffId, name: clean, active: true };
+      return { staffId, name: clean, active: true, signInVersion: 1 };
     },
+    /** Switching off also ends the name's sign-ins, so switching it back on doesn't let an old phone in. */
     async setActive(staffId: string, active: boolean): Promise<void> {
-      await sql.run(`UPDATE request_staff SET active = ? WHERE shop = ? AND staff_id = ?`, [active ? 1 : 0, shop, staffId]);
+      await sql.run(
+        active
+          ? `UPDATE request_staff SET active = 1 WHERE shop = ? AND staff_id = ?`
+          : `UPDATE request_staff SET active = 0, sign_in_version = sign_in_version + 1 WHERE shop = ? AND staff_id = ?`,
+        [shop, staffId],
+      );
     },
+    /** Also ends the name's sign-ins: each phone needs the new PIN. */
     async setPin(staffId: string, pin: string): Promise<void> {
-      await sql.run(`UPDATE request_staff SET pin_hash = ?, failed_tries = 0, locked_until = NULL WHERE shop = ? AND staff_id = ?`, [await hashPin(pin), shop, staffId]);
+      await sql.run(`UPDATE request_staff SET pin_hash = ?, failed_tries = 0, locked_until = NULL, sign_in_version = sign_in_version + 1 WHERE shop = ? AND staff_id = ?`, [await hashPin(pin), shop, staffId]);
     },
     /**
      * Checks a PIN. After MAX_TRIES wrong PINs in a row the name is locked for
@@ -146,8 +156,8 @@ export function staffList(sql: Sql, shop: string) {
          WHERE shop = ? AND staff_id = ? AND active = 1 AND (locked_until IS NULL OR locked_until <= ?)`,
         [shop, staffId, at],
       );
-      const rows = await sql.all<{ name: string; pin_hash: string; active: number; failed_tries: number; locked_until: string | null }>(
-        `SELECT name, pin_hash, active, failed_tries, locked_until FROM request_staff WHERE shop = ? AND staff_id = ?`,
+      const rows = await sql.all<{ name: string; pin_hash: string; active: number; failed_tries: number; locked_until: string | null; sign_in_version: number }>(
+        `SELECT name, pin_hash, active, failed_tries, locked_until, sign_in_version FROM request_staff WHERE shop = ? AND staff_id = ?`,
         [shop, staffId],
       );
       const row = rows[0];
@@ -157,7 +167,7 @@ export function staffList(sql: Sql, shop: string) {
       // Tries beyond the limit (sent at the same moment) aren't compared at all.
       if (tries <= MAX_TRIES && /^\d{4,8}$/.test(pin) && (await pinMatches(pin, row.pin_hash))) {
         await sql.run(`UPDATE request_staff SET failed_tries = 0, locked_until = NULL WHERE shop = ? AND staff_id = ?`, [shop, staffId]);
-        return { staffId, name: row.name, active: true };
+        return { staffId, name: row.name, active: true, signInVersion: Number(row.sign_in_version) };
       }
       if (tries >= MAX_TRIES) {
         const until = new Date(now.getTime() + LOCK_MINUTES * 60_000).toISOString();
@@ -176,6 +186,8 @@ export interface PhoneSession {
   staffId: string;
   /** The form link's version at sign-in: a new QR code signs every phone out. */
   linkVersion: number;
+  /** The name's sign-in version at sign-in: switching it off or a new PIN signs its phones out. */
+  staffVersion: number;
   /** Expiry, in ms since 1970. */
   exp: number;
 }
@@ -202,13 +214,13 @@ export function readSession(value: string | undefined, key: Buffer, now = Date.n
   if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
   try {
     const s = JSON.parse(Buffer.from(body, "base64url").toString()) as PhoneSession;
-    if (typeof s.shop !== "string" || typeof s.staffId !== "string" || typeof s.linkVersion !== "number" || typeof s.exp !== "number") return null;
+    if (typeof s.shop !== "string" || typeof s.staffId !== "string" || typeof s.linkVersion !== "number" || typeof s.staffVersion !== "number" || typeof s.exp !== "number") return null;
     return s.exp > now ? s : null;
   } catch {
     return null;
   }
 }
 
-export function newSession(shop: string, staffId: string, linkVersion: number, now = Date.now()): PhoneSession {
-  return { shop, staffId, linkVersion, exp: now + REMEMBER_DAYS * 24 * 60 * 60 * 1000 };
+export function newSession(shop: string, staffId: string, linkVersion: number, staffVersion: number, now = Date.now()): PhoneSession {
+  return { shop, staffId, linkVersion, staffVersion, exp: now + REMEMBER_DAYS * 24 * 60 * 60 * 1000 };
 }

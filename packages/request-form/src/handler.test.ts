@@ -88,6 +88,29 @@ describe("sign-in", () => {
     expect((await s.handler.view(secret, cookie)).body).toMatchObject({ view: "signin" });
   });
 
+  it("switching a name back on doesn't let the old phone in: it needs the PIN again", async () => {
+    const s = await setup();
+    const cookie = await s.signIn();
+    const staff = staffList(s.sql, SHOP);
+    await staff.setActive(s.dana.staffId, false);
+    await staff.setActive(s.dana.staffId, true);
+    expect((await s.view(cookie)).body).toMatchObject({ view: "signin", staff: [{ name: "Dana" }] });
+    expect((await s.act(cookie, { intent: "save", id: ID, itemId: "1001" })).status).toBe(401);
+    expect((await s.view(await s.signIn())).body).toEqual({ view: "form", name: "Dana" });
+  });
+
+  it("a new PIN signs that person's phones out, and no one else's", async () => {
+    const s = await setup();
+    const staff = staffList(s.sql, SHOP);
+    const lee = await staff.add("Lee", "1111");
+    const danas = await s.signIn();
+    const lees = (await s.act(null, { intent: "signin", staffId: lee.staffId, pin: "1111" })).setCookie!.split(";")[0]!;
+    await staff.setPin(s.dana.staffId, "9999");
+    expect((await s.view(danas)).body).toMatchObject({ view: "signin" });
+    expect((await s.act(danas, { intent: "save", id: ID, itemId: "1001" })).status).toBe(401);
+    expect((await s.view(lees)).body).toEqual({ view: "form", name: "Lee" });
+  });
+
   it("switching a name off signs that phone out", async () => {
     const s = await setup();
     const cookie = await s.signIn();
