@@ -36,8 +36,10 @@ function pgDump(url: string, snapshot?: string): Promise<Buffer> {
   const env = pgEnv(url);
   const redact = (t: string) => (env.PGPASSWORD ? t.split(env.PGPASSWORD).join("***") : t);
   return new Promise((resolve, reject) => {
-    // Custom format is compressed and restores with pg_restore.
-    const args = ["--format=custom", "--no-owner", "--no-privileges", ...(snapshot ? [`--snapshot=${snapshot}`] : [])];
+    // Custom format is compressed and restores with pg_restore. Extensions are
+    // left out: the app's migrations use none, and the ones a host adds for its
+    // own monitoring would stop a restore on any other Postgres.
+    const args = ["--format=custom", "--no-owner", "--no-privileges", "--exclude-extension=*", ...(snapshot ? [`--snapshot=${snapshot}`] : [])];
     const p = spawn("pg_dump", args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
     const out: Buffer[] = [];
     let err = "";
