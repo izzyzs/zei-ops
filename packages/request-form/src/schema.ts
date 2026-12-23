@@ -20,6 +20,7 @@ export const REQUEST_FORM_SCHEMA = [
     active INTEGER NOT NULL,
     failed_tries INTEGER NOT NULL,
     locked_until TEXT,
+    sign_in_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     PRIMARY KEY (shop, staff_id)
   )`,

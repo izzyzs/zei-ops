@@ -2,6 +2,11 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-22: signing phones out of the request form
+
+- **Switching a name off cancels its phones' sign-ins for good, and so does a new PIN.** Each phone needs the PIN again, even after the name is switched back on. Why: found in the hand test. Before, the sign-in was only blocked while the name was off, so a lost phone got back in once the name was on again, and a new PIN didn't sign anyone out.
+- Phones signed in before this change enter their PIN once more.
+
 ## 2026-12-22: extensions stay out of the database dump
 
 - **The nightly dump leaves out every Postgres extension** (`pg_dump --exclude-extension=*`, needs pg_dump 17). Why: the first restore test of a hosted dump failed, because the managed host adds its own monitoring extension (`pg_stat_monitor`) and other Postgres servers don't have it. The app's migrations use no extensions. If one ever does, the dump must include that one; the restore test in CI fails until it does.

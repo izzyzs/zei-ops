@@ -179,6 +179,7 @@ model RequestStaff {
   active      Int
   failedTries Int     @map("failed_tries")
   lockedUntil String? @map("locked_until")
+  signInVersion Int   @default(1) @map("sign_in_version")
   createdAt   String  @map("created_at")
 
   @@id([shop, staffId])
