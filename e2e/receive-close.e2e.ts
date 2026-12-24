@@ -46,6 +46,7 @@ test.describe.serial("Close, edits after close, Reopen", () => {
     expect(money(receipt!.invoice_discount)).toBe(5);
     expect(receipt!.closed_by).toBe(robot.name);
 
+    let bUnitCost: number | null = null;
     await expect(async () => {
       const all = await lots();
       expect(all).toHaveLength(2);
@@ -59,11 +60,11 @@ test.describe.serial("Close, edits after close, Reopen", () => {
       const lc = all.find((l) => l.variant === c.variantId)!;
       expect(money(lb.unit_cost_paid)).toBe(3.2);
       expect(money(lc.unit_cost_paid)).toBe(9.6);
+      bUnitCost = money(lb.unit_cost_paid);
     }).toPass({ timeout: 30_000 });
 
     // b's only lot is this one, so its Cost per item is this lot's unit cost.
-    const [lb] = (await lots()).filter((l) => l.variant === b.variantId);
-    await expect.poll(async () => Number(await costPerItem(b.inventoryItemId)), { timeout: 30_000 }).toBe(money(lb!.unit_cost_paid));
+    await expect.poll(async () => Number(await costPerItem(b.inventoryItemId)), { timeout: 30_000 }).toBe(bUnitCost);
   });
 
   test("a count, a fix and a freight change after close are allowed and logged", async ({ app }) => {

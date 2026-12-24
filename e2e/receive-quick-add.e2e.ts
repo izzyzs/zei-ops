@@ -2,7 +2,7 @@ import { control, expect, test } from "./support/fixtures";
 import { track } from "./support/cleanup";
 import { env } from "./support/env";
 import { gql } from "./support/admin-api";
-import { expectTotals, openInvoice, scan } from "./support/receiving";
+import { expectTotals, openInvoice, panelReady, scan } from "./support/receiving";
 import { createTestProduct, metaobjectsWhere, TEST_DISTRIBUTOR } from "./support/store";
 
 /**
@@ -14,6 +14,11 @@ import { createTestProduct, metaobjectsWhere, TEST_DISTRIBUTOR } from "./support
 test("Quick add makes the product with picked tags and receives the box", async ({ app }) => {
   // A product tagged e2e-test makes sure that tag exists in the store.
   await createTestProduct("Tag seed");
+  // The app loads the tag list once, so Shopify must list the tag before the page asks.
+  await expect
+    .poll(async () => (await gql(`#graphql
+      query E2ETags { productTags(first: 5000) { nodes } }`)).productTags.nodes, { timeout: 60_000 })
+    .toContain("e2e-test");
   const run = env.runId();
   const barcode = `E2EQA${run}`;
   const title = `E2E Quick add ${run}`;
@@ -24,6 +29,7 @@ test("Quick add makes the product with picked tags and receives the box", async 
   await expect(app.getByText(`No product has the code ${barcode}.`)).toBeVisible();
   await control(app, "Quick add").click();
 
+  await panelReady(app.getByLabel("Title"));
   await app.getByLabel("Title").fill(title);
   await app.getByLabel("Retail price ($)").fill("7.99");
   await app.getByLabel("Cost per unit ($)").fill("2.40");
@@ -60,9 +66,14 @@ test("Quick add makes the product with picked tags and receives the box", async 
     );
     return data.productVariants.nodes as any[];
   };
-  // Exactly one product has the barcode (search lags, so wait for it).
-  await expect.poll(async () => (await findByBarcode()).length, { timeout: 60_000 }).toBe(1);
-  const product = (await findByBarcode())[0];
+  // Exactly one product has the barcode. Search lags, and can miss the product
+  // again right after finding it, so keep the answer that found it.
+  let found: any[] = [];
+  await expect(async () => {
+    found = await findByBarcode();
+    expect(found).toHaveLength(1);
+  }).toPass({ timeout: 60_000 });
+  const product = found[0];
 
   track({ kind: "product", id: product.product.id, itemId: String(product.legacyResourceId) });
   expect(product.product.title).toBe(title);

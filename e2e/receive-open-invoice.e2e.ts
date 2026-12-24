@@ -58,6 +58,8 @@ test.describe.serial("Open invoice", () => {
       .poll(async () => (await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle), { timeout: 30_000 })
       .toEqual([handle]);
     await new Promise((r) => setTimeout(r, 10_000));
-    expect((await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle)).toEqual([handle]);
+    // The search can miss an entry it just showed, so look only for another one.
+    const others = (await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle).filter((h) => h !== handle);
+    expect(others).toEqual([]);
   });
 });
