@@ -11,7 +11,7 @@ import { createTestProduct, metaobjectsWhere, TEST_DISTRIBUTOR } from "./support
  * only by "Create tag". Checked in Shopify: the product (one variant, barcode
  * = SKU, tracked, vendor = distributor, the tags), stock = the count, a lot.
  */
-test("Quick add makes the product with picked tags and receives the box", async ({ app }) => {
+test.beforeAll(async () => {
   // A product tagged e2e-test makes sure that tag exists in the store.
   await createTestProduct("Tag seed");
   // The app loads the tag list once, so Shopify must list the tag before the page asks.
@@ -19,6 +19,11 @@ test("Quick add makes the product with picked tags and receives the box", async 
     .poll(async () => (await gql(`#graphql
       query E2ETags { productTags(first: 5000) { nodes } }`)).productTags.nodes, { timeout: 60_000 })
     .toContain("e2e-test");
+});
+
+test("Quick add makes the product with picked tags and receives the box", async ({ app }) => {
+  // Longer than the waits below added up, so a slow Shopify fails on the wait itself.
+  test.setTimeout(180_000);
   const run = env.runId();
   const barcode = `E2EQA${run}`;
   const title = `E2E Quick add ${run}`;
