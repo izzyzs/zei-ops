@@ -7,7 +7,8 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 Found while preparing the full-size go-live rehearsal, before any run at that size.
 
 - **A job route that takes longer than 15 seconds keeps its connection busy** with spaces before its JSON, and breaks the connection off if the job fails after that. Why: the host closes a connection that is quiet for about a minute and stops a machine with no traffic. The nightly check reads every product in the ledger, which at tens of thousands of products takes minutes, so it would have been cut off part way. A longer proxy timeout alone was rejected: users report that the setting doesn't always work, and it is easy to miss in a new deployment's config.
-- **The nightly metaobject export reads with bulk queries instead of paging.** Why: Shopify stops paging at 25,000 entries, and the opening step can write more lots than that. A bulk read that doesn't complete fails the export, so a partial backup is never saved.
+- **The nightly metaobject export reads with bulk queries instead of paging.** Why: Shopify stops paging at 25,000 entries, and the opening step can write more lots than that. A bulk read that doesn't complete, or gives fewer entries than Shopify counted, fails the export, so a partial backup is never saved.
+- **Scheduled jobs renew their Admin API access every 4 minutes.** Why: the library renews an expiring token only when a client is made, so a job longer than about 5 minutes could lose access half way.
 
 ## 2026-12-22: signing phones out of the request form
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EXPORT_TYPES, exportMetaobjects } from "./backup";
 
 /** A fake Shopify that runs one bulk query per type; `status` can fail a type's job. */
-function fake(records: Record<string, object[]>, status: Record<string, string> = {}) {
+function fake(records: Record<string, object[]>, status: Record<string, string> = {}, counts: Record<string, number> = {}) {
   const ops: string[] = [];
   const graphql = async (query: string, variables?: any) => {
     ops.push(/(?:mutation|query)\s+(\w+)/.exec(query)?.[1] ?? "?");
@@ -13,9 +13,9 @@ function fake(records: Record<string, object[]>, status: Record<string, string> 
     const type = variables.id as string;
     const polls = ops.length;
     const state = status[type] ?? (type === "distributor" && polls < 3 ? "RUNNING" : "COMPLETED");
-    return { bulkOperation: { id: type, status: state, errorCode: null, objectCount: "0", url: state === "COMPLETED" && records[type]?.length ? type : null, partialDataUrl: type } };
+    return { bulkOperation: { id: type, status: state, errorCode: null, objectCount: "0", rootObjectCount: String(counts[type] ?? records[type]?.length ?? 0), url: state === "COMPLETED" && records[type]?.length ? type : null, partialDataUrl: type } };
   };
-  const fetcher = async (url: string) => ({ ok: true, status: 200, text: async () => records[url]!.map((r) => JSON.stringify(r)).join("\n") + "\n" });
+  const fetcher = async (url: string) => ({ ok: true, status: 200, body: new Response(records[url]!.map((r) => JSON.stringify(r)).join("\n") + "\n").body });
   return { graphql, fetcher, ops, sleep: async () => {} };
 }
 
@@ -48,5 +48,10 @@ describe("metaobject export", () => {
   it("fails rather than save a partial export", async () => {
     const shop = fake(records, { receiving_lot: "FAILED" });
     await expect(exportMetaobjects(shop.graphql, shop)).rejects.toThrow("export of receiving_lot");
+    // Completed, but the file is short, or missing.
+    const short = fake(records, {}, { distributor: 3 });
+    await expect(exportMetaobjects(short.graphql, short)).rejects.toThrow("read 2 of 3");
+    const missing = fake(records, {}, { receiving_lot: 5 });
+    await expect(exportMetaobjects(missing.graphql, missing)).rejects.toThrow("read 0 of 5");
   });
 });

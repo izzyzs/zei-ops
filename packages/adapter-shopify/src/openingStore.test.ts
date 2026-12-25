@@ -205,7 +205,7 @@ describe("bulk operations", () => {
     const graphql = async (query: string) =>
       query.includes("bulkOperationRunQuery")
         ? { bulkOperationRunQuery: { bulkOperation: { id: "gid://shopify/BulkOperation/1", status: "CREATED" }, userErrors: [] } }
-        : { bulkOperation: { id: "gid://shopify/BulkOperation/1", status: "COMPLETED", errorCode: null, objectCount: "12", url: "https://x/r.jsonl", partialDataUrl: null } };
+        : { bulkOperation: { id: "gid://shopify/BulkOperation/1", status: "COMPLETED", errorCode: null, rootObjectCount: null, objectCount: "12", url: "https://x/r.jsonl", partialDataUrl: null } };
     expect(await startBulkQuery(graphql, "{ x }")).toBe("gid://shopify/BulkOperation/1");
     expect(await bulkJob(graphql, "gid://shopify/BulkOperation/1")).toEqual({
       id: "gid://shopify/BulkOperation/1",

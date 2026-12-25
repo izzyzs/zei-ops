@@ -15,6 +15,8 @@ export interface BulkJob {
   status: BulkStatus;
   errorCode: string | null;
   objectCount: number;
+  /** Top-level records in the result, not counting nested ones; null if Shopify gave none. */
+  rootObjectCount: number | null;
   url: string | null;
   partialDataUrl: string | null;
 }
@@ -41,7 +43,7 @@ const RUN_MUTATION = `#graphql
 
 const STATUS = `#graphql
   query BulkJob($id: ID!) {
-    bulkOperation(id: $id) { ... on BulkOperation { id status errorCode objectCount url partialDataUrl } }
+    bulkOperation(id: $id) { ... on BulkOperation { id status errorCode objectCount rootObjectCount url partialDataUrl } }
   }`;
 
 const STAGE = `#graphql
@@ -66,6 +68,7 @@ export async function bulkJob(graphql: AdminGraphql, id: string): Promise<BulkJo
     status: op.status,
     errorCode: op.errorCode ?? null,
     objectCount: Number(op.objectCount ?? 0),
+    rootObjectCount: op.rootObjectCount == null ? null : Number(op.rootObjectCount),
     url: op.url ?? null,
     partialDataUrl: op.partialDataUrl ?? null,
   };
@@ -89,6 +92,25 @@ export async function readBulkResult<T = Record<string, unknown>>(url: string, f
   const res = await fetcher(url);
   if (!res.ok) throw new Error(`Could not download the bulk result: ${res.status}`);
   return parseJsonl<T>(await res.text());
+}
+
+export type StreamFetcher = (url: string) => Promise<{ ok: boolean; status: number; body: ReadableStream<Uint8Array> | null }>;
+
+/** A bulk result's lines one at a time, without holding the whole file in memory. */
+export async function* bulkLines(url: string, fetcher: StreamFetcher = fetch as never): AsyncGenerator<string> {
+  const res = await fetcher(url);
+  if (!res.ok || !res.body) throw new Error(`Could not download the bulk result: ${res.status}`);
+  const decoder = new TextDecoder();
+  const reader = res.body.getReader();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    rest += done ? decoder.decode() : decoder.decode(value, { stream: true });
+    const lines = rest.split("\n");
+    rest = done ? "" : lines.pop()!;
+    for (const line of lines) if (line.trim()) yield line;
+    if (done) return;
+  }
 }
 
 /**

@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
-import { longJob } from "../apps/shopify-admin/app/longJob.server";
+import { freshGraphql, longJob } from "../apps/shopify-admin/app/longJob.server";
 
 const after = <T,>(ms: number, value: () => T) => new Promise<T>((resolve, reject) => setTimeout(() => { try { resolve(value()); } catch (e) { reject(e); } }, ms));
 
@@ -57,5 +57,30 @@ describe("a scheduled job that takes longer than the host keeps a quiet connecti
     await res.body!.cancel();
     await after(120, () => null);
     expect(finished).toBe(true);
+  });
+});
+
+describe("the Admin API caller for long jobs", () => {
+  it("makes a new client before the token can run out, and again after a failed renewal", async () => {
+    let clock = 0;
+    let made = 0;
+    let fail = false;
+    const make = async () => {
+      made++;
+      if (fail) throw new Error("no token");
+      const n = made;
+      return async () => n;
+    };
+    const graphql = await freshGraphql(make, 1000, () => clock);
+    expect(await graphql("q")).toBe(1);
+    clock = 999;
+    expect(await graphql("q")).toBe(1);
+    clock = 1000;
+    expect(await Promise.all([graphql("q"), graphql("q")])).toEqual([2, 2]);
+    clock = 2000;
+    fail = true;
+    await expect(graphql("q")).rejects.toThrow("no token");
+    fail = false;
+    expect(await graphql("q")).toBe(4);
   });
 });
