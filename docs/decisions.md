@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-24: opening stock whose first delivery is free counts as $0
+
+- **A pending opening lot takes $0 when the product's first delivery is free goods,** as built. This settles the open question from Dec 22: units from before go-live then show no cost, and that is accepted. It only touches products that had stock but no known cost at go-live.
+
+## 2026-12-24: Quick add can publish to every sales channel except some
+
+- **`ZEI_OPS_PUBLICATIONS` also takes `*` for every sales channel and `-Name` to leave one out** (e.g. `*,-Online Store`). Why: a store without product photos wants quick-added products at the register and on its other channels but not on its website, and a channel added later is then included without a config change.
+- **The product is also taken off a left-out channel,** because a channel can be set to add every new product by itself. A left-out name the store doesn't have is refused before the product is created, so a misspelling can't put products on the website.
+- **A retry that finds the product already made by an earlier try sets its channels too.** Why: before, a try that failed between creating and publishing left the product off the register for good.
+
 ## 2026-12-24: job routes and the records export at full catalog size
 
 Found while preparing the full-size go-live rehearsal, before any run at that size.
@@ -371,5 +381,4 @@ Also decided Dec 15, from a discussion on how much checking the build needs:
 ## Open
 
 - Whether to add an automatic fallback reader (`FallbackExtractor`) when AI reading fails, and what it would fall back to. Set aside on Dec 14 to keep things simple.
-- What a pending opening lot takes when the product's first delivery is free goods. As built, it takes $0 for good, so every unit from before go-live would show no cost (found in a docs review, Dec 22).
 - How a receiving count still pending after 24 hours is resolved (Shopify no longer recognizes its idempotency key), for example a person checks the stock history and marks it posted or cancelled. Retry refuses it for now (Dec 16).

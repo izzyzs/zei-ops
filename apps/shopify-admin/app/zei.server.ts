@@ -49,7 +49,8 @@ export const receivingConfig = {
   location: () => process.env.ZEI_OPS_LOCATION || undefined,
   /**
    * Sales channels a product made by Quick add is published to, by name or id,
-   * comma-separated (e.g. "Online Store,Point of Sale"). Empty: not published.
+   * comma-separated (e.g. "Online Store,Point of Sale"). "*" is every channel
+   * and "-Name" leaves one out (e.g. "*,-Online Store"). Empty: not published.
    */
   publications: () =>
     (process.env.ZEI_OPS_PUBLICATIONS ?? "")

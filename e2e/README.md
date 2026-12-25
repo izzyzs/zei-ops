@@ -64,6 +64,7 @@ are deleted at the end unless `E2E_KEEP=1`.
 | `ZEI_OPS_ALLOWED_STORES` | Must include `E2E_SHOP` |
 | `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET` | The app's client ID and secret |
 | `ZEI_OPS_LOCATION` | Only if the store has more than one location |
+| `ZEI_OPS_PUBLICATIONS` | Set to `*,-Online Store` to also check Quick add's sales channels. The app needs the `read_publications` and `write_publications` scopes on the store |
 | `E2E_APP_URL`, `E2E_START_APP=0` | Test an app that's already running (it must have the robot's session) |
 | `E2E_RUN_ID` | Name for this run's records (default: a timestamp) |
 | `E2E_TRACE=1` | Keep a Playwright trace of failed tests |

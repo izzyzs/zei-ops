@@ -10,6 +10,8 @@ import { createTestProduct, metaobjectsWhere, TEST_DISTRIBUTOR } from "./support
  * tags are offered; a typed tag that wasn't picked blocks the save; a new tag
  * only by "Create tag". Checked in Shopify: the product (one variant, barcode
  * = SKU, tracked, vendor = distributor, the tags), stock = the count, a lot.
+ * With ZEI_OPS_PUBLICATIONS set to "*,-Online Store", also that it is on every
+ * sales channel except that one (needs the read/write_publications scopes).
  */
 test.beforeAll(async () => {
   // A product tagged e2e-test makes sure that tag exists in the store.
@@ -90,6 +92,21 @@ test("Quick add makes the product with picked tags and receives the box", async 
   expect([...product.product.tags].sort()).toEqual(["e2e-test", newTag].sort());
   const levels = product.inventoryItem.inventoryLevels.nodes.map((n: any) => n.quantities[0].quantity);
   expect(levels.reduce((a: number, b: number) => a + b, 0)).toBe(3);
+
+  if (process.env.ZEI_OPS_PUBLICATIONS === "*,-Online Store") {
+    const data = await gql(
+      `#graphql
+      query E2EChannels($id: ID!) {
+        publications(first: 50, catalogType: APP) { nodes { name } }
+        product(id: $id) { resourcePublicationsV2(first: 50) { nodes { publication { name } } } }
+      }`,
+      { id: product.product.id },
+    );
+    const channels: string[] = data.publications.nodes.map((n: any) => n.name);
+    const on: string[] = data.product.resourcePublicationsV2.nodes.map((n: any) => n.publication.name);
+    expect(channels).toContain("Online Store");
+    expect(on.sort()).toEqual(channels.filter((c) => c !== "Online Store").sort());
+  }
 
   await expect(async () => {
     const lots = await metaobjectsWhere("receiving_lot", "receipt", receiptId);

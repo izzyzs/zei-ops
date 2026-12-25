@@ -17,6 +17,7 @@ primary_region = "iad"
   # SCOPES = "<same as access_scopes in shopify.app.toml>"
   # ZEI_OPS_ALLOWED_STORES = "<store>.myshopify.com"
   # ZEI_OPS_LOCATION = "<location name>"
+  # Quick add's sales channels: names, or "*,-Online Store" for all but one.
   # ZEI_OPS_PUBLICATIONS = "Online Store,Point of Sale"
 
 [http_service]

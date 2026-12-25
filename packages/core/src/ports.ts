@@ -78,6 +78,11 @@ export interface ProductStore {
   findByCode(code: string): Promise<CatalogItem[]>;
   /** Creates the product with no stock and returns it. */
   createProduct(product: NewProduct): Promise<CatalogItem>;
+  /**
+   * Finishes a product that an earlier, failed try of createProduct made (e.g.
+   * its sales channels). Does nothing to a product Quick add didn't make.
+   */
+  finishProduct(product: Pick<NewProduct, "title" | "barcode">): Promise<void>;
 }
 
 export interface SalesHistory {
