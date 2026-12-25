@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { unauthenticated } from "./shopify.server";
+import { freshGraphql } from "./longJob.server";
 import { adminGraphql } from "./zei.server";
 
 /**
@@ -19,6 +20,5 @@ export async function jobContext(request: Request) {
   const body = (await request.json().catch(() => ({}))) as { shop?: unknown };
   const shop = typeof body.shop === "string" ? body.shop.trim() : "";
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shop)) throw new Response("Bad shop", { status: 400 });
-  const { admin } = await unauthenticated.admin(shop);
-  return { shop, graphql: adminGraphql(admin) };
+  return { shop, graphql: await freshGraphql(async () => adminGraphql((await unauthenticated.admin(shop)).admin)) };
 }

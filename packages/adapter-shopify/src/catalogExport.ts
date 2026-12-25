@@ -4,6 +4,7 @@
  * has tens of thousands, too many to page through each night). Read-only.
  */
 
+import { bulkLines, type StreamFetcher } from "./bulk";
 import type { AdminGraphql } from "./setup/runSetup";
 
 /** One variant as the search copy keeps it. Ids are numeric, without the GID prefix. */
@@ -118,31 +119,15 @@ export function variantFromExportLine(line: string): CatalogVariant | null {
 }
 
 /** Reads the export file line by line, in batches, without holding it all in memory. */
-export async function* readCatalogExport(
-  url: string,
-  batchSize = 500,
-  fetcher: (url: string) => Promise<{ ok: boolean; status: number; body: ReadableStream<Uint8Array> | null }> = fetch as never,
-): AsyncGenerator<CatalogVariant[]> {
-  const res = await fetcher(url);
-  if (!res.ok || !res.body) throw new Error(`Catalog export download failed (${res.status})`);
-  const decoder = new TextDecoder();
-  let rest = "";
+export async function* readCatalogExport(url: string, batchSize = 500, fetcher?: StreamFetcher): AsyncGenerator<CatalogVariant[]> {
   let batch: CatalogVariant[] = [];
-  const reader = res.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    rest += done ? decoder.decode() : decoder.decode(value, { stream: true });
-    const lines = rest.split("\n");
-    rest = done ? "" : lines.pop()!;
-    for (const line of lines) {
-      const v = variantFromExportLine(line);
-      if (v) batch.push(v);
-      if (batch.length >= batchSize) {
-        yield batch;
-        batch = [];
-      }
+  for await (const line of bulkLines(url, fetcher)) {
+    const v = variantFromExportLine(line);
+    if (v) batch.push(v);
+    if (batch.length >= batchSize) {
+      yield batch;
+      batch = [];
     }
-    if (done) break;
   }
   if (batch.length) yield batch;
 }
