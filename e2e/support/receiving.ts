@@ -27,10 +27,12 @@ export async function scan(app: AppPage, code: string) {
 
 /** The invoice's totals line ("2 products · 10 units"), which only changes after a save came back and the page reloaded. */
 export async function expectTotals(app: AppPage, products: number, units: number) {
-  await expect(
-    app.getByText(`${products} product${products === 1 ? "" : "s"} · ${units} unit${units === 1 ? "" : "s"} ·`).first(),
-  ).toBeVisible({ timeout: 45_000 });
-  await expect(app.getByText(/^Not saved:/)).toHaveCount(0);
+  const totals = app.getByText(`${products} product${products === 1 ? "" : "s"} · ${units} unit${units === 1 ? "" : "s"} ·`).first();
+  const refused = app.getByText(/^Not saved:/).first();
+  await expect(totals.or(refused).first()).toBeVisible({ timeout: 45_000 });
+  // Put the app's own message in the failure.
+  expect((await refused.isVisible()) ? await refused.innerText() : "saved").toBe("saved");
+  await expect(totals).toBeVisible();
 }
 
 /**
