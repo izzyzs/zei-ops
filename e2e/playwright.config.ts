@@ -60,8 +60,6 @@ export default defineConfig({
           PORT: port,
           SHOPIFY_APP_URL: appUrl,
           NODE_ENV: "production",
-          // Checked by the Quick add test.
-          ZEI_OPS_PUBLICATIONS: "*,-Online Store",
         },
       }
     : undefined,
