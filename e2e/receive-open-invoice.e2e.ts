@@ -52,12 +52,19 @@ test.describe.serial("Open invoice", () => {
     const again = await metaobject("receipt", handle);
     expect(again?._id).toBe(first?._id);
     expect(again?.started_at).toBe(first?.started_at);
-    // And no second entry under another handle. Search lags new entries, so
-    // give it time to show a duplicate before trusting "only one".
-    await expect
-      .poll(async () => (await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle), { timeout: 30_000 })
-      .toEqual([handle]);
-    await new Promise((r) => setTimeout(r, 10_000));
-    expect((await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)).map((r) => r._handle)).toEqual([handle]);
+    // And no second entry under another handle. Search lags new entries and can
+    // miss one it just showed, so read it for 10 seconds after it first answers
+    // and keep every handle it ever shows.
+    const seen = new Set<string>();
+    const look = async () => {
+      for (const r of await metaobjectsWhere("receipt", "invoice_number", invoiceNumber)) seen.add(r._handle);
+      return [...seen];
+    };
+    await expect.poll(look, { timeout: 30_000 }).toContain(handle);
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 1_000));
+      await look();
+    }
+    expect([...seen]).toEqual([handle]);
   });
 });

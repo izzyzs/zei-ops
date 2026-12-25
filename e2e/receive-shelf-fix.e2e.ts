@@ -1,6 +1,6 @@
 import { control, expect, test } from "./support/fixtures";
 import { env, robot } from "./support/env";
-import { expectOnHandSettles, expectTotals, openInvoice, scan, scanAndCount } from "./support/receiving";
+import { expectOnHandSettles, expectTotals, openInvoice, panelReady, scan, scanAndCount } from "./support/receiving";
 import { createTestProduct, metaobjectsWhere, onHand, type TestProduct } from "./support/store";
 
 /**
@@ -41,7 +41,7 @@ test.describe.serial("Shelf count and Fix", () => {
     const before = await onHand(product.inventoryItemId);
     await app.openApp(`/app/receive/${receiptHandle}`);
     await scan(app, product.barcode);
-    await expect(app.getByLabel("How many in this box")).toBeVisible();
+    await panelReady(app.getByLabel("How many in this box"));
     await expect(app.getByLabel("On the shelf now (optional)")).toHaveCount(0);
     await app.getByLabel("How many in this box").fill("2");
     await control(app, "Save count").click();

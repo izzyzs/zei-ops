@@ -1,3 +1,4 @@
+import type { Locator } from "@playwright/test";
 import { track } from "./cleanup";
 import { control, expect, type AppPage } from "./fixtures";
 import { metaobject, onHand, TEST_DISTRIBUTOR, type TestProduct } from "./store";
@@ -32,11 +33,20 @@ export async function expectTotals(app: AppPage, products: number, units: number
   await expect(app.getByText(/^Not saved:/)).toHaveCount(0);
 }
 
+/**
+ * A panel puts the cursor in its first box a moment after it opens. Wait for
+ * that before typing, as a person would: text typed into another box in the
+ * same instant lands in the first one ("5" and a cost of "2.00" became "52.00").
+ */
+export async function panelReady(firstBox: Locator) {
+  await expect(firstBox).toBeFocused();
+}
+
 /** Scan a product, type the box count (and cost, shelf count), save. */
 export async function scanAndCount(app: AppPage, product: TestProduct, qty: number, opts: { cost?: string; shelf?: number } = {}) {
   await scan(app, product.barcode);
   const howMany = app.getByLabel("How many in this box");
-  await expect(howMany).toBeVisible();
+  await panelReady(howMany);
   await howMany.fill(String(qty));
   if (opts.cost !== undefined) await app.getByLabel("Cost per unit ($)").fill(opts.cost);
   if (opts.shelf !== undefined) await app.getByLabel("On the shelf now (optional)").fill(String(opts.shelf));
