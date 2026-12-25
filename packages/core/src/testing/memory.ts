@@ -175,6 +175,8 @@ export class MemoryProducts implements ProductStore {
     });
     return clone(item);
   }
+
+  async finishProduct() {}
 }
 
 export function memoryDeps() {

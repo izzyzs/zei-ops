@@ -111,10 +111,25 @@ describe("Quick add on Shopify (N1)", () => {
     expect(shop.calls.find((c) => c.name === "QuickAddUnpublish")!.vars.input).toEqual([{ publicationId: "gid://shopify/Publication/1" }]);
   });
 
-  it("publishes nowhere when the channel to leave out is misspelled", async () => {
+  it("a retry that finds the first try's product by its barcode still sets its sales channels", async () => {
+    const shop = fake({ failPublishOnce: true });
+    const store = shopifyProducts(shop.graphql, { locationId: "loc", publications: ["*", "-Online Store"] });
+    await expect(store.createProduct(product)).rejects.toThrow(/Injected/);
+    await store.finishProduct(product);
+    expect(shop.calls.filter((c) => c.name === "QuickAddPublish")).toHaveLength(2);
+    expect(shop.calls.at(-1)!.vars).toEqual({ id: "gid://shopify/Product/1", input: [{ publicationId: "gid://shopify/Publication/2" }] });
+  });
+
+  it("leaves the sales channels of a product Quick add didn't make alone", async () => {
+    const shop = fake();
+    await shopifyProducts(shop.graphql, { locationId: "loc", publications: ["*", "-Online Store"] }).finishProduct(product);
+    expect(shop.calls.map((c) => c.name)).toEqual(["QuickAddByHandle"]);
+  });
+
+  it("creates nothing when the channel to leave out is misspelled", async () => {
     const shop = fake();
     await expect(shopifyProducts(shop.graphql, { locationId: "loc", publications: ["*", "-Online Shop"] }).createProduct(product)).rejects.toThrow(/sales channel/);
-    expect(shop.calls.some((c) => c.name === "QuickAddPublish")).toBe(false);
+    expect(shop.calls.some((c) => c.name === "QuickAddCreate" || c.name === "QuickAddPublish")).toBe(false);
   });
 
   it("handles from title and barcode", () => {

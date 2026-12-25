@@ -9,7 +9,8 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 ## 2026-12-24: Quick add can publish to every sales channel except some
 
 - **`ZEI_OPS_PUBLICATIONS` also takes `*` for every sales channel and `-Name` to leave one out** (e.g. `*,-Online Store`). Why: a store without product photos wants quick-added products at the register and on its other channels but not on its website, and a channel added later is then included without a config change.
-- **The product is also taken off a left-out channel,** because a channel can be set to add every new product by itself. A left-out name the store doesn't have is refused before anything is published, so a misspelling can't put products on the website.
+- **The product is also taken off a left-out channel,** because a channel can be set to add every new product by itself. A left-out name the store doesn't have is refused before the product is created, so a misspelling can't put products on the website.
+- **A retry that finds the product already made by an earlier try sets its channels too.** Why: before, a try that failed between creating and publishing left the product off the register for good.
 
 ## 2026-12-22: signing phones out of the request form
 

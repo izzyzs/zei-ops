@@ -96,31 +96,42 @@ export interface ShopifyProductsOptions {
   publications: string[];
 }
 
+interface Channels {
+  on: string[];
+  off: string[];
+}
+
 /**
- * Publishes a product on the configured sales channels, and takes it off the
- * ones left out with "-", since a channel can be set to add every new product
- * by itself. Both change nothing when repeated, so a retry is safe. A name the
- * store doesn't have is refused before anything is published: a misspelled
- * "-Name" must not put the product on the channel it meant to leave out.
+ * The configured sales channels as ids. Call it before creating the product:
+ * a name the store doesn't have is refused, since a misspelled "-Name" must
+ * not put the product on the channel it meant to leave out.
  */
-async function publish(graphql: AdminGraphql, productId: string, wanted: string[]): Promise<void> {
-  if (!wanted.length) return;
+async function resolveChannels(graphql: AdminGraphql, wanted: string[]): Promise<Channels> {
+  if (!wanted.length) return { on: [], off: [] };
   const nodes: { id: string; name: string }[] = (await graphql(PUBLICATIONS)).publications.nodes;
   const idOf = (w: string) => {
     const hit = nodes.find((n) => n.id === w || n.name.toLowerCase() === w.toLowerCase());
     if (!hit) throw new Error(`The sales channel in config (${w}) isn't one of this store's channels: ${nodes.map((n) => n.name).join(", ")}.`);
     return hit.id;
   };
-  const leftOut = wanted.filter((w) => w.startsWith("-")).map((w) => idOf(w.slice(1).trim()));
+  const off = wanted.filter((w) => w.startsWith("-")).map((w) => idOf(w.slice(1).trim()));
   const listed = wanted.filter((w) => !w.startsWith("-")).flatMap((w) => (w === "*" ? nodes.map((n) => n.id) : [idOf(w)]));
-  const ids = [...new Set(listed)].filter((id) => !leftOut.includes(id));
+  return { on: [...new Set(listed)].filter((id) => !off.includes(id)), off };
+}
+
+/**
+ * Publishes a product on its sales channels, and takes it off the ones left
+ * out, since a channel can be set to add every new product by itself. Both
+ * change nothing when repeated, so a retry is safe.
+ */
+async function publish(graphql: AdminGraphql, productId: string, { on, off }: Channels): Promise<void> {
   const input = (list: string[]) => list.map((publicationId) => ({ publicationId }));
-  if (leftOut.length) {
-    const r: any = (await graphql(UNPUBLISH, { id: productId, input: input(leftOut) })).publishableUnpublish;
+  if (off.length) {
+    const r: any = (await graphql(UNPUBLISH, { id: productId, input: input(off) })).publishableUnpublish;
     if (r.userErrors.length) throw new Error(errors(r.userErrors));
   }
-  if (ids.length) {
-    const r: any = (await graphql(PUBLISH, { id: productId, input: input(ids) })).publishablePublish;
+  if (on.length) {
+    const r: any = (await graphql(PUBLISH, { id: productId, input: input(on) })).publishablePublish;
     if (r.userErrors.length) throw new Error(errors(r.userErrors));
   }
 }
@@ -129,6 +140,7 @@ export function shopifyProducts(graphql: AdminGraphql, options: ShopifyProductsO
   return {
     findByCode: (code) => findVariantsByCode(graphql, code),
     async createProduct(p: NewProduct): Promise<CatalogItem> {
+      const channels = await resolveChannels(graphql, options.publications);
       const handle = quickAddHandle(p.title, p.barcode);
       const existing: any = (await graphql(BY_HANDLE, { handle })).productByIdentifier;
       if (existing) {
@@ -137,7 +149,7 @@ export function shopifyProducts(graphql: AdminGraphql, options: ShopifyProductsO
           throw new Error(`Another product already uses the handle ${handle}. Change the title a little and try again.`);
         }
         // A previous try made it: make sure it is on its channels, and use it.
-        await publish(graphql, existing.id, options.publications);
+        await publish(graphql, existing.id, channels);
         return item;
       }
       const input = {
@@ -161,8 +173,14 @@ export function shopifyProducts(graphql: AdminGraphql, options: ShopifyProductsO
       };
       const r: any = (await graphql(SET, { input, identifier: { handle } })).productSet;
       if (r.userErrors.length) throw new Error(errors(r.userErrors));
-      await publish(graphql, r.product.id, options.publications);
+      await publish(graphql, r.product.id, channels);
       return itemOf(r.product);
+    },
+    async finishProduct({ title, barcode }) {
+      // Only a product Quick add made has this handle.
+      const made: any = (await graphql(BY_HANDLE, { handle: quickAddHandle(title, barcode) })).productByIdentifier;
+      if (!made || !itemOf(made).barcodes.includes(barcode)) return;
+      await publish(graphql, made.id, await resolveChannels(graphql, options.publications));
     },
   };
 }

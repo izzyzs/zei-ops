@@ -143,7 +143,10 @@ export async function quickAdd(deps: ReceivingDeps & { products: ProductStore },
 
   let item = withBarcode(await deps.products.findByCode(barcode), barcode);
   let created = false;
-  if (!item) {
+  if (item) {
+    // Maybe made by an earlier try that failed before it was done.
+    await deps.products.finishProduct({ title, barcode });
+  } else {
     item = await deps.products.createProduct({ title, vendor: input.vendorName.trim(), barcode, sku: barcode, price, cost, tags });
     created = true;
   }
