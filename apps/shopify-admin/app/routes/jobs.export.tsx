@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { exportRecords } from "../backup.server";
 import { jobContext } from "../jobs.server";
+import { longJob } from "../longJob.server";
 
 /**
  * POST /jobs/export: every app metaobject as JSON, plus a manifest (counts,
@@ -9,5 +10,5 @@ import { jobContext } from "../jobs.server";
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop, graphql } = await jobContext(request);
-  return Response.json(await exportRecords(shop, graphql));
+  return longJob(async () => Response.json(await exportRecords(shop, graphql)));
 };
