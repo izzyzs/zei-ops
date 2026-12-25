@@ -66,8 +66,14 @@ const PUBLISH = `#graphql
     publishablePublish(id: $id, input: $input) { userErrors { field message } }
   }`;
 
+const UNPUBLISH = `#graphql
+  mutation QuickAddUnpublish($id: ID!, $input: [PublicationInput!]!) {
+    publishableUnpublish(id: $id, input: $input) { userErrors { field message } }
+  }`;
+
+// APP: sales channels only, without the catalogs of markets and companies.
 const PUBLICATIONS = `#graphql
-  query QuickAddPublications { publications(first: 50) { nodes { id name } } }`;
+  query QuickAddPublications { publications(first: 50, catalogType: APP) { nodes { id name } } }`;
 
 function itemOf(product: any): CatalogItem {
   const v = product.variants.nodes[0];
@@ -82,24 +88,41 @@ function itemOf(product: any): CatalogItem {
 export interface ShopifyProductsOptions {
   /** The receiving location, where the new product is stocked at 0. */
   locationId: string;
-  /** Sales channels to make the product available on, by name or id (deployment config). Empty: none. */
+  /**
+   * Sales channels to make the product available on, by name or id (deployment
+   * config). "*" is every channel the store has, and "-Name" leaves one out,
+   * e.g. ["*", "-Online Store"]. Empty: none.
+   */
   publications: string[];
 }
 
 /**
- * Publishes a product on the configured sales channels. Publishing an
- * already published product changes nothing, so it is safe to repeat.
+ * Publishes a product on the configured sales channels, and takes it off the
+ * ones left out with "-", since a channel can be set to add every new product
+ * by itself. Both change nothing when repeated, so a retry is safe. A name the
+ * store doesn't have is refused before anything is published: a misspelled
+ * "-Name" must not put the product on the channel it meant to leave out.
  */
 async function publish(graphql: AdminGraphql, productId: string, wanted: string[]): Promise<void> {
   if (!wanted.length) return;
   const nodes: { id: string; name: string }[] = (await graphql(PUBLICATIONS)).publications.nodes;
-  const ids = wanted.map((w) => {
+  const idOf = (w: string) => {
     const hit = nodes.find((n) => n.id === w || n.name.toLowerCase() === w.toLowerCase());
     if (!hit) throw new Error(`The sales channel in config (${w}) isn't one of this store's channels: ${nodes.map((n) => n.name).join(", ")}.`);
     return hit.id;
-  });
-  const r: any = (await graphql(PUBLISH, { id: productId, input: ids.map((publicationId) => ({ publicationId })) })).publishablePublish;
-  if (r.userErrors.length) throw new Error(errors(r.userErrors));
+  };
+  const leftOut = wanted.filter((w) => w.startsWith("-")).map((w) => idOf(w.slice(1).trim()));
+  const listed = wanted.filter((w) => !w.startsWith("-")).flatMap((w) => (w === "*" ? nodes.map((n) => n.id) : [idOf(w)]));
+  const ids = [...new Set(listed)].filter((id) => !leftOut.includes(id));
+  const input = (list: string[]) => list.map((publicationId) => ({ publicationId }));
+  if (leftOut.length) {
+    const r: any = (await graphql(UNPUBLISH, { id: productId, input: input(leftOut) })).publishableUnpublish;
+    if (r.userErrors.length) throw new Error(errors(r.userErrors));
+  }
+  if (ids.length) {
+    const r: any = (await graphql(PUBLISH, { id: productId, input: input(ids) })).publishablePublish;
+    if (r.userErrors.length) throw new Error(errors(r.userErrors));
+  }
 }
 
 export function shopifyProducts(graphql: AdminGraphql, options: ShopifyProductsOptions): ProductStore {

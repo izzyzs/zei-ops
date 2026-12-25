@@ -32,6 +32,8 @@ function fake(opts: { publications?: { id: string; name: string }[]; failPublish
       case "QuickAddPublish":
         if (publishFails-- > 0) throw new Error("Injected");
         return { publishablePublish: { userErrors: [] } };
+      case "QuickAddUnpublish":
+        return { publishableUnpublish: { userErrors: [] } };
       case "VariantsByCode":
         return { productVariants: { nodes: [] } }; // search lags: never sees the new product
       case "QuickAddTags":
@@ -92,6 +94,27 @@ describe("Quick add on Shopify (N1)", () => {
     const none = fake();
     await shopifyProducts(none.graphql, { locationId: "loc", publications: [] }).createProduct(product);
     expect(none.calls.some((c) => c.name === "QuickAddPublish")).toBe(false);
+  });
+
+  it("publishes on every sales channel except the ones left out, and takes it off those", async () => {
+    const channels = [
+      { id: "gid://shopify/Publication/1", name: "Online Store" },
+      { id: "gid://shopify/Publication/2", name: "Point of Sale" },
+      { id: "gid://shopify/Publication/3", name: "Shop" },
+    ];
+    const shop = fake({ publications: channels });
+    await shopifyProducts(shop.graphql, { locationId: "loc", publications: ["*", "-online store"] }).createProduct(product);
+    expect(shop.calls.find((c) => c.name === "QuickAddPublish")!.vars.input).toEqual([
+      { publicationId: "gid://shopify/Publication/2" },
+      { publicationId: "gid://shopify/Publication/3" },
+    ]);
+    expect(shop.calls.find((c) => c.name === "QuickAddUnpublish")!.vars.input).toEqual([{ publicationId: "gid://shopify/Publication/1" }]);
+  });
+
+  it("publishes nowhere when the channel to leave out is misspelled", async () => {
+    const shop = fake();
+    await expect(shopifyProducts(shop.graphql, { locationId: "loc", publications: ["*", "-Online Shop"] }).createProduct(product)).rejects.toThrow(/sales channel/);
+    expect(shop.calls.some((c) => c.name === "QuickAddPublish")).toBe(false);
   });
 
   it("handles from title and barcode", () => {
