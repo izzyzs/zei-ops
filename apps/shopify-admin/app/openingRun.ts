@@ -6,16 +6,16 @@
  * an upsert by handle or keyed once in the ledger (L3), so repeating a step
  * creates nothing new. Nothing here changes stock.
  *
- * Phases: read the snapshot, the newest offer costs and any opening lots
- * already written → review (the run waits for a person to confirm) → write
+ * Phases: read the snapshot, the newest offer costs, the past deliveries kept
+ * from imported invoices and any opening lots already written → review (the run waits for a person to confirm) → write
  * the lots → read the lot lists again → add each lot to its list → set Cost
- * per item where the cost came from an offer → record the opening balances in
+ * per item where the cost came from an invoice or offer → record the opening balances in
  * the ledger → done.
  *
  * No Prisma or Remix here, so the whole run can be tested with fakes.
  */
 
-import { costPerItem, fifoOrder, planOpening, recordEvent, type ExistingOpeningLot, type LedgerRepository, type OpeningPlan } from "@zei-ops/core";
+import { costPerItem, fifoOrder, OPENING_STOCK_DISTRIBUTOR, openingItemId, planOpening, recordEvent, type ExistingOpeningLot, type LedgerRepository, type OpenedLot, type OpeningPlan, type PastDelivery } from "@zei-ops/core";
 import {
   bulkDone,
   bulkFailed,
@@ -30,6 +30,7 @@ import {
   LISTS_QUERY,
   LOT_UPSERT_MUTATION,
   LOTS_QUERY,
+  loadDistributors,
   lotUpsertLines,
   newestOfferCosts,
   OFFERS_QUERY,
@@ -51,12 +52,12 @@ export type OpeningPhase = "snapshot" | "offers" | "lots" | "review" | "write-lo
 export const PHASE_LABELS: Record<OpeningPhase, string> = {
   snapshot: "Read on-hand and Cost per item",
   offers: "Read supplier offers",
-  lots: "Read opening lots already written",
+  lots: "Read past deliveries, and opening lots already written",
   review: "Waiting for your go-ahead",
   "write-lots": "Write opening lots",
   "lists-read": "Read lot lists again",
   lists: "Add lots to each product",
-  costs: "Set Cost per item from offers",
+  costs: "Set Cost per item to the oldest lot's cost",
   ledger: "Start the cost ledger balances",
   done: "Done",
 };
@@ -87,13 +88,20 @@ export interface OpeningData {
   snapshot: SnapshotVariant[];
   offerCosts: Record<string, string>;
   existing: Record<string, ExistingOpeningLot & { id: string }>;
+  /** What past invoices say was delivered, by product; only products with stock. Missing in runs from before layers. */
+  deliveries?: Record<string, PastDelivery[]>;
+  /** What the ledger held just before the snapshot (`OpeningLedger`). */
+  opened?: Record<string, OpenedLot[]>;
+  received?: Record<string, number>;
+  /** The distributors planned lots came from, by handle, read before the review. */
+  distributors?: Record<string, DistributorRecord>;
   /** Opening lot id by handle: those already in the store, then those written by this run. */
   lotIds: Record<string, string>;
   /** Each variant's lot list, read again just before the lists are written. */
   lists: Record<string, string[]>;
   /**
-   * Opening lots from an earlier run whose offer cost Cost per item should
-   * still show, chosen once when the costs phase starts (so its files stay
+   * Opening lots from an earlier run whose cost Cost per item should still
+   * show, chosen once when the costs phase starts (so its files stay
    * the same on Retry).
    */
   costExisting?: string[];
@@ -105,6 +113,8 @@ export interface OpeningDeps {
   /** The sales pull's start (creates it if it has none yet). */
   startPull(at: string): Promise<{ startedAt: string }>;
   locationId(): Promise<string>;
+  /** Every delivery kept from imported invoices. */
+  pastDeliveries?(): Promise<PastDelivery[]>;
   fetcher?: TextFetcher;
   now?: () => Date;
   /** How long one call may spend recording ledger events. */
@@ -149,8 +159,11 @@ export function newRun(id: string, shop: string, goLiveDate: string, at: string)
 
 /** The plan, rebuilt from the frozen snapshot each time: same inputs, same plan. */
 export function planFor(run: OpeningRun, data: OpeningData): OpeningPlan {
-  const rows = data.snapshot.map((v) => ({ ...v, newestOfferCost: data.offerCosts[v.itemId] ?? null }));
-  return planOpening(rows, run.goLiveDate, run.snapshotAt ?? run.createdAt, new Map(Object.entries(data.existing)));
+  const rows = data.snapshot.map((v) => ({ ...v, newestOfferCost: data.offerCosts[v.itemId] ?? null, deliveries: data.deliveries?.[v.itemId] }));
+  return planOpening(rows, run.goLiveDate, run.snapshotAt ?? run.createdAt, new Map(Object.entries(data.existing)), {
+    opened: new Map(Object.entries(data.opened ?? {})),
+    received: new Map(Object.entries(data.received ?? {})),
+  });
 }
 
 const NEXT: Partial<Record<OpeningPhase, OpeningPhase>> = {
@@ -169,6 +182,9 @@ function moveOn(run: OpeningRun, at: string): OpeningRun {
   const timings = { ...run.timings, [run.phase]: { ...run.timings[run.phase]!, end: at }, [next]: { start: at } };
   return { ...run, phase: next, job: null, chunk: 0, timings, status: next === "review" ? "waiting" : next === "done" ? "done" : "working" };
 }
+
+/** A new run can start only after the last one finished or was discarded: one that stopped after writing began must finish from its own snapshot. */
+export const canStart = (last: OpeningRun | null) => !last || last.status === "done" || last.status === "discarded";
 
 /** A run that has written nothing yet (still reading, or waiting for its go-ahead) can be discarded. */
 export const canDiscard = (run: OpeningRun) =>
@@ -189,15 +205,17 @@ export function retryRun(run: OpeningRun): OpeningRun {
 /** The lines each write phase sends, in chunks; the same every time it is asked. */
 function writeLines(phase: OpeningPhase, run: OpeningRun, data: OpeningData): object[] {
   const plan = planFor(run, data);
-  if (phase === "write-lots") return lotUpsertLines(plan.items, run.distributor!);
-  const written = plan.items.filter((i) => data.lotIds[i.lot.handle]);
+  // Opened products' Cost per item follows the ledger (`stillOnOpeningCost`).
+  const opening = plan.items.filter((i) => !i.rewrite);
+  if (phase === "write-lots") return lotUpsertLines(plan.items, run.distributor!, data.distributors);
   if (phase === "lists") {
     const fresh = data.snapshot.map((v) => ({ ...v, lotIds: data.lists[v.itemId] ?? v.lotIds }));
-    return variantListLines(fresh, new Map(Object.entries(data.lotIds)));
+    const dates = new Map<string, string | undefined>([...Object.entries(data.existing).map(([h, l]) => [h, l.dateReceived] as const), ...plan.items.map((i) => [i.lot.handle, i.lot.dateReceived] as const)]);
+    return variantListLines(fresh, new Map(Object.entries(data.lotIds)), dates);
   }
   if (phase === "costs") {
     const keep = new Set(data.costExisting ?? []);
-    return costLines(written, data.snapshot, new Map(Object.entries(data.existing).filter(([h]) => keep.has(h))));
+    return costLines(opening, data.snapshot, new Map(Object.entries(data.existing).filter(([h]) => keep.has(h))));
   }
   return [];
 }
@@ -210,25 +228,53 @@ const QUERIES: Partial<Record<OpeningPhase, (deps: OpeningDeps) => Promise<strin
   "lists-read": async () => LISTS_QUERY,
 };
 
+type OpeningEvent = OpeningPlan["resumeEvents"][number];
+
+/** Opening events with each product's together, oldest lot first. */
+function byProduct(events: OpeningEvent[]): OpeningEvent[] {
+  const groups = new Map<string, OpeningEvent[]>();
+  for (const e of events) groups.set(e.itemId, [...(groups.get(e.itemId) ?? []), e]);
+  return [...groups.values()].flatMap((g) => g.sort((a, b) => a.dateReceived.localeCompare(b.dateReceived)));
+}
+
+/** What the ledger holds before the snapshot: the opening lots of products already opened, and received units of the others. Units held outside any lot are left out: they are stock the nightly check couldn't explain, and it takes them off again once a lot covers them. */
+async function ledgerBefore(ledger: LedgerRepository): Promise<Required<Pick<OpeningData, "opened" | "received">>> {
+  const opened: Record<string, OpenedLot[]> = {};
+  const received: Record<string, number> = {};
+  for (const { itemId, lots } of await ledger.loadAll()) {
+    const own = lots.filter((l) => l.opening);
+    const left = lots.reduce((n, l) => n + l.left, 0);
+    if (own.length) opened[itemId] = own.map((l) => ({ lotHandle: l.lotHandle, received: l.received, unitCost: l.unitCost, costBasis: l.costBasis, dateReceived: l.dateReceived }));
+    else if (left) received[itemId] = left;
+  }
+  return { opened, received };
+}
+
 /**
- * Earlier opening lots that took an offer cost, where Cost per item should
- * still be that cost: the ledger never started (a run stopped first), or the
- * opening lot is still the oldest with units left and the ledger hasn't
- * written its cost. Once the ledger has moved on to a later lot, Cost per
- * item belongs to that lot (L6) and is left alone.
+ * Earlier opening lots that Cost per item should still follow: all of a
+ * product's lots when its balance never started (a run stopped first), or its
+ * oldest lot with units left when that is an opening lot whose cost the
+ * ledger hasn't written. Once the ledger has moved on to a later lot, Cost
+ * per item belongs to that lot (L6) and is left alone.
  */
-async function stillOnOfferCost(data: OpeningData, ledger: LedgerRepository): Promise<string[]> {
+async function stillOnOpeningCost(data: OpeningData, ledger: LedgerRepository): Promise<string[]> {
   const out: string[] = [];
-  for (const [handle, lot] of Object.entries(data.existing)) {
-    if (lot.costBasis !== "offer" || !lot.unitCost) continue;
-    const book = await ledger.load(handle.slice("opening-".length));
-    if (!book) {
-      out.push(handle);
+  const byItem = new Map<string, string[]>();
+  for (const handle of Object.keys(data.existing)) {
+    const itemId = openingItemId(handle);
+    if (itemId) byItem.set(itemId, [...(byItem.get(itemId) ?? []), handle]);
+  }
+  const books = new Map((await ledger.loadAll()).map((b) => [b.itemId, b]));
+  for (const [itemId, handles] of byItem) {
+    const book = books.get(itemId);
+    if (!book?.lots.some((l) => l.opening)) {
+      out.push(...handles);
       continue;
     }
-    // L6: the cost the ledger says Shopify should show; write only if it is this lot's and not yet written.
+    // L6: the cost the ledger says Shopify should show; write only if it is an opening lot's and not yet written.
     const want = costPerItem(book);
-    if (want.write && want.cost === lot.unitCost && fifoOrder(book.lots).find((l) => l.left > 0)?.lotHandle === handle) out.push(handle);
+    const oldest = fifoOrder(book.lots).find((l) => l.left > 0)?.lotHandle;
+    if (want.write && oldest && handles.includes(oldest) && want.cost === data.existing[oldest]!.unitCost) out.push(oldest);
   }
   return out;
 }
@@ -257,6 +303,9 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
         // Sales from this moment on reach the ledger through the pull.
         const pull = await deps.startPull(at);
         r = { ...r, snapshotAt: at, pullStartedAt: pull.startedAt };
+        const before = await ledgerBefore(deps.ledger);
+        const job = await startBulkQuery(deps.graphql, await query(deps));
+        return { run: { ...r, job }, data: { ...data, ...before }, dataChanged: true };
       }
       return same({ ...r, job: await startBulkQuery(deps.graphql, await query(deps)) });
     }
@@ -269,7 +318,18 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
     if (phase === "offers") next = { ...data, offerCosts: Object.fromEntries(newestOfferCosts(lines)) };
     if (phase === "lots") {
       const existing = Object.fromEntries(existingOpeningLots(lines));
-      next = { ...data, existing, lotIds: Object.fromEntries(Object.entries(existing).map(([h, l]) => [h, l.id])) };
+      const stocked = new Set(data.snapshot.filter((v) => (v.onHand ?? 0) > 0 || data.opened?.[v.itemId]).map((v) => v.itemId));
+      const deliveries: Record<string, PastDelivery[]> = {};
+      for (const d of (await deps.pastDeliveries?.()) ?? []) if (stocked.has(d.itemId)) (deliveries[d.itemId] ??= []).push(d);
+      next = { ...data, existing, deliveries, lotIds: Object.fromEntries(Object.entries(existing).map(([h, l]) => [h, l.id])) };
+      // Checked before the go-ahead, while the run can still be stopped.
+      const needed = new Set(planFor(run, next).items.map((i) => i.lot.distributorHandle).filter((h) => h !== OPENING_STOCK_DISTRIBUTOR));
+      if (needed.size) {
+        const distributors = Object.fromEntries((await loadDistributors(deps.graphql)).filter((d) => needed.has(d.handle)).map((d) => [d.handle, d]));
+        const gone = [...needed].filter((h) => !distributors[h]);
+        if (gone.length) throw new Error(`Past invoices name distributors that aren't in the store: ${gone.join(", ")}. Add them on the Distributors page, then retry.`);
+        next = { ...next, distributors };
+      }
     }
     if (phase === "lists-read") next = { ...data, lists: Object.fromEntries(parseLists(lines)) };
     let r = moveOn(run, at);
@@ -282,7 +342,7 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
   if (mutation) {
     let r = run;
     if (phase === "write-lots" && !r.distributor) r = { ...r, distributor: await ensureOpeningDistributor(deps.graphql) };
-    if (phase === "costs" && !data.costExisting) return { run: r, data: { ...data, costExisting: await stillOnOfferCost(data, deps.ledger) }, dataChanged: true };
+    if (phase === "costs" && !data.costExisting) return { run: r, data: { ...data, costExisting: await stillOnOpeningCost(data, deps.ledger) }, dataChanged: true };
     const chunks = chunk(writeLines(phase, r, data), deps.chunkSize ?? 10_000);
     if (!r.job) {
       if (r.chunk >= chunks.length) return same(moveOn(r, at));
@@ -310,11 +370,13 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
   // ---- the ledger: opening balances for every lot in the store, in batches
   if (phase === "ledger") {
     const plan = planFor(run, data);
-    const events = [...plan.items.filter((i) => data.lotIds[i.lot.handle]).map((i) => i.event), ...plan.resumeEvents];
+    // Every planned lot, also one Shopify refused: the balance starts whole, and a new run writes the missing entry.
+    const events = byProduct([...plan.items.filter((i) => !i.rewrite).map((i) => i.event), ...plan.resumeEvents]);
     const started = Date.now();
     let i = run.ledgerDone;
     let recorded = 0;
-    while (i < events.length && Date.now() - started < (deps.budgetMs ?? 15_000)) {
+    // Never stops between two lots of one product: a pull or nightly check would find its balance half started.
+    while (i < events.length && (Date.now() - started < (deps.budgetMs ?? 15_000) || (i > 0 && events[i]!.itemId === events[i - 1]!.itemId))) {
       const event = events[i]!;
       const r = await recordEvent(deps.ledger, event);
       if (r.applied) recorded++;

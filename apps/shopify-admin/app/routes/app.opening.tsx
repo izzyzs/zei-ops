@@ -9,9 +9,9 @@ import { confirm, discard, latestRun, retry, startRun, stepRun } from "../openin
 import { canDiscard, PHASE_LABELS, type OpeningPhase, type OpeningRun } from "../openingRun";
 
 /**
- * Go-live opening stock (build step 5b, R7): one opening lot per product
- * with stock, from the on-hand count and Cost per item at the snapshot, with
- * no stock change. Not in the menu: it runs once per store at go-live, and
+ * Go-live opening stock (build step 5b, R7): each product's units on hand at
+ * the snapshot, in one lot per past delivery (from imported invoices), newest
+ * first, and one older lot for units they don't explain. No stock change. Not in the menu: it runs once per store at go-live, and
  * on a development store for the full-size rehearsal. Only stores on the
  * deployment's allowlist can run it.
  */
@@ -94,8 +94,9 @@ export default function OpeningPage() {
     <s-page heading="Go-live opening stock">
       <s-section>
         <p>
-          Makes one opening lot for every product with stock, from its on-hand count and Cost per item right now, so the cost ledger starts from what
-          is on the shelves. It changes no stock. Run it once, at go-live, while the store is closed and nothing is being received.
+          Makes opening lots for every product with stock, so the cost ledger starts from what is on the shelves. Units are matched to the newest
+          deliveries on the imported invoices first; units they don't explain go in one older lot with an estimated cost. Import the past invoices
+          before this. It changes no stock. Run it once, at go-live, while the store is closed and nothing is being received.
         </p>
         {!ok && <s-banner tone="critical">This store is not on this deployment's allowlist, so the opening step can't run here.</s-banner>}
         {error && <s-banner tone="critical">{error}</s-banner>}
@@ -143,10 +144,15 @@ export default function OpeningPage() {
                   <tr><td>Products read</td><td>{run.summary.products}</td></tr>
                   <tr><td>With stock</td><td>{run.summary.withStock}</td></tr>
                   <tr><td>Opening lots to write</td><td>{run.summary.lotsPlanned}</td></tr>
+                  {!!run.summary.rewritten && <tr><td>Lots Shopify refused earlier, written again</td><td>{run.summary.rewritten}</td></tr>}
                   <tr><td>Already opened (skipped)</td><td>{run.summary.alreadyOpened}</td></tr>
                   <tr><td>Units in new lots</td><td>{run.summary.units}</td></tr>
+                  <tr><td>Lots from past deliveries</td><td>{run.summary.layers?.lots ?? 0}</td></tr>
+                  <tr><td>Units in them</td><td>{run.summary.layers?.units ?? 0}</td></tr>
+                  <tr><td>Products with any</td><td>{run.summary.layers?.products ?? 0}</td></tr>
+                  <tr><td colSpan={2}><strong>Lots for units no delivery explains</strong></td></tr>
                   <tr><td>Cost from Cost per item</td><td>{run.summary.byCostBasis.shopify_cost}</td></tr>
-                  <tr><td>Cost from newest offer (estimate; Cost per item set to it)</td><td>{run.summary.byCostBasis.offer}</td></tr>
+                  <tr><td>Cost from the oldest delivery used, or the newest offer (estimate)</td><td>{run.summary.byCostBasis.offer}</td></tr>
                   <tr><td>No cost yet (filled from first delivery)</td><td>{run.summary.byCostBasis.pending}</td></tr>
                   <tr><td>No stock or negative (no lot)</td><td>{run.summary.skippedNoStock}</td></tr>
                   <tr><td>Stock not tracked here (no lot)</td><td>{run.summary.skippedUntracked}</td></tr>
@@ -163,7 +169,7 @@ export default function OpeningPage() {
 
             {run.phase === "review" && run.status === "waiting" && (
               <div>
-                <p>Check the numbers above. Confirming writes the opening lots, adds them to each product, sets Cost per item where it came from an offer, and starts the ledger. It changes no stock.</p>
+                <p>Check the numbers above. Confirming writes the opening lots, adds them to each product, sets Cost per item to the oldest lot's cost, and starts the ledger. It changes no stock.</p>
                 <label>
                   Type <code>{shop}</code> <input value={typed} onChange={(e) => setTyped(e.target.value)} style={{ width: 260 }} />
                 </label>{" "}

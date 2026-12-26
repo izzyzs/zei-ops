@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { recordEvent } from "@zei-ops/core";
+import { ledgerUnits, recordEvent } from "@zei-ops/core";
 import { MemoryLedgerRepo } from "../packages/core/src/testing/ledgerMemory";
-import { advance, canDiscard, confirmRun, newRun, retryRun, type OpeningData, type OpeningDeps, type OpeningRun } from "../apps/shopify-admin/app/openingRun";
+import { advance, canDiscard, canStart, confirmRun, newRun, retryRun, type OpeningData, type OpeningDeps, type OpeningRun } from "../apps/shopify-admin/app/openingRun";
 
 /**
  * A fake Shopify that runs bulk queries and bulk mutations in memory, and
  * logs every operation, so the whole opening run can be checked end to end:
- * R7 (no inventory change, one lot per variant with stock, a re-run creates
- * nothing new) and resuming after a stop.
+ * R7 (no inventory change, opening lots that add up to on-hand, a re-run
+ * creates nothing new) and resuming after a stop.
  */
 interface Variant {
   itemId: string;
@@ -25,6 +25,8 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
   const uploads = new Map<string, string>();
   let nextId = 1000;
   let failNextJob = false;
+  /** Lots Shopify refuses, by handle. */
+  const refuse = new Set<string>();
   const gid = (t: string, n: string | number) => `gid://shopify/${t}/${n}`;
   const job = (result: object[]) => {
     const id = gid("BulkOperation", nextId++);
@@ -62,6 +64,7 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
   const runMutation = (m: string, line: any, n: number): object => {
     if (m.includes("metaobjectUpsert")) {
       const handle = line.handle.handle;
+      if (refuse.has(handle)) return { data: { metaobjectUpsert: { metaobject: null, userErrors: [{ message: "refused" }] } }, __lineNumber: n };
       const existing = lots.get(handle);
       const id = existing?.id ?? gid("Metaobject", nextId++);
       lots.set(handle, { id, fields: Object.fromEntries(line.metaobject.fields.map((f: any) => [f.key, f.value])) });
@@ -105,6 +108,7 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
       distributors.set(variables.handle.handle, id);
       return { metaobjectUpsert: { metaobject: { id, handle: variables.handle.handle }, userErrors: [] } };
     }
+    if (query.includes('type: "distributor"')) return { metaobjects: { nodes: [{ id: gid("Metaobject", 71), handle: "acme-wholesale", name: { value: "Acme Wholesale" } }], pageInfo: { hasNextPage: false } } };
     throw new Error(`unexpected call ${name}`);
   };
 
@@ -117,7 +121,7 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
     return { ok: true, status: 200, text: async () => jobs.get(id)!.result.map((l) => JSON.stringify(l)).join("\n") + "\n" };
   };
 
-  return { graphql, fetcher, ops, lots, costs, variants, failNext: () => (failNextJob = true) };
+  return { graphql, fetcher, ops, lots, costs, variants, refuse, failNext: () => (failNextJob = true) };
 }
 
 const variants = (): Variant[] => [
@@ -277,6 +281,120 @@ describe("the opening run", () => {
     store.variants[0]!.lots = ["gid://shopify/Metaobject/55"]; // received during the review
     ({ run, data } = await drive(confirmRun(run, "A", "t"), data, deps));
     expect(store.variants[0]!.lots).toEqual(["gid://shopify/Metaobject/55", store.lots.get("opening-1")!.id]);
+  });
+
+  describe("in layers, from past deliveries", () => {
+    const past = (itemId: string, invoiceDate: string, units: number, unitCost: string) => ({ distributorHandle: "acme-wholesale", invoiceNumber: invoiceDate, invoiceDate, itemId, units, unitCost });
+    const layered = () => {
+      const s = setup();
+      s.deps.pastDeliveries = async () => [past("1", "2026-06-01", 2, "2.10"), past("1", "2026-12-01", 2, "2.80"), past("3", "2026-12-01", 24, "0.90"), past("4", "2026-12-01", 5, "1.00")];
+      return s;
+    };
+    const ref = (n: string) => `opening-1-acme-wholesale--${n}`;
+
+    it("writes one lot per delivery, lists them newest first, and sets Cost per item to the oldest (R7, L6)", async () => {
+      const { store, ledger, deps } = layered();
+      let { run, data } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      ({ run, data } = await drive(run, data, deps));
+      expect(run.summary).toMatchObject({ lotsPlanned: 5, units: 10, layers: { lots: 3, units: 6, products: 2 } });
+      ({ run, data } = await drive(confirmRun(run, "A", "t"), data, deps));
+      expect(run).toMatchObject({ status: "done", failures: [] });
+      const id = (h: string) => store.lots.get(h)!.id;
+      expect(store.variants[0]!.lots).toEqual([id(ref("2026-12-01")), id(ref("2026-06-01")), id("opening-1")]);
+      expect(store.lots.get(ref("2026-06-01"))!.fields).toMatchObject({ quantity_received: "2", invoice_number: "2026-06-01", distributor: "gid://shopify/Metaobject/71", cost_basis: "invoice" });
+      expect(store.costs.get("1")).toBe("2.10"); // the unexplained unit, at the oldest delivery's cost
+      expect(store.costs.get("3")).toBe("0.90");
+      expect((await ledger.load("1"))!.lots.reduce((n, l) => n + l.left, 0)).toBe(5);
+      expect(store.ops.filter((o) => INVENTORY_QTY.test(o))).toEqual([]);
+
+      const lotsBefore = structuredClone([...store.lots]);
+      const ledgerBefore = structuredClone([...ledger.ledgers]);
+      store.variants[0]!.onHand = 60; // a delivery came in since
+      let again = newRun("run2", "dev.myshopify.com", "2027-01-02", "2027-02-02T08:00:00.000Z");
+      again = await drive(again.run, again.data, deps);
+      again = await drive(confirmRun(again.run, "A", "t"), again.data, deps);
+      expect(again.run.status).toBe("done");
+      expect([...store.lots]).toEqual(lotsBefore);
+      expect([...ledger.ledgers]).toEqual(ledgerBefore);
+    });
+
+    it("a lot Shopify refuses still starts the whole balance, and a new run writes the missing entry", async () => {
+      const { store, ledger, deps } = layered();
+      store.refuse.add(ref("2026-06-01"));
+      let r = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      r = await drive(r.run, r.data, deps);
+      r = await drive(confirmRun(r.run, "A", "t"), r.data, deps);
+      expect(r.run.failures).toHaveLength(1);
+      expect((await ledger.load("1"))!.lots.reduce((n, l) => n + l.left, 0)).toBe(5);
+      expect(store.costs.get("1")).toBe("2.10");
+      expect(store.lots.has(ref("2026-06-01"))).toBe(false);
+
+      // Every unit sells before the next run: nothing is counted twice or lost.
+      await recordEvent(ledger, { kind: "sale", key: "s1", itemId: "1", quantity: 5, revenue: "20.00", at: "2027-01-03T10:00:00Z" });
+      store.variants[0]!.onHand = 0;
+      store.refuse.clear();
+      const ledgerBefore = structuredClone([...ledger.ledgers]);
+      r = newRun("run2", "dev.myshopify.com", "2027-01-02", "2027-01-04T08:00:00.000Z");
+      r = await drive(r.run, r.data, deps);
+      expect(r.run.summary).toMatchObject({ lotsPlanned: 0, rewritten: 1 });
+      r = await drive(confirmRun(r.run, "A", "t"), r.data, deps);
+      expect(r.run).toMatchObject({ status: "done", failures: [] });
+      expect(store.lots.get(ref("2026-06-01"))!.fields).toMatchObject({ quantity_received: "2", invoice_number: "2026-06-01", distributor: "gid://shopify/Metaobject/71" });
+      expect(new Set(store.variants[0]!.lots).size).toBe(3);
+      expect([...ledger.ledgers]).toEqual(ledgerBefore);
+      expect(ledgerUnits((await ledger.load("1"))!)).toBe(0);
+    });
+
+    it("a product first received after go-live gets no opening lot on a re-run (R7)", async () => {
+      const { ledger, deps } = layered();
+      await recordEvent(ledger, { kind: "receive", key: "rc1", itemId: "1", lotHandle: "lot-1", quantity: 5, unitCost: "2.00", dateReceived: "2027-01-05", at: "2027-01-05T10:00:00Z" });
+      let r = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-06T08:00:00.000Z");
+      r = await drive(r.run, r.data, deps);
+      expect(r.run.summary).toMatchObject({ lotsPlanned: 2 });
+    });
+
+    it("a time limit never stops the ledger between two lots of one product", async () => {
+      const { ledger, deps } = layered();
+      let r = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      r = await drive(r.run, r.data, deps);
+      r = { run: confirmRun(r.run, "A", "t"), data: r.data };
+      while (r.run.phase !== "ledger") r = await advance(r.run, r.data, deps);
+      const commit = ledger.commit.bind(ledger);
+      let n = 0;
+      const now = Date.now;
+      ledger.commit = async (c) => (++n === 1 && (Date.now = () => now() + 60_000), commit(c)); // the budget runs out after the first lot
+      try {
+        r = await advance(r.run, r.data, deps);
+      } finally {
+        Date.now = now;
+      }
+      expect(r.run.phase).toBe("ledger");
+      const [book, ...others] = [...ledger.ledgers.values()];
+      expect(others).toEqual([]);
+      expect(ledgerUnits(book!)).toBe(5);
+      expect(book!.lots[0]!.lotHandle).toBe("opening-1");
+    });
+
+    it("a new run can't replace one that stopped after writing began", () => {
+      const { run } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      expect(canStart(null)).toBe(true);
+      expect(canStart({ ...run, phase: "ledger", status: "failed" })).toBe(false);
+      expect(canStart({ ...run, phase: "done", status: "done" })).toBe(true);
+    });
+
+    it("a distributor missing from the store stops the run before the go-ahead, and Retry reads it again", async () => {
+      const { deps } = layered();
+      const known = deps.pastDeliveries!;
+      deps.pastDeliveries = async () => (await known()).map((x) => ({ ...x, distributorHandle: "northside" }));
+      let { run, data } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      ({ run, data } = await drive(run, data, deps));
+      expect(run).toMatchObject({ status: "failed", phase: "lots" });
+      expect(run.error).toContain("northside");
+      expect(canDiscard(run)).toBe(true);
+      deps.pastDeliveries = known;
+      ({ run, data } = await drive(retryRun(run), data, deps));
+      expect(run.phase).toBe("review");
+    });
   });
 
   it("does nothing while waiting, and refuses a go-ahead twice", async () => {

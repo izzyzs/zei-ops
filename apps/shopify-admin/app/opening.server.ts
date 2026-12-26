@@ -1,7 +1,8 @@
 import { receivingLocation, type AdminGraphql } from "@zei-ops/adapter-shopify";
 import prisma from "./db.server";
 import { ledgerFor, syncFor } from "./ledger.server";
-import { advance, canDiscard, confirmRun, newRun, retryRun, type OpeningData, type OpeningRun } from "./openingRun";
+import { advance, canDiscard, canStart, confirmRun, newRun, retryRun, type OpeningData, type OpeningRun } from "./openingRun";
+import { loadPastDeliveries } from "./pastDeliveries.server";
 import { assertWritableStore, receivingConfig } from "./zei.server";
 
 /**
@@ -28,8 +29,7 @@ async function save(run: OpeningRun, data: OpeningData | null, expected?: Openin
 export async function startRun(shop: string, goLiveDate: string): Promise<OpeningRun> {
   assertWritableStore(shop);
   const current = await latestRun(shop);
-  if (current && (current.run.status === "working" || current.run.status === "waiting"))
-    throw new Error("A run is already going. Finish it, or let it stop, before starting another.");
+  if (!canStart(current?.run ?? null)) throw new Error("A run isn't finished. Finish it, Retry it, or discard it before starting another.");
   const at = new Date().toISOString();
   const { run, data } = newRun(`run-${at.replace(/[:.]/g, "-")}`, shop, goLiveDate, at);
   await prisma.openingRun.create({ data: { id: run.id, shop, state: JSON.stringify(run), data: JSON.stringify(data) } });
@@ -49,6 +49,7 @@ export async function stepRun(shop: string, graphql: AdminGraphql): Promise<Open
       graphql,
       ledger: ledgerFor(shop),
       startPull: (at) => syncFor(shop).start("orders", at),
+      pastDeliveries: () => loadPastDeliveries(shop),
       locationId: async () => (await receivingLocation(graphql, receivingConfig.location())).id,
     });
     if (!(await save(out.run, out.dataChanged ? out.data : null, current.run))) return (await latestRun(shop))?.run ?? null;

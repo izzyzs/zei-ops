@@ -22,7 +22,10 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 ## 2026-12-26: opening stock built in layers from past invoices
 
 - **At go-live, a product's opening stock becomes one lot per past delivery, working back from the newest invoice until the units on the shelf are covered.** Units the invoices can't explain go in one older lot, marked as an estimate. This replaces the single opening lot per product. Why: the oldest units sell first, so what is on the shelf came from the latest deliveries, and one cost for all of it (or none) makes margins wrong.
-- **Not built yet. It changes invariant R7** ("at most one opening lot per variant"). The rule and its test change in the pull request that builds it: a product's opening lots add up to on-hand at the snapshot, no inventory changes, and a re-run creates nothing new.
+- **It changes invariant R7** (was "at most one opening lot per variant"): a product's opening lots add up to on-hand at the snapshot, no inventory changes, and a re-run creates nothing new. The tests written for the old rule still pass unchanged, since a product with no deliveries still gets one lot; new ones cover layers.
+- **The older lot takes the oldest used delivery's cost, marked as an estimate,** even when Shopify has a Cost per item. Why: that is the nearest known price to those units, while Cost per item can have been typed at any time. With no deliveries on record, the Dec 8 cost rule stays.
+- **Every product with stock is built this way, also those that have a cost in Shopify,** and Cost per item is then set to the oldest lot's cost (L6).
+- **The ledger starts each product's whole balance from the frozen snapshot, even if Shopify refuses one of its lots;** a new run writes the missing entry. Why: waiting for a second run would mean working out what sold in between.
 - **Order of work:** the Product costs page, AI invoice reading with past invoices loaded as offers, layered opening stock, then Build order.
 
 ## 2026-12-26: Product costs page, and past invoices as offers

@@ -22,6 +22,9 @@ export class MemoryLedgerRepo implements LedgerRepository {
     const l = this.ledgers.get(itemId);
     return l ? clone(l) : null;
   }
+  async loadAll() {
+    return clone([...this.ledgers.values()]);
+  }
   async movesFor(eventKey: string) {
     return clone(this.moves.filter((m) => m.eventKey === eventKey));
   }

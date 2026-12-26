@@ -21,6 +21,8 @@ export interface LedgerCommit {
 export interface LedgerRepository {
   hasEvent(key: string): Promise<boolean>;
   load(itemId: string): Promise<ProductLedger | null>;
+  /** Every product's ledger, in one read. */
+  loadAll(): Promise<ProductLedger[]>;
   /** The moves an event made. */
   movesFor(eventKey: string): Promise<LedgerMove[]>;
   /**

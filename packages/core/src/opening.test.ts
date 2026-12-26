@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ledgerUnits } from "./ledger";
 import { recordEvent } from "./ledgerBook";
-import { fillPendingOpening, firstDeliveryRecost, openingCost, openingLotHandle, planOpening, type OpeningSnapshotRow } from "./opening";
+import { fillPendingOpening, firstDeliveryRecost, openingCost, openingItemId, openingLayerHandle, openingLotHandle, planOpening, type OpeningPlan, type OpeningSnapshotRow } from "./opening";
+import { fifoOrder } from "./ledger";
+import type { PastDelivery } from "./pastDeliveries";
 import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
 import { MemoryLedgerRepo } from "./testing/ledgerMemory";
 import { seeded } from "./testing/memory";
@@ -106,6 +108,154 @@ describe("R7: the opening step", () => {
 
   it("refuses a go-live date that isn't YYYY-MM-DD", () => {
     expect(() => planOpening([], "12/20/2026", at)).toThrow(/YYYY-MM-DD/);
+  });
+});
+
+describe("R7: opening stock in layers (decided Dec 26)", () => {
+  const delivery = (itemId: string, invoiceDate: string, units: number, unitCost: string, over: Partial<PastDelivery> = {}): PastDelivery => ({
+    distributorHandle: "acme-wholesale",
+    invoiceNumber: `A-${invoiceDate}`,
+    invoiceDate,
+    itemId,
+    units,
+    unitCost,
+    ...over,
+  });
+  const withDeliveries = (seed: number, n?: number): OpeningSnapshotRow[] => {
+    const rand = seeded(seed * 31);
+    return randomSnapshot(seed, n).map((row) => ({
+      ...row,
+      deliveries: Array.from({ length: Math.floor(rand() * 5) }, (_, i) =>
+        delivery(row.itemId, `2026-${String(1 + Math.floor(rand() * 12)).padStart(2, "0")}-15`, 1 + Math.floor(rand() * 12), (rand() * 9).toFixed(2), {
+          invoiceNumber: `N${i}`,
+          distributorHandle: rand() < 0.5 ? "acme-wholesale" : "northside-distributors",
+        }),
+      ),
+    }));
+  };
+  const written = (items: OpeningPlan["items"]) =>
+    new Map(items.map(({ lot }) => [lot.handle, { quantityReceived: lot.quantityReceived, unitCost: lot.unitCostPaid?.amount ?? null, costBasis: lot.costBasis, dateReceived: lot.dateReceived }]));
+
+  it("covers what is on hand from the newest delivery back, and puts the rest in one older lot at an estimated cost", () => {
+    const plan = planOpening(
+      [{ itemId: "7", onHand: 20, shopifyCost: "9.99", deliveries: [delivery("7", "2026-03-01", 6, "2.00"), delivery("7", "2026-11-01", 12, "2.40"), delivery("7", "2026-08-01", 0, "5.00")] }],
+      GO_LIVE,
+      at,
+    );
+    expect(plan.items.map(({ lot, estimated }) => [lot.handle, lot.quantityReceived, lot.unitCostPaid?.amount, lot.costBasis, lot.dateReceived, lot.distributorHandle, estimated])).toEqual([
+      ["opening-7-acme-wholesale--a-2026-11-01", 12, "2.40", "invoice", "2026-11-01", "acme-wholesale", false],
+      ["opening-7-acme-wholesale--a-2026-03-01", 6, "2.00", "invoice", "2026-03-01", "acme-wholesale", false],
+      ["opening-7", 2, "2.00", "offer", "2026-02-28", OPENING_STOCK_DISTRIBUTOR, true],
+    ]);
+    expect(plan.summary).toMatchObject({ lotsPlanned: 3, units: 20, layers: { lots: 2, units: 18, products: 1 }, byCostBasis: { shopify_cost: 0, offer: 1, pending: 0 } });
+    expect(plan.items.map((i) => openingItemId(i.lot.handle))).toEqual(["7", "7", "7"]);
+  });
+
+  it("takes only part of a delivery when newer units cover the rest, and leaves out deliveries after go-live", () => {
+    const plan = planOpening([{ itemId: "7", onHand: 5, deliveries: [delivery("7", "2026-12-25", 50, "3.00"), delivery("7", "2026-11-01", 12, "2.40")] }], GO_LIVE, at);
+    expect(plan.items.map((i) => [i.lot.dateReceived, i.lot.quantityReceived])).toEqual([["2026-11-01", 5]]);
+  });
+
+  it("free goods keep their $0 but never price older units", () => {
+    const plan = planOpening([{ itemId: "7", onHand: 9, shopifyCost: "1.80", deliveries: [delivery("7", "2026-11-01", 4, "0.00")] }], GO_LIVE, at);
+    expect(plan.items.map((i) => [i.lot.unitCostPaid?.amount, i.lot.costBasis])).toEqual([
+      ["0.00", "invoice"],
+      ["1.80", "shopify_cost"],
+    ]);
+  });
+
+  it("each product's opening lots add up to its on-hand count, each no bigger than its delivery, and the ledger sells the oldest first (property)", async () => {
+    for (let seed = 1; seed <= 15; seed++) {
+      const rows = withDeliveries(seed, 60);
+      const plan = planOpening(rows, GO_LIVE, at);
+      expect(new Set(plan.items.map((i) => i.lot.handle)).size).toBe(plan.items.length);
+      const repo = new MemoryLedgerRepo();
+      for (const { event } of [...plan.items, ...plan.items]) await recordEvent(repo, event);
+      for (const row of rows) {
+        const lots = plan.items.filter((i) => i.lot.itemId === row.itemId).map((i) => i.lot);
+        expect(lots.reduce((n, l) => n + l.quantityReceived, 0)).toBe(Math.max(row.onHand ?? 0, 0));
+        for (const l of lots.filter((x) => x.invoiceNumber)) expect(l.quantityReceived).toBeLessThanOrEqual(row.deliveries!.find((d) => d.invoiceNumber === l.invoiceNumber)!.units);
+        if (!lots.length) continue;
+        const book = (await repo.load(row.itemId))!;
+        expect(ledgerUnits(book)).toBe(row.onHand);
+        const dates = fifoOrder(book.lots).map((l) => l.dateReceived);
+        expect(dates).toEqual([...dates].sort());
+        const rest = lots.find((l) => l.handle === openingLotHandle(row.itemId));
+        if (rest) expect(fifoOrder(book.lots)[0]!.lotHandle).toBe(rest.handle);
+      }
+    }
+  });
+
+  it("a re-run creates nothing new, even when stock or deliveries changed since", () => {
+    const rows = withDeliveries(4);
+    const first = planOpening(rows, GO_LIVE, at);
+    const lots = written(first.items);
+    const again = planOpening(rows, GO_LIVE, at, lots);
+    expect(again.items).toEqual([]);
+    expect(new Set(again.resumeEvents.map((e) => JSON.stringify(e)))).toEqual(new Set(first.items.map((i) => JSON.stringify(i.event))));
+    const later = rows.map((r) => ({ ...r, onHand: r.onHand === null ? null : r.onHand + 40, deliveries: [...r.deliveries!, delivery(r.itemId, "2026-12-19", 40, "1.00")] }));
+    const opened = new Map(first.items.map((i) => [i.lot.itemId, []]));
+    expect(planOpening(later, GO_LIVE, at, lots, { opened, received: new Map() }).items.filter((i) => opened.has(i.lot.itemId))).toEqual([]);
+  });
+
+  it("a product a run left half written gets only its missing lots, so it still adds up (property)", () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const rows = withDeliveries(seed);
+      const first = planOpening(rows, GO_LIVE, at);
+      const rand = seeded(seed);
+      const some = first.items.filter(() => rand() < 0.5);
+      const resumed = planOpening(rows, GO_LIVE, at, written(some));
+      const handles = [...some, ...resumed.items].map((i) => i.lot.handle);
+      expect([...handles].sort()).toEqual(first.items.map((i) => i.lot.handle).sort());
+      for (const row of rows) {
+        const units = [...some, ...resumed.items].filter((i) => i.lot.itemId === row.itemId).reduce((n, i) => n + i.lot.quantityReceived, 0);
+        expect(units).toBe(Math.max(row.onHand ?? 0, 0));
+      }
+    }
+  });
+});
+
+describe("R7: finishing a product a run left half written", () => {
+  const d = (invoiceDate: string, units: number, unitCost: string): PastDelivery => ({ distributorHandle: "acme-wholesale", invoiceNumber: invoiceDate, invoiceDate, itemId: "7", units, unitCost });
+  const deliveries = [d("2026-11-01", 2, "2.40"), d("2026-08-01", 2, "2.10")];
+  const first = planOpening([{ itemId: "7", onHand: 5, deliveries }], GO_LIVE, at).items;
+  const lotsOf = (items: OpeningPlan["items"]) => new Map(items.map(({ lot }) => [lot.handle, { quantityReceived: lot.quantityReceived, unitCost: lot.unitCostPaid?.amount ?? null, costBasis: lot.costBasis, dateReceived: lot.dateReceived }]));
+  const without = (n: number) => lotsOf(first.filter((_, i) => i !== n));
+  const lots = (plan: OpeningPlan) => plan.items.map((i) => [i.lot.handle, i.lot.quantityReceived, i.lot.unitCostPaid?.amount, i.lot.dateReceived]);
+
+  it("gets only its missing lots", () => {
+    const plan = planOpening([{ itemId: "7", onHand: 5, deliveries }], GO_LIVE, at, without(1));
+    expect(lots(plan)).toEqual([["opening-7-acme-wholesale--2026-08-01", 2, "2.10", "2026-08-01"]]);
+    expect(plan.resumeEvents).toHaveLength(2);
+  });
+
+  it("an opened product's lot missing from the store is written again as the ledger has it, whatever is on hand now", () => {
+    const opened = new Map([["7", first.map((i) => ({ lotHandle: i.lot.handle, received: i.lot.quantityReceived, unitCost: i.lot.unitCostPaid!.amount, costBasis: i.lot.costBasis, dateReceived: i.lot.dateReceived }))]]);
+    for (const onHand of [0, 3, 40]) {
+      const plan = planOpening([{ itemId: "7", onHand, deliveries }], GO_LIVE, at, without(1), { opened, received: new Map() });
+      expect(plan.items.map((i) => i.lot)).toEqual([first[1]!.lot]);
+      expect(plan.items[0]!.rewrite).toBe(true);
+      expect(plan.summary).toMatchObject({ lotsPlanned: 0, units: 0, rewritten: 1 });
+    }
+  });
+
+  it("a lot written again keeps its distributor when its invoice was imported under another number since", () => {
+    const l = first[1]!.lot;
+    const opened = new Map([["7", [{ lotHandle: l.handle, received: 2, unitCost: "2.10", costBasis: l.costBasis, dateReceived: l.dateReceived }]]]);
+    const [item] = planOpening([{ itemId: "7", onHand: 2, deliveries: [] }], GO_LIVE, at, new Map(), { opened, received: new Map() }).items;
+    expect(item!.lot).toMatchObject({ handle: l.handle, distributorHandle: "acme-wholesale", invoiceNumber: "2026-08-01" });
+  });
+
+  it("units in received lots don't get an opening lot too", () => {
+    const row = { itemId: "7", onHand: 5, shopifyCost: "2.00" };
+    const received = (n: number) => ({ opened: new Map(), received: new Map([["7", n]]) });
+    expect(planOpening([row], GO_LIVE, at, new Map(), received(5)).items).toEqual([]);
+    expect(planOpening([row], GO_LIVE, at, new Map(), received(3)).items.map((i) => i.lot.quantityReceived)).toEqual([2]);
+  });
+
+  it("two deliveries never share a lot handle", () => {
+    const a = openingLayerHandle({ itemId: "7", distributorHandle: "acme", invoiceNumber: "2-100" });
+    expect(a).not.toBe(openingLayerHandle({ itemId: "7", distributorHandle: "acme-2", invoiceNumber: "100" }));
   });
 });
 

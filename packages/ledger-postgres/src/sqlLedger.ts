@@ -96,6 +96,15 @@ export function sqlLedger(sql: Sql, shop: string): SqlLedger {
       return { itemId, lots, unlotted: num(p.unlotted), costWritten: str(p.cost_written) } satisfies ProductLedger;
     },
 
+    // For reading only: it doesn't note versions, so a commit still loads the product first.
+    async loadAll() {
+      const books = new Map<string, ProductLedger>();
+      for (const p of await sql.all("SELECT item_id, unlotted, cost_written FROM ledger_product WHERE shop = ? ORDER BY item_id", [shop]))
+        books.set(String(p.item_id), { itemId: String(p.item_id), lots: [], unlotted: num(p.unlotted), costWritten: str(p.cost_written) });
+      for (const l of await sql.all("SELECT * FROM lot_balance WHERE shop = ? ORDER BY seq", [shop])) books.get(String(l.item_id))?.lots.push(lotOf(l));
+      return [...books.values()];
+    },
+
     async movesFor(eventKey) {
       return (await sql.all(`SELECT ${MOVE_COLUMNS} FROM ledger_move WHERE shop = ? AND event_key = ? ORDER BY move_key`, [shop, eventKey])).map(moveOf);
     },

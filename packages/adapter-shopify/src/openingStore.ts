@@ -8,7 +8,7 @@
  * quantity mutation in this file.
  */
 
-import { OPENING_STOCK_DISTRIBUTOR, type ExistingOpeningLot, type OpeningPlanItem, type OpeningSnapshotRow } from "@zei-ops/core";
+import { OPENING_STOCK_DISTRIBUTOR, openingItemId, openingLotHandle, type ExistingOpeningLot, type OpeningPlanItem, type OpeningSnapshotRow } from "@zei-ops/core";
 import { lotFields } from "./receiving";
 import { NAMESPACE } from "./setup/definitions";
 import type { AdminGraphql } from "./setup/runSetup";
@@ -61,6 +61,16 @@ function offerCost(raw: string | null | undefined): string | null {
   try {
     const amount = String(JSON.parse(raw).amount ?? "");
     return /^\d+(\.\d+)?$/.test(amount) && Number(amount) > 0 ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A lot's unit cost, "0.00" for free goods, or null when it has none. */
+function lotCost(raw: string | null | undefined): string | null {
+  try {
+    const amount = raw ? String(JSON.parse(raw).amount ?? "") : "";
+    return /^\d+(\.\d+)?$/.test(amount) ? Number(amount).toFixed(2) : null;
   } catch {
     return null;
   }
@@ -137,11 +147,11 @@ export function existingOpeningLots(lines: any[]): Map<string, ExistingOpeningLo
     if (typeof l.handle !== "string" || !l.handle.startsWith("opening-") || !Array.isArray(l.fields)) continue;
     const f = new Map((l.fields as { key: string; value: string | null }[]).map((x) => [x.key, x.value]));
     if (f.get("source") !== "opening") continue;
-    const cost = offerCost(f.get("unit_cost_paid"));
     out.set(l.handle, {
       id: l.id,
       quantityReceived: Number(f.get("quantity_received") ?? 0),
-      unitCost: cost ? Number(cost).toFixed(2) : null,
+      unitCost: lotCost(f.get("unit_cost_paid")),
+      dateReceived: f.get("date_received") ?? undefined,
       costBasis: (f.get("cost_basis") ?? "pending") as ExistingOpeningLot["costBasis"],
     });
   }
@@ -175,8 +185,13 @@ export const LOT_UPSERT_MUTATION = `mutation UpsertOpeningLot($handle: Metaobjec
   metaobjectUpsert(handle: $handle, metaobject: $metaobject) { metaobject { id handle } userErrors { field message } }
 }`;
 
-export function lotUpsertLines(items: OpeningPlanItem[], distributor: DistributorRecord): object[] {
-  return items.map(({ lot }) => ({ handle: { type: "receiving_lot", handle: lot.handle }, metaobject: { fields: lotFields(lot, { distributor }) } }));
+/** `reserved` is the opening-stock distributor; `others` are the ones past deliveries came from, by handle. */
+export function lotUpsertLines(items: OpeningPlanItem[], reserved: DistributorRecord, others: Record<string, DistributorRecord> = {}): object[] {
+  return items.map(({ lot }) => {
+    const distributor = lot.distributorHandle === reserved.handle ? reserved : others[lot.distributorHandle];
+    if (!distributor) throw new Error(`Past deliveries name the distributor ${lot.distributorHandle}, which isn't in the store.`);
+    return { handle: { type: "receiving_lot", handle: lot.handle }, metaobject: { fields: lotFields(lot, { distributor }) } };
+  });
 }
 
 export interface BulkLineResult {
@@ -201,19 +216,33 @@ export const LIST_SET_MUTATION = `mutation SetOpeningLotList($metafields: [Metaf
   metafieldsSet(metafields: $metafields) { metafields { id } userErrors { field message } }
 }`;
 
+/** A product's opening lots, oldest first: the lot for unexplained units, then by date. */
+const oldestFirst = (itemId: string, dates: ReadonlyMap<string, string | undefined>) => (a: string, b: string) =>
+  Number(b === openingLotHandle(itemId)) - Number(a === openingLotHandle(itemId)) || (dates.get(a) ?? "").localeCompare(dates.get(b) ?? "") || a.localeCompare(b);
+
 /**
- * Adds each opening lot to its variant's lot list, at the end (lists are
- * newest first and the opening lot is the oldest). Variants whose list has it
- * already get no line.
+ * Adds each variant's opening lots to its lot list, at the end (lists are
+ * newest first and opening lots are the oldest). Lots already on the list are
+ * left where they are; a variant missing none gets no line. `dates` gives
+ * each lot's date, by handle.
  */
-export function variantListLines(snapshot: SnapshotVariant[], lotIdsByHandle: Map<string, string>): object[] {
+export function variantListLines(snapshot: SnapshotVariant[], lotIdsByHandle: Map<string, string>, dates: ReadonlyMap<string, string | undefined> = new Map()): object[] {
+  const byItem = new Map<string, string[]>();
+  for (const handle of lotIdsByHandle.keys()) {
+    const itemId = openingItemId(handle);
+    if (itemId) byItem.set(itemId, [...(byItem.get(itemId) ?? []), handle]);
+  }
   const out: object[] = [];
   for (const v of snapshot) {
-    const id = lotIdsByHandle.get(`opening-${v.itemId}`);
-    if (!id || v.lotIds.includes(id)) continue;
+    const ids = (byItem.get(v.itemId) ?? [])
+      .sort(oldestFirst(v.itemId, dates))
+      .reverse()
+      .map((h) => lotIdsByHandle.get(h)!)
+      .filter((id) => !v.lotIds.includes(id));
+    if (!ids.length) continue;
     out.push({
       metafields: [
-        { ownerId: `gid://shopify/ProductVariant/${v.itemId}`, namespace: NAMESPACE, key: "receiving_lots", type: "list.metaobject_reference", value: JSON.stringify([...v.lotIds, id]) },
+        { ownerId: `gid://shopify/ProductVariant/${v.itemId}`, namespace: NAMESPACE, key: "receiving_lots", type: "list.metaobject_reference", value: JSON.stringify([...v.lotIds, ...ids]) },
       ],
     });
   }
@@ -225,8 +254,8 @@ export const COST_MUTATION = `mutation SetOpeningCost($id: ID!, $input: Inventor
 }`;
 
 /**
- * Cost per item for products whose opening lot cost came from an offer (they
- * had none in Shopify): set to that estimate (decided Dec 10, L6). Covers
+ * Cost per item is the oldest lot's cost (L6), so it is set here for products
+ * whose oldest opening lot took its cost from a past invoice or an offer. Covers
  * lots planned now and opening lots already in the store (a run that stopped
  * before this job), skipping products whose Cost per item already matches.
  * Products with Shopify's own cost already match their opening lot, and
@@ -235,8 +264,14 @@ export const COST_MUTATION = `mutation SetOpeningCost($id: ID!, $input: Inventor
 export function costLines(items: OpeningPlanItem[], snapshot: SnapshotVariant[], existing: Map<string, ExistingOpeningLot> = new Map()): object[] {
   const byItem = new Map(snapshot.map((v) => [v.itemId, v]));
   const wanted = new Map<string, string>();
-  for (const [handle, lot] of existing) if (lot.costBasis === "offer" && lot.unitCost) wanted.set(handle.slice("opening-".length), lot.unitCost);
-  for (const { lot } of items) if (lot.costBasis === "offer" && lot.unitCostPaid) wanted.set(lot.itemId, lot.unitCostPaid.amount);
+  const lots = new Map<string, Map<string, { date?: string; cost: string | null; basis: string }>>();
+  const add = (itemId: string, handle: string, lot: { date?: string; cost: string | null; basis: string }) => lots.set(itemId, (lots.get(itemId) ?? new Map()).set(handle, lot));
+  for (const [handle, l] of existing) add(openingItemId(handle)!, handle, { date: l.dateReceived, cost: l.unitCost, basis: l.costBasis });
+  for (const { lot: l } of items) add(l.itemId, l.handle, { date: l.dateReceived, cost: l.unitCostPaid?.amount ?? null, basis: l.costBasis });
+  for (const [itemId, own] of lots) {
+    const oldest = own.get([...own.keys()].sort(oldestFirst(itemId, new Map([...own].map(([h, l]) => [h, l.date]))))[0]!)!;
+    if ((oldest.basis === "offer" || oldest.basis === "invoice") && oldest.cost) wanted.set(itemId, oldest.cost);
+  }
   const out: object[] = [];
   for (const [itemId, cost] of wanted) {
     const v = byItem.get(itemId);
@@ -260,6 +295,9 @@ export function failedLines(lines: any[]): { line: number; error: string }[] {
 
 // ---------------------------------------------------------------- first delivery fills a pending opening lot
 
+const LOT_EXISTS_QUERY = `#graphql
+  query OpeningLotExists($handle: MetaobjectHandleInput!) { metaobjectByHandle(handle: $handle) { id } }`;
+
 const LOT_COST_MUTATION = `#graphql
   mutation SetOpeningLotCost($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
     metaobjectUpsert(handle: $handle, metaobject: $metaobject) { metaobject { id } userErrors { field message } }
@@ -269,9 +307,13 @@ const LOT_COST_MUTATION = `#graphql
  * Writes the first delivery's cost onto a pending opening lot (cost basis
  * first_delivery, decided Dec 8). An upsert of two fields by handle, so
  * repeating it changes nothing; the lot's other fields stay as they are.
+ * A lot Shopify refused has no entry yet: nothing is written, and the opening
+ * step's next run writes it with the cost the ledger has by then.
  */
 export async function setOpeningLotCost(graphql: AdminGraphql, lotHandle: string, unitCost: string): Promise<void> {
   if (!lotHandle.startsWith("opening-")) throw new Error(`${lotHandle} is not an opening lot`);
+  const found: any = await graphql(LOT_EXISTS_QUERY, { handle: { type: "receiving_lot", handle: lotHandle } });
+  if (!found.metaobjectByHandle) return;
   const r: any = (
     await graphql(LOT_COST_MUTATION, {
       handle: { type: "receiving_lot", handle: lotHandle },
