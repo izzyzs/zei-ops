@@ -17,8 +17,6 @@ export interface OrderRules {
   barelyPerYear: number;
   /** A steady seller sells at least this many units per 30 recent days. */
   steadyPerMonth: number;
-  /** Under a budget, a steady seller is bought until its chance of running out is at most this. */
-  steadyRunOutChance: number;
 }
 
 export const DEFAULT_ORDER_RULES: OrderRules = {
@@ -27,14 +25,13 @@ export const DEFAULT_ORDER_RULES: OrderRules = {
   barelyPerMonth: 1,
   barelyPerYear: 8,
   steadyPerMonth: 5,
-  steadyRunOutChance: 0.25,
 };
 
 export interface OrderInputs {
   daysToNextOrder: number;
   /** The recent sales window's length. */
   recentDays: number;
-  /** Decimal text; none = no limit. */
+  /** Decimal text; none or blank = no limit. */
   budget?: string | null;
 }
 
@@ -92,6 +89,8 @@ export interface OrderLine {
   noCost: boolean;
   /** Shopify shows less than zero on hand; counted as 0. */
   negativeStock: boolean;
+  /** Shopify doesn't track this product's stock and nobody counted the shelf; counted as 0. */
+  unknownStock: boolean;
 }
 
 /** Days the stock lasts with `ordered` more units, or null when nothing sells. */
@@ -101,6 +100,7 @@ export const coverDays = (line: Pick<OrderLine, "available" | "dailySales">, ord
 export const isBelowMoq = (quantity: number, moq: number | null | undefined): boolean => quantity > 0 && !!moq && quantity < moq;
 
 const EPS = 1e-9;
+const blank = (v: string | null | undefined): boolean => !v?.trim();
 
 function check(i: OrderItem, name: string, n: number | null | undefined, min = 0): void {
   if (n !== null && n !== undefined && (!Number.isInteger(n) || n < min)) throw new Error(`${name} of ${i.itemId} must be a whole number of at least ${min}: ${n}`);
@@ -116,7 +116,8 @@ function lineFor(i: OrderItem, inputs: OrderInputs, rules: OrderRules): OrderLin
   const requested = i.requested ?? 0;
   const packSize = i.packSize ?? 1;
   const shelf = Math.max(0, i.shelfCount ?? i.onHand ?? 0);
-  const out = shelf === 0;
+  const unknownStock = i.onHand === null && i.shelfCount == null;
+  const out = shelf === 0 && !unknownStock;
   const recentPace = recent / inputs.recentDays;
   // An empty shelf sells nothing, so its recent pace alone would hide the demand.
   const dailySales = out ? Math.max(recentPace, year / 365) : recentPace;
@@ -131,12 +132,16 @@ function lineFor(i: OrderItem, inputs: OrderInputs, rules: OrderRules): OrderLin
     approved: 0,
     steady: recentPace * 30 >= rules.steadyPerMonth - EPS,
     belowMoq: false,
-    noCost: i.unitCost === null,
+    noCost: blank(i.unitCost),
     negativeStock: i.shelfCount == null && (i.onHand ?? 0) < 0,
+    unknownStock,
   };
   const wanted = requested > 0 || !!i.mustHave;
   if (!wanted && i.vendorOnly) return { ...line, status: "vendor_only" };
-  if (!wanted && out && recent === 0) return { ...line, status: year > 0 ? "bring_back" : "slow" };
+  // Gone for a while: the buyer decides, unless some is already on its way.
+  if (!wanted && out && recent === 0) return { ...line, status: available > 0 ? "enough" : year > 0 ? "bring_back" : "slow" };
+  // A must-have with no sales to go by starts at one pack.
+  if (i.mustHave && !available && !dailySales && !requested) return { ...line, status: "order", needed: packSize, approved: packSize };
   const raw = Math.max(0, dailySales * (inputs.daysToNextOrder + rules.bufferDays) - available + requested);
   if (raw <= EPS) return line;
   let packs = Math.ceil(raw / packSize - EPS);
@@ -162,23 +167,13 @@ function expectedSold(mean: number, stock: number): number {
   return sold;
 }
 
-/** The chance demand is more than `stock`. */
-function runOutChance(mean: number, stock: number): number {
-  let p = Math.exp(-mean);
-  let atMost = p;
-  for (let k = 1; k <= stock; k++) {
-    p *= mean / k;
-    atMost += p;
-  }
-  return Math.max(0, 1 - atMost);
-}
-
 /**
  * The suggested order. Without a budget each line gets what it needs. With
- * one, money goes pack by pack, never above what a line needs: first to
- * requested items, then must-haves, then steady sellers (fastest first) until
- * they are unlikely to run out, then wherever the next pack is expected to
- * earn the most gross profit per dollar before the next order.
+ * one, money goes pack by pack, never above what a line needs: first enough
+ * for every customer request, then must-haves, then steady sellers (fastest
+ * first), then wherever the next pack is expected to earn the most gross
+ * profit per dollar. Money left after that goes to the needed items with no
+ * expected profit, such as one with no selling price, shortest cover first.
  */
 export function suggestOrder(items: OrderItem[], inputs: OrderInputs, rules: OrderRules = DEFAULT_ORDER_RULES): OrderLine[] {
   if (!(inputs.recentDays > 0) || !(inputs.daysToNextOrder >= 0)) throw new Error("The sales window and the days until the next order must be positive.");
@@ -188,7 +183,7 @@ export function suggestOrder(items: OrderItem[], inputs: OrderInputs, rules: Ord
     seen.add(i.itemId);
   }
   const lines = items.map((i) => lineFor(i, inputs, rules));
-  if (inputs.budget !== null && inputs.budget !== undefined) fitBudget(items, lines, inputs, rules);
+  if (!blank(inputs.budget)) fitBudget(items, lines, inputs, rules);
   return lines.map((l, n) => ({ ...l, belowMoq: isBelowMoq(l.approved, items[n]!.moq) }));
 }
 
@@ -197,11 +192,11 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
   const days = inputs.daysToNextOrder + rules.bufferDays;
   const open = items.flatMap((item, n) => {
     const line = lines[n]!;
-    if (!line.needed || item.unitCost === null) return [];
+    if (!line.needed || line.noCost) return [];
     line.approved = 0;
-    const cost = toMicros(item.unitCost);
+    const cost = toMicros(item.unitCost!);
     const mean = line.dailySales * days + (item.requested ?? 0);
-    const margin = item.price === null ? 0 : Number(toMicros(item.price) - cost);
+    const margin = blank(item.price) ? 0 : Number(toMicros(item.price!) - cost);
     /** Expected gross profit per dollar of the next pack. */
     const gain = () => {
       if (cost <= 0n) return Infinity;
@@ -219,10 +214,10 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
     return true;
   };
   const byGain = (list: Open[]) => list.map((o) => ({ o, g: o.gain() })).sort((a, b) => (b.g === a.g ? byId(a.o, b.o) : b.g > a.g ? 1 : -1)).map((x) => x.o);
-  for (const o of byGain(open.filter((x) => (x.item.requested ?? 0) > 0))) while (buy(o));
+  const requested = (o: Open) => o.item.requested ?? 0;
+  for (const o of byGain(open.filter((x) => requested(x) > 0))) while (o.line.approved < requested(o) && buy(o));
   for (const o of byGain(open.filter((x) => x.item.mustHave))) while (buy(o));
-  for (const o of open.filter((x) => x.line.steady).sort((a, b) => b.line.dailySales - a.line.dailySales || byId(a, b)))
-    while (runOutChance(o.mean, o.line.available + o.line.approved) > rules.steadyRunOutChance && buy(o));
+  for (const o of open.filter((x) => x.line.steady).sort((a, b) => b.line.dailySales - a.line.dailySales || byId(a, b))) while (buy(o));
   for (;;) {
     let best: { o: Open; g: number } | null = null;
     for (const o of open) {
@@ -230,7 +225,9 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
       const g = o.gain();
       if (g > 0 && (!best || g > best.g || (g === best.g && byId(o, best.o) < 0))) best = { o, g };
     }
-    if (!best) return;
+    if (!best) break;
     buy(best.o);
   }
+  const cover = (o: Open) => coverDays(o.line, o.line.approved) ?? Infinity;
+  for (const o of open.filter((x) => x.line.approved < x.line.needed).sort((a, b) => cover(a) - cover(b) || byId(a, b))) while (buy(o));
 }

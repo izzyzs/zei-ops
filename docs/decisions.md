@@ -4,7 +4,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 
 ## 2026-12-26: Build order's rules
 
-- **The rules are fixed numbers in `packages/core/src/orderPlan.ts`:** a 7-day buffer; no pack that makes stock last over 120 days; items under 1 unit per 30 days recently and under 8 a year are left out; under a budget, steady sellers (5 or more per 30 days) come first until their chance of running out is 25% or less, then the best expected gross profit per dollar. Why: a first trial on real orders did better with these than with plain need. They are starting values to tune after real orders.
+- **The rules are fixed numbers in `packages/core/src/orderPlan.ts`:** a 7-day buffer; no pack that makes stock last over 120 days; items under 1 unit per 30 days recently and under 8 a year are left out; under a budget, requested and must-have items, then steady sellers (5 or more per 30 days), come first, then the best expected gross profit per dollar. Why: a first trial on real orders did better with these than with plain need. They are starting values to tune after real orders.
 - **An out-of-stock item whose pack would last too long shows as "your call", with no quantity.** Why: leaving it out hides an empty shelf, and filling it in ties up money.
 - **A product known only by its Shopify Vendor gets no quantity once the distributor has offers.** Why: in a blind test against a real order, Vendor sent almost half of the budget to products that distributor's invoices don't show.
 

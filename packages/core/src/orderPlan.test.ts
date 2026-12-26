@@ -83,6 +83,17 @@ describe("needed quantity", () => {
     expect(coverDays(one({ recentUnits: 0, yearUnits: 0, onHand: 3 }), 0)).toBeNull();
   });
 
+  it("marks a product whose stock isn't tracked, without taking the shelf for empty", () => {
+    expect(one({ onHand: null, recentUnits: 6 })).toMatchObject({ unknownStock: true, status: "order" });
+    expect(one({ onHand: null, recentUnits: 6 }).dailySales).toBeCloseTo(0.1);
+    expect(one({ onHand: null, shelfCount: 0, recentUnits: 6 })).toMatchObject({ unknownStock: false, dailySales: 1 });
+  });
+
+  it("starts a must-have with no sales at one pack", () => {
+    expect(one({ recentUnits: 0, yearUnits: 0, mustHave: true, packSize: 6 })).toMatchObject({ status: "order", needed: 6 });
+    expect(one({ recentUnits: 0, yearUnits: 0, mustHave: true, onHand: 2 })).toMatchObject({ status: "enough", needed: 0 });
+  });
+
   it("refuses bad input", () => {
     expect(() => one({ packSize: 0 })).toThrow(/Pack size/);
     expect(() => suggestOrder([item(), item()], inputs)).toThrow(/twice/);
@@ -94,6 +105,7 @@ describe("items with no quantity filled in", () => {
   it("puts an item gone for a while on the bring-back list, unless it is requested or a must-have", () => {
     expect(one({ recentUnits: 0, yearUnits: 40 })).toMatchObject({ status: "bring_back", needed: 0 });
     expect(one({ recentUnits: 0, yearUnits: 40, requested: 1 }).status).toBe("order");
+    expect(one({ recentUnits: 0, yearUnits: 40, onOrder: 24 }).status).toBe("enough");
     expect(one({ recentUnits: 0, yearUnits: 40, mustHave: true }).status).toBe("order");
   });
 
@@ -152,6 +164,22 @@ describe("budget", () => {
     const got = run([item({ itemId: "a", unitCost: null }), item({ itemId: "b" })], "10.00");
     expect(got.get("a")).toMatchObject({ noCost: true, needed: 30, approved: 30 });
     expect(got.get("b")!.approved).toBe(5);
+  });
+
+  it("covers every customer request before restocking any one item", () => {
+    const got = run([item({ itemId: "a", recentUnits: 400, requested: 1, price: "9.00" }), item({ itemId: "b", recentUnits: 0, yearUnits: 0, requested: 2 })], "20.00");
+    expect(got.get("b")!.approved).toBe(2);
+    expect(got.get("a")!.approved).toBe(8);
+  });
+
+  it("spends what is left on needed items with no selling price", () => {
+    const slow = { recentUnits: 8, yearUnits: 48, price: null };
+    expect(run([item(slow)], "1000.00").get("1")!.approved).toBe(4);
+  });
+
+  it("reads a blank budget or cost as none", () => {
+    expect(run([item()], " ").get("1")!.approved).toBe(30);
+    expect(run([item({ unitCost: "" })], "5.00").get("1")).toMatchObject({ noCost: true, approved: 30 });
   });
 
   it("gives the same list whatever order the items come in", () => {
