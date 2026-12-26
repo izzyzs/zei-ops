@@ -2,6 +2,7 @@ import { receivingLocation, type AdminGraphql } from "@zei-ops/adapter-shopify";
 import prisma from "./db.server";
 import { ledgerFor, syncFor } from "./ledger.server";
 import { advance, canDiscard, confirmRun, newRun, retryRun, type OpeningData, type OpeningRun } from "./openingRun";
+import { loadPastDeliveries } from "./pastDeliveries.server";
 import { assertWritableStore, receivingConfig } from "./zei.server";
 
 /**
@@ -49,6 +50,7 @@ export async function stepRun(shop: string, graphql: AdminGraphql): Promise<Open
       graphql,
       ledger: ledgerFor(shop),
       startPull: (at) => syncFor(shop).start("orders", at),
+      pastDeliveries: () => loadPastDeliveries(shop),
       locationId: async () => (await receivingLocation(graphql, receivingConfig.location())).id,
     });
     if (!(await save(out.run, out.dataChanged ? out.data : null, current.run))) return (await latestRun(shop))?.run ?? null;

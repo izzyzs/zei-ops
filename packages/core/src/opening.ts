@@ -1,21 +1,32 @@
 /**
  * The one-time opening step at go-live (architecture.md, "Opening lots, once,
  * at go-live"; invariant R7). From a snapshot of every product's on-hand
- * count and cost, it plans one opening lot per product with stock, and the
- * ledger's opening event for it. It never plans an inventory change: that
- * stock is already counted. Planning against lots that already exist plans
- * nothing for them, so a re-run creates nothing new.
+ * count and cost, and what past invoices say was delivered, it plans each
+ * product's opening stock in layers (decided Dec 26): one lot per past
+ * delivery, newest first, until the units on hand are covered. Units no
+ * delivery explains go in one older lot. A product's opening lots add up to
+ * its on-hand count. It never plans an inventory change: that stock is
+ * already counted. A product already opened gets nothing new on a re-run.
  */
 
 import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
 import type { LedgerEvent } from "./ledger";
 import { recordEvent, type LedgerRepository } from "./ledgerBook";
 import { fromMicros, toMicros } from "./money";
+import { pastInvoiceKey, type PastDelivery } from "./pastDeliveries";
 import type { CostBasis, ReceivingLot } from "./types";
 
 export const OPENING_RECEIVED_BY = "Opening stock";
 
+/** The lot for units no past delivery explains: all of them when the product has no deliveries on record. */
 export const openingLotHandle = (itemId: string) => `opening-${itemId}`;
+
+/** The lot for what is left of one past delivery. */
+export const openingLayerHandle = (d: Pick<PastDelivery, "itemId" | "distributorHandle" | "invoiceNumber">) =>
+  `${openingLotHandle(d.itemId)}-${d.distributorHandle}-${pastInvoiceKey(d.invoiceNumber)}`;
+
+/** The product an opening lot is for, or null when the handle isn't an opening lot's. */
+export const openingItemId = (handle: string): string | null => /^opening-(\d+)(?:-|$)/.exec(handle)?.[1] ?? null;
 
 /** One product in the go-live snapshot. */
 export interface OpeningSnapshotRow {
@@ -26,12 +37,14 @@ export interface OpeningSnapshotRow {
   shopifyCost?: string | null;
   /** The newest supplier offer's unit cost, if any. */
   newestOfferCost?: string | null;
+  /** What past invoices say was delivered of this product, in any order. */
+  deliveries?: PastDelivery[];
 }
 
 export interface OpeningPlanItem {
   lot: ReceivingLot;
   event: Extract<LedgerEvent, { kind: "opening" }>;
-  /** True when the cost is an estimate (offer) or still unknown (pending). */
+  /** True when the cost is an estimate (an offer's or an older invoice's) or still unknown (pending). */
   estimated: boolean;
 }
 
@@ -40,6 +53,8 @@ export interface ExistingOpeningLot {
   quantityReceived: number;
   unitCost: string | null;
   costBasis: CostBasis;
+  /** Go-live's date when missing. */
+  dateReceived?: string;
 }
 
 export interface OpeningPlan {
@@ -56,7 +71,10 @@ export interface OpeningPlan {
     lotsPlanned: number;
     alreadyOpened: number;
     units: number;
+    /** The lots for units no delivery explains, by where their cost comes from. */
     byCostBasis: Record<"shopify_cost" | "offer" | "pending", number>;
+    /** Lots from past deliveries: how many, their units, and the products that have any. */
+    layers: { lots: number; units: number; products: number };
     skippedNoStock: number;
     skippedUntracked: number;
   };
@@ -79,10 +97,53 @@ export function openingCost(row: Pick<OpeningSnapshotRow, "shopifyCost" | "newes
   return { cost: null, basis: "pending" };
 }
 
+interface Layer {
+  handle: string;
+  quantity: number;
+  cost: string | null;
+  basis: CostBasis;
+  date: string;
+  delivery?: PastDelivery;
+}
+
+const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * One product's opening stock, newest first. The oldest units sell first, so
+ * what is on hand came from the latest deliveries. Whatever they don't cover
+ * is older: it goes in one lot dated the day before the oldest delivery used,
+ * at that delivery's cost as an estimate. With no deliveries on record it is
+ * all one lot at the go-live date, costed as in `openingCost`.
+ */
+function layersFor(row: OpeningSnapshotRow, onHand: number, goLiveDate: string): Layer[] {
+  const out: Layer[] = [];
+  let left = onHand;
+  const newestFirst = (row.deliveries ?? [])
+    .filter((d) => d.units > 0 && d.invoiceDate <= goLiveDate)
+    .sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate) || openingLayerHandle(a).localeCompare(openingLayerHandle(b)));
+  for (const d of newestFirst) {
+    if (left <= 0) break;
+    const quantity = Math.min(left, d.units);
+    out.push({ handle: openingLayerHandle(d), quantity, cost: d.unitCost, basis: "invoice", date: d.invoiceDate, delivery: d });
+    left -= quantity;
+  }
+  if (left > 0) {
+    const oldest = out.at(-1);
+    // Free goods say nothing about what older units cost.
+    const known = usableCost([...out].reverse().find((l) => usableCost(l.cost))?.cost);
+    const { cost, basis } = known ? { cost: known, basis: "offer" as const } : openingCost(row);
+    out.push({ handle: openingLotHandle(row.itemId), quantity: left, cost, basis, date: oldest ? dayBefore(oldest.date) : goLiveDate });
+  }
+  return out;
+}
+
 /**
  * Plans the opening step. `existing` holds the opening lots already written,
- * by handle: those products get no new lot, only a resume event (R7). A
- * product listed twice with the same values is planned once; listed twice
+ * by handle: they are not planned again and only get a resume event (R7).
+ * `opened` names the products whose balance the ledger has started: they get
+ * nothing new. A product with some lots written but no balance is one a run
+ * stopped in the middle of, so its missing units are planned. A product
+ * listed twice with the same values is planned once; listed twice
  * with different values, the snapshot is refused.
  */
 export function planOpening(
@@ -90,6 +151,7 @@ export function planOpening(
   goLiveDate: string,
   at: string,
   existing: ReadonlyMap<string, ExistingOpeningLot> = new Map(),
+  opened: ReadonlySet<string> = new Set(),
 ): OpeningPlan {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(goLiveDate)) throw new Error(`Go-live date must be YYYY-MM-DD: ${goLiveDate}`);
   const summary: OpeningPlan["summary"] = {
@@ -99,12 +161,18 @@ export function planOpening(
     alreadyOpened: 0,
     units: 0,
     byCostBasis: { shopify_cost: 0, offer: 0, pending: 0 },
+    layers: { lots: 0, units: 0, products: 0 },
     skippedNoStock: 0,
     skippedUntracked: 0,
   };
   const items: OpeningPlanItem[] = [];
   const resumeEvents: OpeningPlan["resumeEvents"] = [];
   const seen = new Map<string, string>();
+  const writtenByItem = new Map<string, [string, ExistingOpeningLot][]>();
+  for (const entry of existing) {
+    const itemId = openingItemId(entry[0]);
+    if (itemId) writtenByItem.set(itemId, [...(writtenByItem.get(itemId) ?? []), entry]);
+  }
   for (const row of rows) {
     const sig = JSON.stringify([row.onHand, row.shopifyCost ?? null, row.newestOfferCost ?? null]);
     const before = seen.get(row.itemId);
@@ -123,44 +191,61 @@ export function planOpening(
       continue;
     }
     summary.withStock++;
-    const handle = openingLotHandle(row.itemId);
-    const written = existing.get(handle);
-    if (written) {
-      summary.alreadyOpened++;
+    const written = writtenByItem.get(row.itemId) ?? [];
+    for (const [handle, lot] of written) {
       resumeEvents.push({
         kind: "opening",
         key: handle,
         itemId: row.itemId,
         lotHandle: handle,
-        quantity: written.quantityReceived,
-        unitCost: written.unitCost,
-        costBasis: written.costBasis,
-        dateReceived: goLiveDate,
+        quantity: lot.quantityReceived,
+        unitCost: lot.unitCost,
+        costBasis: lot.costBasis,
+        dateReceived: lot.dateReceived ?? goLiveDate,
         at,
       });
+    }
+    let missing = row.onHand - written.reduce((n, [, l]) => n + l.quantityReceived, 0);
+    if (written.length && (opened.has(row.itemId) || missing <= 0)) {
+      summary.alreadyOpened++;
       continue;
     }
-    const { cost, basis } = openingCost(row);
-    const lot: ReceivingLot = {
-      handle,
-      itemId: row.itemId,
-      distributorHandle: OPENING_STOCK_DISTRIBUTOR,
-      quantityReceived: row.onHand,
-      ...(cost ? { unitCostPaid: { amount: cost, currencyCode: "USD" } } : {}),
-      dateReceived: goLiveDate,
-      receivedBy: OPENING_RECEIVED_BY,
-      status: "closed",
-      source: "opening",
-      costBasis: basis,
-    };
-    items.push({
-      lot,
-      event: { kind: "opening", key: handle, itemId: row.itemId, lotHandle: handle, quantity: row.onHand, unitCost: cost, costBasis: basis, dateReceived: goLiveDate, at },
-      estimated: basis !== "shopify_cost",
-    });
-    summary.lotsPlanned++;
-    summary.units += row.onHand;
-    summary.byCostBasis[basis]++;
+    let layered = false;
+    for (const layer of layersFor(row, row.onHand, goLiveDate)) {
+      if (existing.has(layer.handle)) continue;
+      const quantity = Math.min(layer.quantity, missing);
+      if (quantity <= 0) break;
+      missing -= quantity;
+      const { handle, cost, basis, date, delivery } = layer;
+      const lot: ReceivingLot = {
+        handle,
+        itemId: row.itemId,
+        distributorHandle: delivery?.distributorHandle ?? OPENING_STOCK_DISTRIBUTOR,
+        quantityReceived: quantity,
+        ...(cost ? { unitCostPaid: { amount: cost, currencyCode: "USD" } } : {}),
+        dateReceived: date,
+        ...(delivery ? { invoiceNumber: delivery.invoiceNumber } : {}),
+        receivedBy: OPENING_RECEIVED_BY,
+        status: "closed",
+        source: "opening",
+        costBasis: basis,
+      };
+      items.push({
+        lot,
+        event: { kind: "opening", key: handle, itemId: row.itemId, lotHandle: handle, quantity, unitCost: cost, costBasis: basis, dateReceived: date, at },
+        estimated: basis === "offer" || basis === "pending",
+      });
+      summary.lotsPlanned++;
+      summary.units += quantity;
+      if (delivery) {
+        summary.layers.lots++;
+        summary.layers.units += quantity;
+        layered = true;
+      } else {
+        summary.byCostBasis[basis as keyof typeof summary.byCostBasis]++;
+      }
+    }
+    if (layered) summary.layers.products++;
   }
   return { items, resumeEvents, summary };
 }

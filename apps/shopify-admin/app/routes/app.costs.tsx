@@ -208,7 +208,7 @@ function Lots({ view }: { view: ProductCostsView }) {
                 {shown.map((l) => (
                   <tr key={l.lotHandle} style={{ ...row, color: l.left === 0 ? "#8a8a8a" : undefined }}>
                     <td>{day(l.dateReceived)}</td>
-                    <td>{l.opening ? "Opening stock" : (view.names[l.distributorHandle] ?? (l.distributorHandle || "Unknown distributor"))}</td>
+                    <td>{l.opening && !l.invoiceNumber ? "Opening stock" : `${view.names[l.distributorHandle] ?? (l.distributorHandle || "Unknown distributor")}${l.opening ? " (opening stock)" : ""}`}</td>
                     <td style={mono}>{l.invoiceNumber ?? ""}</td>
                     <td style={num}>{l.received}</td>
                     <td style={num}>{l.left ?? "Not known"}</td>

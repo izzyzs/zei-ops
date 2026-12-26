@@ -6,8 +6,8 @@ import { advance, canDiscard, confirmRun, newRun, retryRun, type OpeningData, ty
 /**
  * A fake Shopify that runs bulk queries and bulk mutations in memory, and
  * logs every operation, so the whole opening run can be checked end to end:
- * R7 (no inventory change, one lot per variant with stock, a re-run creates
- * nothing new) and resuming after a stop.
+ * R7 (no inventory change, opening lots that add up to on-hand, a re-run
+ * creates nothing new) and resuming after a stop.
  */
 interface Variant {
   itemId: string;
@@ -25,6 +25,8 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
   const uploads = new Map<string, string>();
   let nextId = 1000;
   let failNextJob = false;
+  /** Lots Shopify refuses, by handle. */
+  const refuse = new Set<string>();
   const gid = (t: string, n: string | number) => `gid://shopify/${t}/${n}`;
   const job = (result: object[]) => {
     const id = gid("BulkOperation", nextId++);
@@ -62,6 +64,7 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
   const runMutation = (m: string, line: any, n: number): object => {
     if (m.includes("metaobjectUpsert")) {
       const handle = line.handle.handle;
+      if (refuse.has(handle)) return { data: { metaobjectUpsert: { metaobject: null, userErrors: [{ message: "refused" }] } }, __lineNumber: n };
       const existing = lots.get(handle);
       const id = existing?.id ?? gid("Metaobject", nextId++);
       lots.set(handle, { id, fields: Object.fromEntries(line.metaobject.fields.map((f: any) => [f.key, f.value])) });
@@ -105,6 +108,7 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
       distributors.set(variables.handle.handle, id);
       return { metaobjectUpsert: { metaobject: { id, handle: variables.handle.handle }, userErrors: [] } };
     }
+    if (query.includes('type: "distributor"')) return { metaobjects: { nodes: [{ id: gid("Metaobject", 71), handle: "acme-wholesale", name: { value: "Acme Wholesale" } }], pageInfo: { hasNextPage: false } } };
     throw new Error(`unexpected call ${name}`);
   };
 
@@ -117,7 +121,7 @@ function fakeShopify(variants: Variant[], offers: { itemId: string; cost: string
     return { ok: true, status: 200, text: async () => jobs.get(id)!.result.map((l) => JSON.stringify(l)).join("\n") + "\n" };
   };
 
-  return { graphql, fetcher, ops, lots, costs, variants, failNext: () => (failNextJob = true) };
+  return { graphql, fetcher, ops, lots, costs, variants, refuse, failNext: () => (failNextJob = true) };
 }
 
 const variants = (): Variant[] => [
@@ -277,6 +281,63 @@ describe("the opening run", () => {
     store.variants[0]!.lots = ["gid://shopify/Metaobject/55"]; // received during the review
     ({ run, data } = await drive(confirmRun(run, "A", "t"), data, deps));
     expect(store.variants[0]!.lots).toEqual(["gid://shopify/Metaobject/55", store.lots.get("opening-1")!.id]);
+  });
+
+  describe("in layers, from past deliveries", () => {
+    const past = (itemId: string, invoiceDate: string, units: number, unitCost: string) => ({ distributorHandle: "acme-wholesale", invoiceNumber: invoiceDate, invoiceDate, itemId, units, unitCost });
+    const layered = () => {
+      const s = setup();
+      s.deps.pastDeliveries = async () => [past("1", "2026-06-01", 2, "2.10"), past("1", "2026-12-01", 2, "2.80"), past("3", "2026-12-01", 24, "0.90"), past("4", "2026-12-01", 5, "1.00")];
+      return s;
+    };
+    const ref = (n: string) => `opening-1-acme-wholesale-${n}`;
+
+    it("writes one lot per delivery, lists them newest first, and sets Cost per item to the oldest (R7, L6)", async () => {
+      const { store, ledger, deps } = layered();
+      let { run, data } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      ({ run, data } = await drive(run, data, deps));
+      expect(run.summary).toMatchObject({ lotsPlanned: 5, units: 10, layers: { lots: 3, units: 6, products: 2 } });
+      ({ run, data } = await drive(confirmRun(run, "A", "t"), data, deps));
+      expect(run).toMatchObject({ status: "done", failures: [] });
+      const id = (h: string) => store.lots.get(h)!.id;
+      expect(store.variants[0]!.lots).toEqual([id(ref("2026-12-01")), id(ref("2026-06-01")), id("opening-1")]);
+      expect(store.lots.get(ref("2026-06-01"))!.fields).toMatchObject({ quantity_received: "2", invoice_number: "2026-06-01", distributor: "gid://shopify/Metaobject/71", cost_basis: "invoice" });
+      expect(store.costs.get("1")).toBe("2.10"); // the unexplained unit, at the oldest delivery's cost
+      expect(store.costs.get("3")).toBe("0.90");
+      expect((await ledger.load("1"))!.lots.reduce((n, l) => n + l.left, 0)).toBe(5);
+      expect(store.ops.filter((o) => INVENTORY_QTY.test(o))).toEqual([]);
+
+      const lotsBefore = structuredClone([...store.lots]);
+      const ledgerBefore = structuredClone([...ledger.ledgers]);
+      store.variants[0]!.onHand = 60; // a delivery came in since
+      let again = newRun("run2", "dev.myshopify.com", "2027-01-02", "2027-02-02T08:00:00.000Z");
+      again = await drive(again.run, again.data, deps);
+      again = await drive(confirmRun(again.run, "A", "t"), again.data, deps);
+      expect(again.run.status).toBe("done");
+      expect([...store.lots]).toEqual(lotsBefore);
+      expect([...ledger.ledgers]).toEqual(ledgerBefore);
+    });
+
+    it("a lot Shopify refuses holds its product back until a new run completes it", async () => {
+      const { store, ledger, deps } = layered();
+      store.refuse.add(ref("2026-06-01"));
+      let { run, data } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      ({ run, data } = await drive(run, data, deps));
+      ({ run, data } = await drive(confirmRun(run, "A", "t"), data, deps));
+      expect(run.failures).toHaveLength(1);
+      expect(await ledger.load("1")).toBe(null);
+      expect(store.costs.get("1")).toBe("2.50");
+      expect((await ledger.load("3"))!.lots[0]!.left).toBe(2);
+
+      store.refuse.clear();
+      let again = newRun("run2", "dev.myshopify.com", "2027-01-02", "2027-01-02T09:00:00.000Z");
+      again = await drive(again.run, again.data, deps);
+      expect(again.run.summary).toMatchObject({ lotsPlanned: 1 });
+      again = await drive(confirmRun(again.run, "A", "t"), again.data, deps);
+      expect((await ledger.load("1"))!.lots.reduce((n, l) => n + l.left, 0)).toBe(5);
+      expect(store.costs.get("1")).toBe("2.10");
+      expect(new Set(store.variants[0]!.lots).size).toBe(3);
+    });
   });
 
   it("does nothing while waiting, and refuses a go-ahead twice", async () => {

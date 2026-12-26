@@ -126,7 +126,7 @@ One per product per invoice, and the unit of FIFO cost (simplified Dec 16; was o
 | `label` | single_line_text_field | Yes | Set automatically |
 | `receipt` | metaobject_reference → receipt | No | Required by the app on receiving lots; empty on opening lots. Admin-filterable |
 | `variant` | variant_reference | Yes | |
-| `distributor` | metaobject_reference → distributor | Yes | Opening lots point to the reserved distributor `unknown-opening-stock` |
+| `distributor` | metaobject_reference → distributor | Yes | The reserved distributor `unknown-opening-stock` on an opening lot no past delivery explains |
 | `offer` | metaobject_reference → supplier_offer | No | Required by the app on receiving lots; empty on opening lots |
 | `vendor_item_id` | single_line_text_field | No | Copied from the offer when it has one |
 | `entered_cost` | money | No | Receiving lots: the cost per unit typed at receiving, from the invoice line (added Dec 16; replaces `invoice_price` and `confirmed_price`) |
@@ -137,18 +137,20 @@ One per product per invoice, and the unit of FIFO cost (simplified Dec 16; was o
 | `received_by` | single_line_text_field | Yes | Staff name of whoever made the first count; each count keeps its own name. "Opening stock" on opening lots |
 | `status` | single_line_text_field | Yes | Choices: open, closed. Follows the receipt: closed when the invoice is closed (a lot first counted on a closed invoice starts closed), open again if it is reopened. Opening lots are closed. Admin-filterable (simplified Dec 16; was open, checked, short, over, not_on_invoice) |
 | `source` | single_line_text_field | Yes | Choices: receiving, opening |
-| `cost_basis` | single_line_text_field | Yes | Choices: invoice (receiving lots), shopify_cost, offer, first_delivery, pending. Anything but invoice or shopify_cost is an estimate |
+| `cost_basis` | single_line_text_field | Yes | Choices: invoice (receiving lots, and opening lots from a past delivery), shopify_cost, offer, first_delivery, pending. Anything but invoice or shopify_cost is an estimate |
 | `shelf_count` | number_integer | No | Receiving lots only: what the receiver counted on the shelf before the product's first count on this invoice |
 | `on_hand_before` | number_integer | No | Receiving lots only: Shopify's on-hand count when the shelf count was saved |
 
 Not used since Dec 16, removed by setup in the receiving rework: `line_number`, `page`, `quantity_invoiced`, `invoice_price`, `confirmed_price`, `price_confirmed_by`, `price_confirmed_at`, and `quantity_left` (unused since Dec 10).
 
-> **Changing** (decided Dec 26): opening stock will be built in layers, one opening lot per past delivery, working back from the newest invoice. What follows describes the one-lot step that is built today. See decisions.md.
-
 Lots are created in only two ways:
 
 - **Receiving.** The Receive stock flow creates one lot per product received on an invoice (one per product per invoice since Dec 16).
-- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store and before its first real delivery is received in the app. A one-time opening step creates one lot per variant with on-hand stock above 0: handle `opening-{variant id}`, `source` opening, distributor `unknown-opening-stock`, no receipt and no offer, `quantity_received` equal to the current on-hand count, `unit_cost_paid` equal to Shopify's "Cost per item", `date_received` the go-live date, status closed. **Cost** comes from Shopify's "Cost per item" (`cost_basis` shopify_cost). If a product has no cost, the opening lot takes the newest supplier offer's unit cost (`cost_basis` offer). If there is no offer either, the cost stays empty (`cost_basis` pending) and is filled in from the first delivery received after go-live (`cost_basis` first_delivery). Offer and first-delivery costs are estimates and are flagged as such. Products with zero or negative on-hand get no opening lot; the shelf count at their first receiving fixes the count (below). It makes no inventory change, because that stock is already counted. The ledger starts each opening lot's balance at that quantity, and a re-run changes nothing.
+- **Opening lots, once, at go-live.** Go-live is the day a store starts using the tool for real: after setup has run on its store, its past invoices are imported, and before its first real delivery is received in the app. A one-time opening step covers each variant's on-hand count in **layers** (Dec 26), because the oldest units sell first and what is on the shelf came from the latest deliveries:
+  - **One lot per past delivery,** newest first, until the on-hand count is covered; the last one takes only the units still missing. Handle `opening-{variant id}-{distributor}-{invoice number}`, the delivery's distributor and invoice number, `date_received` its invoice date, `unit_cost_paid` its landed cost (`cost_basis` invoice). Deliveries come from `past_delivery`, kept when an invoice is imported; ones dated after go-live are ignored.
+  - **One older lot for units no delivery explains.** Handle `opening-{variant id}`, distributor `unknown-opening-stock`. Beside delivery lots it is dated the day before the oldest one used and takes that delivery's cost as an estimate (`cost_basis` offer; free goods are passed over). With no deliveries on record it holds the whole on-hand count, dated go-live, at Shopify's "Cost per item" (`cost_basis` shopify_cost), else the newest supplier offer's unit cost (offer, an estimate), else no cost yet (pending), filled in from the first delivery received after go-live (first_delivery, an estimate).
+
+  Opening lots have `source` opening, status closed, no receipt and no offer. "Cost per item" is set to the oldest lot's cost (L6). Products with zero or negative on-hand get no opening lot; the shelf count at their first receiving fixes the count (below). It makes no inventory change, because that stock is already counted. The ledger starts each lot's balance at its quantity. If Shopify refuses one of a product's lots, the product's balance isn't started; a new run writes the missing lot and starts it. A re-run changes nothing for products whose balance has started.
 
 Opening lots are the oldest lots, so FIFO uses them up first and later delivery lots take over as they run out. A later delivery never overwrites an opening lot. On a development store, lots usually come only from receiving, to test that flow.
 
