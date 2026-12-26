@@ -25,7 +25,7 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **It changes invariant R7** (was "at most one opening lot per variant"): a product's opening lots add up to on-hand at the snapshot, no inventory changes, and a re-run creates nothing new. The tests written for the old rule still pass unchanged, since a product with no deliveries still gets one lot; new ones cover layers.
 - **The older lot takes the oldest used delivery's cost, marked as an estimate,** even when Shopify has a Cost per item. Why: that is the nearest known price to those units, while Cost per item can have been typed at any time. With no deliveries on record, the Dec 8 cost rule stays.
 - **Every product with stock is built this way, also those that have a cost in Shopify,** and Cost per item is then set to the oldest lot's cost (L6).
-- **A product whose lots weren't all written doesn't start in the ledger** until a new run completes it. Why: a balance that starts short would show as unexplained stock.
+- **The ledger starts each product's whole balance from the frozen snapshot, even if Shopify refuses one of its lots;** a new run writes the missing entry. Why: waiting for a second run would mean working out what sold in between.
 - **Order of work:** the Product costs page, AI invoice reading with past invoices loaded as offers, layered opening stock, then Build order.
 
 ## 2026-12-26: Product costs page, and past invoices as offers

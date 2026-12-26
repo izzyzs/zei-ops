@@ -144,6 +144,7 @@ export default function OpeningPage() {
                   <tr><td>Products read</td><td>{run.summary.products}</td></tr>
                   <tr><td>With stock</td><td>{run.summary.withStock}</td></tr>
                   <tr><td>Opening lots to write</td><td>{run.summary.lotsPlanned}</td></tr>
+                  {!!run.summary.rewritten && <tr><td>Lots Shopify refused earlier, written again</td><td>{run.summary.rewritten}</td></tr>}
                   <tr><td>Already opened (skipped)</td><td>{run.summary.alreadyOpened}</td></tr>
                   <tr><td>Units in new lots</td><td>{run.summary.units}</td></tr>
                   <tr><td>Lots from past deliveries</td><td>{run.summary.layers?.lots ?? 0}</td></tr>

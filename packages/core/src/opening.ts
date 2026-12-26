@@ -10,7 +10,7 @@
  */
 
 import { OPENING_STOCK_DISTRIBUTOR } from "./distributors";
-import type { LedgerEvent } from "./ledger";
+import type { LedgerEvent, LotBalance } from "./ledger";
 import { recordEvent, type LedgerRepository } from "./ledgerBook";
 import { fromMicros, toMicros } from "./money";
 import { pastInvoiceKey, type PastDelivery } from "./pastDeliveries";
@@ -46,7 +46,18 @@ export interface OpeningPlanItem {
   event: Extract<LedgerEvent, { kind: "opening" }>;
   /** True when the cost is an estimate (an offer's or an older invoice's) or still unknown (pending). */
   estimated: boolean;
+  /** A lot the ledger already has and the store refused earlier: only the store's entry is written. */
+  rewrite?: true;
 }
+
+/** What the ledger holds just before the snapshot. */
+export interface OpeningLedger {
+  /** The opening lots of each product already opened. */
+  opened: ReadonlyMap<string, OpenedLot[]>;
+  /** Units left in received lots of products not opened, already accounted for. */
+  received: ReadonlyMap<string, number>;
+}
+export type OpenedLot = Pick<LotBalance, "lotHandle" | "received" | "unitCost" | "costBasis" | "dateReceived">;
 
 /** An opening lot already written to the store (a re-run, or a run that stopped part way). */
 export interface ExistingOpeningLot {
@@ -69,6 +80,8 @@ export interface OpeningPlan {
     products: number;
     withStock: number;
     lotsPlanned: number;
+    /** Lots of opened products the store refused in an earlier run, written again. */
+    rewritten: number;
     alreadyOpened: number;
     units: number;
     /** The lots for units no delivery explains, by where their cost comes from. */
@@ -114,8 +127,8 @@ const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 8
  * don't cover is older: it goes in one lot dated the day before the oldest
  * delivery used, at that delivery's cost as an estimate. With no deliveries
  * on record it is all one lot at the go-live date, costed as in
- * `openingCost`. `written` holds the product's lots a stopped run left: their
- * deliveries are used up, and they are never changed.
+ * `openingCost`. `written` holds the product's lots already in the store:
+ * their deliveries are used up, and they are never changed.
  */
 function layersFor(row: OpeningSnapshotRow, units: number, goLiveDate: string, written: ReadonlyMap<string, ExistingOpeningLot>): Layer[] {
   const out: Layer[] = [];
@@ -131,14 +144,7 @@ function layersFor(row: OpeningSnapshotRow, units: number, goLiveDate: string, w
   }
   if (left > 0) {
     const base = openingLotHandle(row.itemId);
-    const older = written.get(base);
-    if (older) {
-      // The older lot is written already and stock grew since: the extra units go in one beside it, at the same cost.
-      let n = 2;
-      while (written.has(`${base}--${n}`)) n++;
-      out.push({ handle: `${base}--${n}`, quantity: left, cost: older.unitCost, basis: older.costBasis, date: older.dateReceived ?? goLiveDate });
-      return out;
-    }
+    if (written.has(base)) return out;
     const used = [...out, ...[...written.values()].filter((l) => l.costBasis === "invoice").map((l) => ({ cost: l.unitCost, date: l.dateReceived ?? goLiveDate }))].sort((a, b) => a.date.localeCompare(b.date));
     // Free goods say nothing about what older units cost.
     const known = usableCost(used.find((l) => usableCost(l.cost))?.cost);
@@ -148,16 +154,32 @@ function layersFor(row: OpeningSnapshotRow, units: number, goLiveDate: string, w
   return out;
 }
 
+function planItem(itemId: string, { handle, quantity, cost, basis, date, delivery }: Layer, at: string): OpeningPlanItem {
+  const lot: ReceivingLot = {
+    handle,
+    itemId,
+    distributorHandle: delivery?.distributorHandle ?? OPENING_STOCK_DISTRIBUTOR,
+    quantityReceived: quantity,
+    ...(cost ? { unitCostPaid: { amount: cost, currencyCode: "USD" } } : {}),
+    dateReceived: date,
+    ...(delivery ? { invoiceNumber: delivery.invoiceNumber } : {}),
+    receivedBy: OPENING_RECEIVED_BY,
+    status: "closed",
+    source: "opening",
+    costBasis: basis,
+  };
+  const event = { kind: "opening" as const, key: handle, itemId, lotHandle: handle, quantity, unitCost: cost, costBasis: basis, dateReceived: date, at };
+  return { lot, event, estimated: basis !== "invoice" && basis !== "shopify_cost" };
+}
+
 /**
  * Plans the opening step. `existing` holds the opening lots already written,
  * by handle: they are not planned again and only get a resume event (R7).
- * `opened` names the products whose balance the ledger has started: they get
- * nothing new. A product with some lots written but no balance is one a run
- * stopped in the middle of, so its missing units are planned. `counted` is
- * what the ledger already counts of products not opened yet, read before the
- * snapshot: units left in received lots, less units sold since the sales
- * pull started. Opening lots cover the rest, so nothing is counted twice and
- * a sale made between two runs isn't lost. A product
+ * `ledger` says what the ledger holds. A product it has opened gets nothing
+ * new; a lot of it that is missing from the store is written again as the
+ * ledger has it. Units in received lots are already accounted for, so opening
+ * lots cover only the rest. A product with some lots written and no balance
+ * gets its missing units planned. A product
  * listed twice with the same values is planned once; listed twice
  * with different values, the snapshot is refused.
  */
@@ -166,14 +188,14 @@ export function planOpening(
   goLiveDate: string,
   at: string,
   existing: ReadonlyMap<string, ExistingOpeningLot> = new Map(),
-  opened: ReadonlySet<string> = new Set(),
-  counted: ReadonlyMap<string, number> = new Map(),
+  ledger: OpeningLedger = { opened: new Map(), received: new Map() },
 ): OpeningPlan {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(goLiveDate)) throw new Error(`Go-live date must be YYYY-MM-DD: ${goLiveDate}`);
   const summary: OpeningPlan["summary"] = {
     products: 0,
     withStock: 0,
     lotsPlanned: 0,
+    rewritten: 0,
     alreadyOpened: 0,
     units: 0,
     byCostBasis: { shopify_cost: 0, offer: 0, pending: 0 },
@@ -198,18 +220,23 @@ export function planOpening(
     }
     seen.set(row.itemId, sig);
     summary.products++;
+    const opened = ledger.opened.get(row.itemId);
+    for (const l of opened ?? []) {
+      if (existing.has(l.lotHandle)) continue;
+      const delivery = row.deliveries?.find((d) => openingLayerHandle(d) === l.lotHandle);
+      items.push({ ...planItem(row.itemId, { handle: l.lotHandle, quantity: l.received, cost: l.unitCost, basis: l.costBasis, date: l.dateReceived, delivery }, at), rewrite: true });
+      summary.rewritten++;
+    }
     if (row.onHand === null) {
       summary.skippedUntracked++;
       continue;
     }
-    const written = writtenByItem.get(row.itemId) ?? [];
-    const inStock = Number.isInteger(row.onHand) && row.onHand > 0;
-    if (inStock) summary.withStock++;
-    else {
+    if (!Number.isInteger(row.onHand) || row.onHand <= 0) {
       summary.skippedNoStock++;
-      // Sold out since a run stopped part way: its lots still have to be completed.
-      if (!written.length || opened.has(row.itemId)) continue;
+      continue;
     }
+    summary.withStock++;
+    const written = writtenByItem.get(row.itemId) ?? [];
     for (const [handle, lot] of written) {
       resumeEvents.push({
         kind: "opening",
@@ -223,32 +250,15 @@ export function planOpening(
         at,
       });
     }
-    const missing = row.onHand - (counted.get(row.itemId) ?? 0) - written.reduce((n, [, l]) => n + l.quantityReceived, 0);
-    if (opened.has(row.itemId) || missing <= 0) {
+    const missing = row.onHand - (ledger.received.get(row.itemId) ?? 0) - written.reduce((n, [, l]) => n + l.quantityReceived, 0);
+    if (opened || missing <= 0) {
       summary.alreadyOpened++;
       continue;
     }
     let layered = false;
     for (const layer of layersFor(row, missing, goLiveDate, new Map(written))) {
-      const { handle, quantity, cost, basis, date, delivery } = layer;
-      const lot: ReceivingLot = {
-        handle,
-        itemId: row.itemId,
-        distributorHandle: delivery?.distributorHandle ?? OPENING_STOCK_DISTRIBUTOR,
-        quantityReceived: quantity,
-        ...(cost ? { unitCostPaid: { amount: cost, currencyCode: "USD" } } : {}),
-        dateReceived: date,
-        ...(delivery ? { invoiceNumber: delivery.invoiceNumber } : {}),
-        receivedBy: OPENING_RECEIVED_BY,
-        status: "closed",
-        source: "opening",
-        costBasis: basis,
-      };
-      items.push({
-        lot,
-        event: { kind: "opening", key: handle, itemId: row.itemId, lotHandle: handle, quantity, unitCost: cost, costBasis: basis, dateReceived: date, at },
-        estimated: basis === "offer" || basis === "pending",
-      });
+      const { quantity, basis, delivery } = layer;
+      items.push(planItem(row.itemId, layer, at));
       summary.lotsPlanned++;
       summary.units += quantity;
       if (delivery) {

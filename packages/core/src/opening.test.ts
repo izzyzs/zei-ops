@@ -194,8 +194,8 @@ describe("R7: opening stock in layers (decided Dec 26)", () => {
     expect(again.items).toEqual([]);
     expect(new Set(again.resumeEvents.map((e) => JSON.stringify(e)))).toEqual(new Set(first.items.map((i) => JSON.stringify(i.event))));
     const later = rows.map((r) => ({ ...r, onHand: r.onHand === null ? null : r.onHand + 40, deliveries: [...r.deliveries!, delivery(r.itemId, "2026-12-19", 40, "1.00")] }));
-    const opened = new Set(first.items.map((i) => i.lot.itemId));
-    expect(planOpening(later, GO_LIVE, at, lots, opened).items.filter((i) => opened.has(i.lot.itemId))).toEqual([]);
+    const opened = new Map(first.items.map((i) => [i.lot.itemId, []]));
+    expect(planOpening(later, GO_LIVE, at, lots, { opened, received: new Map() }).items.filter((i) => opened.has(i.lot.itemId))).toEqual([]);
   });
 
   it("a product a run left half written gets only its missing lots, so it still adds up (property)", () => {
@@ -223,44 +223,27 @@ describe("R7: finishing a product a run left half written", () => {
   const without = (n: number) => lotsOf(first.filter((_, i) => i !== n));
   const lots = (plan: OpeningPlan) => plan.items.map((i) => [i.lot.handle, i.lot.quantityReceived, i.lot.unitCostPaid?.amount, i.lot.dateReceived]);
 
-  it("stock grew since: the extra units go in a second older lot, and written lots stay as they are", () => {
-    const plan = planOpening([{ itemId: "7", onHand: 8, deliveries }], GO_LIVE, at, without(1));
-    expect(lots(plan)).toEqual([
-      ["opening-7-acme-wholesale--2026-08-01", 2, "2.10", "2026-08-01"],
-      ["opening-7--2", 3, "2.10", "2026-07-31"],
-    ]);
+  it("gets only its missing lots", () => {
+    const plan = planOpening([{ itemId: "7", onHand: 5, deliveries }], GO_LIVE, at, without(1));
+    expect(lots(plan)).toEqual([["opening-7-acme-wholesale--2026-08-01", 2, "2.10", "2026-08-01"]]);
     expect(plan.resumeEvents).toHaveLength(2);
   });
 
-  it("units sold since, which the ledger already took out, are still covered", () => {
-    const one = planOpening([{ itemId: "7", onHand: 4, deliveries }], GO_LIVE, at, without(2), new Set(), new Map([["7", -1]]));
-    expect(lots(one)).toEqual([["opening-7", 1, "2.10", "2026-07-31"]]);
-    const soldOut = planOpening([{ itemId: "7", onHand: 0, deliveries }], GO_LIVE, at, without(2), new Set(), new Map([["7", -5]]));
-    expect(lots(soldOut)).toEqual([["opening-7", 1, "2.10", "2026-07-31"]]);
-    expect(soldOut.resumeEvents).toHaveLength(2);
+  it("an opened product's lot missing from the store is written again as the ledger has it, whatever is on hand now", () => {
+    const opened = new Map([["7", first.map((i) => ({ lotHandle: i.lot.handle, received: i.lot.quantityReceived, unitCost: i.lot.unitCostPaid!.amount, costBasis: i.lot.costBasis, dateReceived: i.lot.dateReceived }))]]);
+    for (const onHand of [0, 3, 40]) {
+      const plan = planOpening([{ itemId: "7", onHand, deliveries }], GO_LIVE, at, without(1), { opened, received: new Map() });
+      expect(plan.items.map((i) => i.lot)).toEqual([first[1]!.lot]);
+      expect(plan.items[0]!.rewrite).toBe(true);
+      expect(plan.summary).toMatchObject({ lotsPlanned: 0, units: 0, rewritten: 1 });
+    }
   });
 
   it("units in received lots don't get an opening lot too", () => {
     const row = { itemId: "7", onHand: 5, shopifyCost: "2.00" };
-    expect(planOpening([row], GO_LIVE, at, new Map(), new Set(), new Map([["7", 5]])).items).toEqual([]);
-    expect(planOpening([row], GO_LIVE, at, new Map(), new Set(), new Map([["7", 3]])).items.map((i) => i.lot.quantityReceived)).toEqual([2]);
-  });
-
-  it("lots add up when stock and sales changed between the two runs (property)", () => {
-    const rand = seeded(77);
-    for (let n = 0; n < 300; n++) {
-      const int = (max: number) => Math.floor(rand() * max);
-      const own = Array.from({ length: int(5) }, (_, i) => d(`2026-0${i + 1}-10`, 1 + int(8), "1.50"));
-      const before = planOpening([{ itemId: "7", onHand: 1 + int(30), deliveries: own }], GO_LIVE, at).items;
-      const some = before.filter(() => rand() < 0.6);
-      const units = some.reduce((s, i) => s + i.lot.quantityReceived, 0);
-      const sold = int(6);
-      const onHand = Math.max(units - sold, 1) + int(20);
-      const plan = planOpening([{ itemId: "7", onHand, deliveries: own }], GO_LIVE, at, lotsOf(some), new Set(), new Map([["7", -sold]]));
-      const all = [...some, ...plan.items];
-      expect(new Set(all.map((i) => i.lot.handle)).size).toBe(all.length);
-      expect(all.reduce((s, i) => s + i.lot.quantityReceived, 0) - sold).toBe(onHand);
-    }
+    const received = (n: number) => ({ opened: new Map(), received: new Map([["7", n]]) });
+    expect(planOpening([row], GO_LIVE, at, new Map(), received(5)).items).toEqual([]);
+    expect(planOpening([row], GO_LIVE, at, new Map(), received(3)).items.map((i) => i.lot.quantityReceived)).toEqual([2]);
   });
 
   it("two deliveries never share a lot handle", () => {
