@@ -295,6 +295,9 @@ export function failedLines(lines: any[]): { line: number; error: string }[] {
 
 // ---------------------------------------------------------------- first delivery fills a pending opening lot
 
+const LOT_EXISTS_QUERY = `#graphql
+  query OpeningLotExists($handle: MetaobjectHandleInput!) { metaobjectByHandle(handle: $handle) { id } }`;
+
 const LOT_COST_MUTATION = `#graphql
   mutation SetOpeningLotCost($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
     metaobjectUpsert(handle: $handle, metaobject: $metaobject) { metaobject { id } userErrors { field message } }
@@ -304,9 +307,13 @@ const LOT_COST_MUTATION = `#graphql
  * Writes the first delivery's cost onto a pending opening lot (cost basis
  * first_delivery, decided Dec 8). An upsert of two fields by handle, so
  * repeating it changes nothing; the lot's other fields stay as they are.
+ * A lot Shopify refused has no entry yet: nothing is written, and the opening
+ * step's next run writes it with the cost the ledger has by then.
  */
 export async function setOpeningLotCost(graphql: AdminGraphql, lotHandle: string, unitCost: string): Promise<void> {
   if (!lotHandle.startsWith("opening-")) throw new Error(`${lotHandle} is not an opening lot`);
+  const found: any = await graphql(LOT_EXISTS_QUERY, { handle: { type: "receiving_lot", handle: lotHandle } });
+  if (!found.metaobjectByHandle) return;
   const r: any = (
     await graphql(LOT_COST_MUTATION, {
       handle: { type: "receiving_lot", handle: lotHandle },

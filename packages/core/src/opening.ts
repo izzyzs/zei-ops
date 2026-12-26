@@ -25,6 +25,13 @@ export const openingLotHandle = (itemId: string) => `opening-${itemId}`;
 export const openingLayerHandle = (d: Pick<PastDelivery, "itemId" | "distributorHandle" | "invoiceNumber">) =>
   `${openingLotHandle(d.itemId)}-${d.distributorHandle}--${pastInvoiceKey(d.invoiceNumber)}`;
 
+/** The distributor and invoice a delivery's lot handle names, or null for any other lot. The invoice number comes back as its slug. */
+const handleDelivery = (itemId: string, handle: string): Pick<PastDelivery, "distributorHandle" | "invoiceNumber"> | null => {
+  const base = `${openingLotHandle(itemId)}-`;
+  const cut = handle.lastIndexOf("--");
+  return handle.startsWith(base) && cut > base.length ? { distributorHandle: handle.slice(base.length, cut), invoiceNumber: handle.slice(cut + 2) } : null;
+};
+
 /** The product an opening lot is for, or null when the handle isn't an opening lot's. */
 export const openingItemId = (handle: string): string | null => /^opening-(\d+)(?:-|$)/.exec(handle)?.[1] ?? null;
 
@@ -116,7 +123,7 @@ interface Layer {
   cost: string | null;
   basis: CostBasis;
   date: string;
-  delivery?: PastDelivery;
+  delivery?: Pick<PastDelivery, "distributorHandle" | "invoiceNumber">;
 }
 
 const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
@@ -223,7 +230,8 @@ export function planOpening(
     const opened = ledger.opened.get(row.itemId);
     for (const l of opened ?? []) {
       if (existing.has(l.lotHandle)) continue;
-      const delivery = row.deliveries?.find((d) => openingLayerHandle(d) === l.lotHandle);
+      // The invoice may have been imported again under another number since; the handle still says where the lot came from.
+      const delivery = row.deliveries?.find((d) => openingLayerHandle(d) === l.lotHandle) ?? handleDelivery(row.itemId, l.lotHandle) ?? undefined;
       items.push({ ...planItem(row.itemId, { handle: l.lotHandle, quantity: l.received, cost: l.unitCost, basis: l.costBasis, date: l.dateReceived, delivery }, at), rewrite: true });
       summary.rewritten++;
     }

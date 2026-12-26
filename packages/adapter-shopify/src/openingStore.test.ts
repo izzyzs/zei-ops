@@ -266,14 +266,21 @@ describe("first delivery fills a pending opening lot", () => {
     const calls: any[] = [];
     const graphql = async (query: string, variables?: any) => {
       calls.push({ query, variables });
-      return { metaobjectUpsert: { metaobject: { id: "gid://shopify/Metaobject/5" }, userErrors: [] } };
+      return { metaobjectByHandle: { id: "gid://shopify/Metaobject/5" }, metaobjectUpsert: { metaobject: { id: "gid://shopify/Metaobject/5" }, userErrors: [] } };
     };
     await setOpeningLotCost(graphql, "opening-7", "2.2");
-    expect(calls[0].variables).toEqual({
+    expect(calls[1].variables).toEqual({
       handle: { type: "receiving_lot", handle: "opening-7" },
       metaobject: { fields: [{ key: "unit_cost_paid", value: JSON.stringify({ amount: "2.20", currency_code: "USD" }) }, { key: "cost_basis", value: "first_delivery" }] },
     });
-    expect(calls[0].query).not.toMatch(INVENTORY_QTY);
+    expect(calls[1].query).not.toMatch(INVENTORY_QTY);
     await expect(setOpeningLotCost(graphql, "lot-a", "1.00")).rejects.toThrow("not an opening lot");
+  });
+
+  it("writes nothing for a lot Shopify refused earlier, so receiving goes on; the opening step's next run writes it", async () => {
+    const ops: string[] = [];
+    await setOpeningLotCost(async (query: string) => (ops.push(query), { metaobjectByHandle: null }), "opening-7", "2.2");
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).not.toContain("mutation");
   });
 });

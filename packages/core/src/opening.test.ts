@@ -239,6 +239,13 @@ describe("R7: finishing a product a run left half written", () => {
     }
   });
 
+  it("a lot written again keeps its distributor when its invoice was imported under another number since", () => {
+    const l = first[1]!.lot;
+    const opened = new Map([["7", [{ lotHandle: l.handle, received: 2, unitCost: "2.10", costBasis: l.costBasis, dateReceived: l.dateReceived }]]]);
+    const [item] = planOpening([{ itemId: "7", onHand: 2, deliveries: [] }], GO_LIVE, at, new Map(), { opened, received: new Map() }).items;
+    expect(item!.lot).toMatchObject({ handle: l.handle, distributorHandle: "acme-wholesale", invoiceNumber: "2026-08-01" });
+  });
+
   it("units in received lots don't get an opening lot too", () => {
     const row = { itemId: "7", onHand: 5, shopifyCost: "2.00" };
     const received = (n: number) => ({ opened: new Map(), received: new Map([["7", n]]) });

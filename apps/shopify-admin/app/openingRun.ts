@@ -228,7 +228,16 @@ const QUERIES: Partial<Record<OpeningPhase, (deps: OpeningDeps) => Promise<strin
   "lists-read": async () => LISTS_QUERY,
 };
 
-/** What the ledger holds before the snapshot: the opening lots of products already opened, and received units of the others. */
+type OpeningEvent = OpeningPlan["resumeEvents"][number];
+
+/** Opening events with each product's together, oldest lot first. */
+function byProduct(events: OpeningEvent[]): OpeningEvent[] {
+  const groups = new Map<string, OpeningEvent[]>();
+  for (const e of events) groups.set(e.itemId, [...(groups.get(e.itemId) ?? []), e]);
+  return [...groups.values()].flatMap((g) => g.sort((a, b) => a.dateReceived.localeCompare(b.dateReceived)));
+}
+
+/** What the ledger holds before the snapshot: the opening lots of products already opened, and received units of the others. Units held outside any lot are left out: they are stock the nightly check couldn't explain, and it takes them off again once a lot covers them. */
 async function ledgerBefore(ledger: LedgerRepository): Promise<Required<Pick<OpeningData, "opened" | "received">>> {
   const opened: Record<string, OpenedLot[]> = {};
   const received: Record<string, number> = {};
@@ -362,11 +371,12 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
   if (phase === "ledger") {
     const plan = planFor(run, data);
     // Every planned lot, also one Shopify refused: the balance starts whole, and a new run writes the missing entry.
-    const events = [...plan.items.filter((i) => !i.rewrite).map((i) => i.event), ...plan.resumeEvents];
+    const events = byProduct([...plan.items.filter((i) => !i.rewrite).map((i) => i.event), ...plan.resumeEvents]);
     const started = Date.now();
     let i = run.ledgerDone;
     let recorded = 0;
-    while (i < events.length && Date.now() - started < (deps.budgetMs ?? 15_000)) {
+    // Never stops between two lots of one product: a pull or nightly check would find its balance half started.
+    while (i < events.length && (Date.now() - started < (deps.budgetMs ?? 15_000) || (i > 0 && events[i]!.itemId === events[i - 1]!.itemId))) {
       const event = events[i]!;
       const r = await recordEvent(deps.ledger, event);
       if (r.applied) recorded++;

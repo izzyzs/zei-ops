@@ -353,6 +353,28 @@ describe("the opening run", () => {
       expect(r.run.summary).toMatchObject({ lotsPlanned: 2 });
     });
 
+    it("a time limit never stops the ledger between two lots of one product", async () => {
+      const { ledger, deps } = layered();
+      let r = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
+      r = await drive(r.run, r.data, deps);
+      r = { run: confirmRun(r.run, "A", "t"), data: r.data };
+      while (r.run.phase !== "ledger") r = await advance(r.run, r.data, deps);
+      const commit = ledger.commit.bind(ledger);
+      let n = 0;
+      const now = Date.now;
+      ledger.commit = async (c) => (++n === 1 && (Date.now = () => now() + 60_000), commit(c)); // the budget runs out after the first lot
+      try {
+        r = await advance(r.run, r.data, deps);
+      } finally {
+        Date.now = now;
+      }
+      expect(r.run.phase).toBe("ledger");
+      const [book, ...others] = [...ledger.ledgers.values()];
+      expect(others).toEqual([]);
+      expect(ledgerUnits(book!)).toBe(5);
+      expect(book!.lots[0]!.lotHandle).toBe("opening-1");
+    });
+
     it("a new run can't replace one that stopped after writing began", () => {
       const { run } = newRun("run1", "dev.myshopify.com", "2027-01-02", "2027-01-02T08:00:00.000Z");
       expect(canStart(null)).toBe(true);
