@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: Product costs page, and past invoices as offers
+
+Neither is built yet.
+
+- **A Product costs page is added to the first release.** It shows, for one product, each distributor's latest offer and every lot with its cost and units left. It only reads. Why: the data is saved already, but in Shopify Admin each offer has to be opened to see its cost, and units left aren't shown there.
+- **Past invoices are loaded as supplier offers,** so Build order runs on offers, with Vendor and Cost per item only filling gaps. Why: without this, offers would start empty and fill only as deliveries arrive.
+
 ## 2026-12-26: Build order's scope
 
 Agreed before building. Nothing is built yet; the record definitions change with the build.
