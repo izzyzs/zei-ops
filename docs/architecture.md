@@ -1,6 +1,6 @@
 # Architecture
 
-zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins**, **Distributors**, **Request form** setup and, still to build, **Build order**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins**, **Distributors**, **Request form** setup and **Build order**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
 
 Phase 1 includes receiving into an invoice opened by hand (since Dec 16; nothing is read from the invoice to pre-fill it) and FIFO margins. Order plans never pre-fill receipts: receiving always starts from the invoice that actually arrived.
 
@@ -42,7 +42,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
 | `packages/invoice-reader` | Reads an invoice with a Claude model: the `Extractor` interface in TypeScript, `VisionModelExtractor`, and the loader for the deployment's reader config. Used only on the server | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
-| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Product costs, Margins, Distributors, Request form setup, and later Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
+| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Product costs, Margins, Distributors, Request form setup, Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (AI reading, and an optional free template reader). Runs locally, not deployed | No | No | First |
 | Deployment repo (separate, private, one per store) | Store config: distributor templates, thresholds, store IDs and deployment settings | Yes | Yes | No |
 
@@ -540,7 +540,7 @@ The page only reads. It never changes offers, lots, stock or Cost per item. Buil
 
 ## Build order screen
 
-The scope below was agreed on Dec 26, 2026. The rules (`packages/core/src/orderPlan.ts`), saved plans, units on order (`savedPlans.ts`) and the sales history are built (Dec 26); the screen comes next.
+The scope below was agreed on Dec 26, 2026. The rules (`packages/core/src/orderPlan.ts`), saved plans, units on order (`savedPlans.ts`), the sales history and the pages (`apps/shopify-admin/app/buildOrder.ts` and `buildOrder.server.ts`) are built (Dec 26). It is in the menu as **Build order** (`/app/orders`).
 
 The screen works on phones, tablets and laptops. It stays inside Admin, so on a phone it opens through the Shopify app or Admin in the browser. It works on one distributor at a time. It suggests quantities and people decide. Nothing is sent to the distributor and no stock changes. The suggestions come from fixed rules, with no AI: the same inputs always give the same list.
 
@@ -593,6 +593,13 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 **MOQ flag:** MOQ never changes the suggested quantity. If an item's suggested or approved quantity is above 0 but under the offer's `moq`, the line is flagged, for example "Below MOQ (24)". Management can then round up, drop the item, or buy it elsewhere.
 
 **Output:** the plan is saved in Shopify as an `order_plan` with its lines, with status draft. It can be reopened, edited, marked sent, and printed or exported as a purchase order for the rep. Saved plans can be viewed in Admin under Content → Metaobjects.
+
+**The pages** (built Dec 26, 2026):
+
+- **Build order** (`/app/orders`): start an order with a distributor, and every saved order with its status. It shows which days the sales cover and can read them again.
+- **The list** (`/app/order`): inputs, a total that stays in view, a box to scan a product to find or add it, search by name, and the lists above. Each line has the quantity with − and + by the pack; price (per unit or dozen), pack size, shelf count and must-have open under it, with a link to Product costs. A quantity someone typed stays until "Undo my quantity" or "Recalculate all quantities". Unsaved work is kept on the device.
+- **Reopening a draft** keeps every saved quantity. An item that is needed now but wasn't on the draft comes in at 0, marked with what it needs.
+- **Purchase order** (`/app/purchase-order`): the lines with a quantity, to print or download as an Excel file laid out like the store's own purchase order form. Marked sent, received or cancelled here, and each step can be undone. Marking it sent sends nothing; the file goes to the rep by hand.
 
 **Left out of the first version:** order schedules and reminders, and anything that needs AI invoice reading.
 

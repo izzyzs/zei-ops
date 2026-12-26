@@ -1,0 +1,160 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OrderPlan } from "@zei-ops/core";
+import type { StoredOffer, StoredPlan, StoredRequest } from "@zei-ops/adapter-shopify";
+
+/** Build order's server side over an in-memory store: what the page is given, saving a draft, and the steps of a sent order. */
+
+const w = vi.hoisted(() => ({
+  plans: new Map<string, any>(),
+  offers: [] as any[],
+  requests: [] as any[],
+  arrivals: [] as any[],
+  sales: new Map<string, { vendor: string; days: Record<string, number> }>(),
+  items: new Map<string, any>(),
+  n: 0,
+}));
+const distributors = [
+  { id: "gid://shopify/Metaobject/900", handle: "acme", name: "Acme Wholesale", orderIntervalDays: 14, orderMinimum: "100.00", reserved: false },
+  { id: "gid://shopify/Metaobject/901", handle: "northside", name: "Northside Distributors", reserved: false },
+];
+
+vi.mock("@zei-ops/adapter-shopify", () => {
+  class PlanChanged extends Error {}
+  const summary = (p: any) => ({ ...p, lineIds: p.lines.map((l: any) => l.itemId) });
+  return {
+    PlanChanged,
+    patient: (g: unknown) => g,
+    listDistributors: async () => distributors,
+    receivingLocation: async () => ({ id: "gid://shopify/Location/1" }),
+    loadAllOffers: async () => w.offers,
+    openRequests: async () => w.requests,
+    orderableItems: async (_g: unknown, _l: string, ids: string[]) => ids.flatMap((id) => (w.items.has(id) ? [w.items.get(id)] : [])),
+    findVariantsByCode: async (_g: unknown, code: string) => [...w.items.values()].filter((i) => i.barcode === code),
+    listPlans: async () => [...w.plans.values()].map(summary),
+    loadPlan: async (_g: unknown, h: string) => (w.plans.has(h) ? structuredClone(w.plans.get(h)) : null),
+    withLines: async (_g: unknown, p: any) => p,
+    savePlan: async (_g: unknown, p: any, _d: unknown, version: string | null) => {
+      if ((w.plans.get(p.handle)?.version ?? null) !== version) throw new PlanChanged("changed");
+      const next = { ...structuredClone(p), version: `v${++w.n}` };
+      w.plans.set(p.handle, next);
+      return next;
+    },
+    arrivedSince: async () => w.arrivals,
+    receivedLinesFor: async () => [],
+  };
+});
+vi.mock("../apps/shopify-admin/app/salesHistory.server", () => ({
+  salesFor: () => {
+    const pick = (f: (id: string, s: { vendor: string }) => boolean) => new Map([...w.sales].filter(([id, s]) => f(id, s)).map(([id, s]) => [id, s.days]));
+    return {
+      coverage: async () => ({ finishedAt: "", throughDay: "2026-12-25", firstDay: "2025-12-26", orders: 1 }),
+      forVendor: async (v: string) => pick((_i, s) => s.vendor === v),
+      forItems: async (ids: string[]) => pick((i) => ids.includes(i)),
+      withVendor: async () => new Set<string>(),
+    };
+  },
+}));
+vi.mock("../apps/shopify-admin/app/ledger.server", () => ({ ledgerLotHandlesByPrefix: async () => [] }));
+vi.mock("../apps/shopify-admin/app/zei.server", () => ({ receivingConfig: { location: () => undefined } }));
+
+import { changeStatus, loadBuildOrder, loadPurchaseOrder, lookUpItems, saveDraft, type SaveOrder } from "../apps/shopify-admin/app/buildOrder.server";
+import { buildOrder, planLines } from "../apps/shopify-admin/app/buildOrder";
+
+const graphql = async () => ({ shop: { name: "Corner Store", ianaTimezone: "America/New_York" } });
+const item = (itemId: string) => ({ itemId, title: `Item ${itemId}`, barcode: `99${itemId}`, price: "5.00", onHand: 0, costPerItem: "2.00", color: "Red", size: "" });
+const offer = (itemId: string, over: Partial<StoredOffer> = {}) =>
+  ({ id: `gid://shopify/Metaobject/5${itemId}`, itemId, distributorHandle: "acme", status: "active", unitCost: { amount: "1.50" }, priceDate: "2026-12-01", vendorItemId: `AC-${itemId}`, packSize: 12, ...over }) as StoredOffer;
+const load = (plan = "") => loadBuildOrder("shop", graphql as never, { distributor: "acme", plan, recentDays: 0 });
+const draft = (view: Awaited<ReturnType<typeof load>>, over: Partial<SaveOrder> = {}): SaveOrder => ({
+  handle: view.handle, version: null, distributor: "acme", plannedDate: view.today, days: 14, recentDays: 60, budget: "", notes: "",
+  lines: planLines(buildOrder(view, {}, { days: 14, recentDays: 60, budget: "" })), ...over,
+});
+
+beforeEach(() => {
+  w.plans.clear();
+  w.sales.clear();
+  w.items.clear();
+  w.requests = [];
+  w.arrivals = [];
+  w.offers = [offer("1")];
+  for (const id of ["1", "2", "3"]) w.items.set(id, item(id));
+  w.sales.set("1", { vendor: "Other brand", days: { "2026-12-20": 60 } });
+  w.sales.set("2", { vendor: "Acme Wholesale", days: { "2026-12-20": 60 } });
+  w.sales.set("3", { vendor: "Northside Distributors", days: { "2026-12-20": 60 } });
+});
+
+describe("opening an order", () => {
+  it("lists what the distributor offers and what carries its Vendor, and nobody else's", async () => {
+    const v = await load();
+    expect(v.items.map((i) => [i.itemId, i.vendorOnly, i.packSize, i.recentUnits]).sort()).toEqual([["1", false, 12, 60], ["2", true, 1, 60]]);
+    expect(v.handle).toBe(`plan-acme-${v.today}-1`);
+  });
+
+  it("adds any other product by its code", async () => {
+    expect(await lookUpItems("shop", graphql as never, { distributor: "acme", code: "993", recentDays: 60 })).toMatchObject([{ itemId: "3", vendorOnly: false, recentUnits: 60 }]);
+    expect(await lookUpItems("shop", graphql as never, { distributor: "acme", code: "nope", recentDays: 60 })).toEqual([]);
+  });
+
+  it("a request already on a sent order isn't counted again", async () => {
+    const r = { id: "gid://shopify/Metaobject/70", itemId: "1", quantity: 2, requestedAt: "2026-12-20T15:00:00.000Z", status: "open", photoRefs: [], photos: [] } as unknown as StoredRequest;
+    w.requests = [r];
+    const v = await load();
+    expect(v.requests["1"]).toHaveLength(1);
+    const s = await saveDraft(graphql as never, draft(v));
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    const again = await load();
+    expect(again.requests["1"]).toBeUndefined();
+    expect(again.onOrder["1"]).toMatchObject({ units: 24, held: 2 });
+    expect(again.handle).toBe(`plan-acme-${v.today}-2`);
+  });
+});
+
+describe("saving a draft", () => {
+  it("saves and reopens, and takes the next number when someone else took this one", async () => {
+    const v = await load();
+    const first = await saveDraft(graphql as never, draft(v));
+    const second = await saveDraft(graphql as never, draft(v, { notes: "mine" }));
+    expect([first.handle, second.handle]).toEqual([`plan-acme-${v.today}-1`, `plan-acme-${v.today}-2`]);
+    expect((await load(first.handle)).saved).toMatchObject({ version: first.version, daysToNextOrder: 14 });
+  });
+
+  it("refuses values that can't be right, and saves nothing", async () => {
+    const v = await load();
+    const d = draft(v);
+    const bad = (over: object) => [{ ...d.lines[0]!, ...over }];
+    for (const over of [{ budget: "lots" }, { days: -1 }, { distributor: "nobody" }, { handle: "plan-northside-1" }, { lines: bad({ approvedQty: 1.5 }) }, { lines: bad({ unitCost: "abc" }) }, { lines: bad({ offerRef: "x" }) }])
+      await expect(saveDraft(graphql as never, { ...d, ...over } as SaveOrder)).rejects.toThrow();
+    expect(w.plans.size).toBe(0);
+  });
+
+  it("refuses to change an order that was sent meanwhile", async () => {
+    const v = await load();
+    const s = await saveDraft(graphql as never, draft(v));
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    await expect(saveDraft(graphql as never, draft(v, { version: s.version }))).rejects.toThrow("sent or closed");
+    await expect(load(s.handle)).rejects.toThrow("Only a draft");
+  });
+});
+
+describe("a saved order's steps", () => {
+  const status = (h: string) => (w.plans.get(h) as StoredPlan & OrderPlan).status;
+
+  it("goes to sent, received and back, and a repeated tap changes nothing", async () => {
+    const s = await saveDraft(graphql as never, draft(await load()));
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    const po = await loadPurchaseOrder("shop", graphql as never, s.handle);
+    expect(po).toMatchObject({ status: "sent", storeName: "Corner Store", lines: [{ itemNumber: "AC-1", color: "Red", quantity: 24, unitCost: "1.50" }] });
+    await changeStatus("shop", graphql as never, { handle: s.handle, version: po.version, to: "received" });
+    expect(status(s.handle)).toBe("received");
+    await expect(changeStatus("shop", graphql as never, { handle: s.handle, version: po.version, to: "sent" })).rejects.toThrow();
+    await changeStatus("shop", graphql as never, { handle: s.handle, version: w.plans.get(s.handle).version, to: "sent" });
+    await expect(changeStatus("shop", graphql as never, { handle: s.handle, version: w.plans.get(s.handle).version, to: "nonsense" as never })).rejects.toThrow("can't be marked");
+  });
+
+  it("an order with no quantities can't be sent", async () => {
+    const d = draft(await load());
+    const s = await saveDraft(graphql as never, { ...d, lines: d.lines.map((l) => ({ ...l, approvedQty: 0 })) });
+    await expect(changeStatus("shop", graphql as never, { ...s, to: "sent" })).rejects.toThrow("Nothing on this order");
+  });
+});

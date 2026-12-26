@@ -45,6 +45,8 @@ function suite(name: string, fresh: () => Promise<Sql>) {
       const a = salesHistory(sql, "a.example");
       await a.replace(new Map([["1", { d: 1 }], ["2", { d: 1 }]]), cover("t"), "2026-12-25T00:00:00Z");
       expect([...(await a.forVendor("Acme")).keys()]).toEqual(["1"]);
+      expect([...(await a.withVendor(["1", "2", "3"], "Northside"))]).toEqual(["2"]);
+      expect((await a.withVendor([], "Northside")).size).toBe(0);
     });
   });
 }

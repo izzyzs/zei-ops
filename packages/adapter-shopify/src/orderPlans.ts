@@ -301,6 +301,7 @@ const ITEMS = `#graphql
     nodes(ids: $ids) {
       ... on ProductVariant {
         legacyResourceId title sku barcode price
+        selectedOptions { name value }
         product { title }
         inventoryItem {
           tracked
@@ -316,6 +317,9 @@ export interface OrderableItem {
   title: string;
   sku?: string;
   barcode?: string;
+  /** From the variant's Color and Size options, when it has them. */
+  color?: string;
+  size?: string;
   price: string | null;
   /** Shopify's "Cost per item". */
   costPerItem: string | null;
@@ -332,11 +336,15 @@ export async function orderableItems(graphql: AdminGraphql, locationId: string, 
     for (const n of nodes) {
       if (!n?.legacyResourceId) continue;
       const level = n.inventoryItem?.inventoryLevel;
+      const option = (name: RegExp) => (n.selectedOptions ?? []).find((o: { name: string; value: string }) => name.test(o.name.trim()))?.value;
+      const [color, size] = [option(/^colou?r$/i), option(/^size$/i)];
       out.push({
         itemId: String(n.legacyResourceId),
         title: [n.product?.title, n.title && n.title !== "Default Title" ? n.title : null].filter(Boolean).join(" · "),
         ...(n.sku ? { sku: n.sku } : {}),
         ...(n.barcode ? { barcode: n.barcode } : {}),
+        ...(color ? { color } : {}),
+        ...(size ? { size } : {}),
         price: n.price ?? null,
         costPerItem: n.inventoryItem?.unitCost?.amount ?? null,
         onHand: n.inventoryItem?.tracked && level ? (level.quantities[0]?.quantity ?? 0) : null,

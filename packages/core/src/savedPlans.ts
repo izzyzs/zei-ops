@@ -164,10 +164,16 @@ export function coveredRequests(plans: OrderPlan[], receivedLines: PlanLine[], a
   return out;
 }
 
+/** Units that arrived for one plan's lines, by product. */
+export function arrivedFor(plan: OrderPlan, plans: OrderPlan[], arrivals: ArrivedUnits[]): Map<string, number> {
+  const arrived = arrivedByLine([...plans.filter((p) => p.handle !== plan.handle), plan], arrivals);
+  return new Map(plan.lines.map((l) => [l.itemId, arrived.get(lineKey(plan.handle, l.itemId)) ?? 0]));
+}
+
 /** The plan as it is marked received: each line keeps what has arrived. */
 export function markReceived<P extends OrderPlan>(plan: P, plans: OrderPlan[], arrivals: ArrivedUnits[]): P {
-  const arrived = arrivedByLine([...plans.filter((p) => p.handle !== plan.handle), plan], arrivals);
-  return { ...plan, status: "received", lines: plan.lines.map((l) => ({ ...l, receivedQty: arrived.get(lineKey(plan.handle, l.itemId)) ?? 0 })) };
+  const arrived = arrivedFor(plan, plans, arrivals);
+  return { ...plan, status: "received", lines: plan.lines.map((l) => ({ ...l, receivedQty: arrived.get(l.itemId) ?? 0 })) };
 }
 
 /** The plan set back from received to sent. */
