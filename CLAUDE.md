@@ -49,3 +49,4 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 
 - Keep changes small and reviewable, one build step per PR.
 - At the end of a session, add any new decisions to `docs/decisions.md` with the date and the reason.
+- A PR that changes what is built or decided also updates the docs it makes stale (`docs/`, the diagrams, this file) in the same PR.
