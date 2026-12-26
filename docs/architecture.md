@@ -604,7 +604,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **Left out of the first version:** order schedules and reminders, and anything that needs AI invoice reading.
 
-**Sales history:** `read_orders` covers only the last 60 days, so the 12 months need the `read_all_orders` scope. Shopify's documentation says an app made in a merchant's own Dev Dashboard organization, for its own stores, needs no approval for it. That hasn't been tried yet. If it fails, sales totals are loaded once from a saved export and kept up from there.
+**Sales history:** `read_orders` covers only the last 60 days, so the 12 months need the `read_all_orders` scope. Shopify's documentation says an app made in a merchant's own Dev Dashboard organization, for its own stores, needs no approval for it. The app asks for it since Dec 26, 2026; until a new app version is released and approved on the store, only 60 days are read, and Build order says how many days it has. If Shopify refuses it, sales totals are loaded once from a saved export and kept up from there.
 
 **How sales are kept:** the app keeps units sold per product per day for the last 12 months in its database (`item_sales`), so the screen doesn't read a year of orders each time it opens. A nightly job (`/jobs/sales`) rebuilds the copy from Shopify with a bulk query. Orders are dated by `processedAt`, which imported orders carry as their real date; cancelled and test orders are left out, and refunded units don't count. The numbers end with the last full day. The screen shows that day and how far back the orders go.
 
