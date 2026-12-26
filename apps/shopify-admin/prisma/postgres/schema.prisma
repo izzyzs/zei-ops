@@ -236,3 +236,22 @@ model InvoiceRead {
 
   @@index([shop, createdAt])
 }
+
+// What past invoices say was delivered, one row per product per invoice,
+// written when an invoice is imported. The go-live opening step builds each
+// product's opening stock from it. The invoice key is the number in lower case
+// with only letters, digits and dashes.
+model PastDelivery {
+  shop          String
+  distributor   String
+  invoiceKey    String   @map("invoice_key")
+  itemId        String   @map("item_id")
+  invoiceNumber String   @map("invoice_number")
+  invoiceDate   String   @map("invoice_date")
+  units         Int
+  unitCost      String   @map("unit_cost")
+  savedAt       DateTime @default(now()) @map("saved_at")
+
+  @@id([shop, distributor, invoiceKey, itemId])
+  @@map("past_delivery")
+}

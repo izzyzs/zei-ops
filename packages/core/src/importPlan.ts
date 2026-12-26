@@ -10,6 +10,7 @@ import { landedUnitCosts } from "./landedCost";
 import { Matcher, type KnownOffer, type MatchKind } from "./matching";
 import type { CatalogItem } from "./ports";
 import { offerHandle } from "./handles";
+import { toMicros } from "./money";
 import type { SupplierOffer } from "./types";
 
 /** The parts of an ExtractionResult (services/invoice-extract schema) the import uses. */
@@ -183,6 +184,18 @@ export function isShipped(line: InvoiceLine): boolean {
   return line.quantity !== 0;
 }
 
+/**
+ * Whether the printed amount is quantity × price, give or take the rounding of
+ * a printed price. When it isn't, one of the three was misread. True when
+ * there is nothing to compare.
+ */
+export function amountAgrees(line: InvoiceLine): boolean {
+  if (line.quantity == null || line.unit_cost == null || line.line_total == null) return true;
+  const off = BigInt(line.quantity) * toMicros(line.unit_cost) - toMicros(line.line_total);
+  const allowed = 10_000n + BigInt(line.quantity) * 5_000n; // a cent, plus half a cent a unit
+  return (off < 0n ? -off : off) <= allowed;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Review: what the screen shows for each line before the person decides.    */
 
@@ -245,6 +258,7 @@ export function reviewInvoice(
     else if (!SURE.includes(r.kind)) flags.push(r.kind === "title_code_near" ? "Item code is close, not exact" : "Matched on words only");
     if (!line.vendor_item_id && !line.barcode) flags.push("No item code read");
     if (line.confidence < options.confidenceThreshold) flags.push("Price or quantity hard to read");
+    if (!amountAgrees(line)) flags.push("Quantity × price isn't the line's amount");
     if (line.pack_size && line.pack_size > 1 && unitCost != null) {
       flags.push(`Read as a price per pack of ${line.pack_size}, so unit cost is the price ÷ ${line.pack_size}`);
     }
