@@ -20,3 +20,4 @@ export * from "./productCosts";
 export * from "./extraction";
 export * from "./invoiceSheet";
 export * from "./pastDeliveries";
+export * from "./orderPlan";
