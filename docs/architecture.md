@@ -13,6 +13,7 @@ Admin users with Products access (Shopify Admin on desktop)
          │     (AI reading planned in the app server; the Python reader stays as an accuracy check)
          ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, new products (Quick add), ledger
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
+         ├─ Product costs  ──reads───> offers, lots, units left (ledger)
          ├─ Margins        ──reads───> Shopify revenue + ledger cost
          ├─ Distributors   ──writes──> distributor records only
          └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
@@ -40,7 +41,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | `packages/ledger-postgres` | Implements `LedgerStore` with Postgres: lot balances, ledger entries, the sync bookmark and check runs | No | No | Later |
 | `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
-| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Margins, Distributors, Request form setup, and later Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
+| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Product costs, Margins, Distributors, Request form setup, and later Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (AI reading, and an optional free template reader). Runs locally, not deployed | No | No | First |
 | Deployment repo (separate, private, one per store) | Store config: distributor templates, thresholds, store IDs and deployment settings | Yes | Yes | No |
 
@@ -140,6 +141,8 @@ One per product per invoice, and the unit of FIFO cost (simplified Dec 16; was o
 | `on_hand_before` | number_integer | No | Receiving lots only: Shopify's on-hand count when the shelf count was saved |
 
 Not used since Dec 16, removed by setup in the receiving rework: `line_number`, `page`, `quantity_invoiced`, `invoice_price`, `confirmed_price`, `price_confirmed_by`, `price_confirmed_at`, and `quantity_left` (unused since Dec 10).
+
+> **Changing** (decided Dec 26): opening stock will be built in layers, one opening lot per past delivery, working back from the newest invoice. What follows describes the one-lot step that is built today. See decisions.md.
 
 Lots are created in only two ways:
 
@@ -516,8 +519,6 @@ The form needs the `write_files` access scope for photos, and the `products/crea
 - **Catalog copy.** One row per variant: name, variant name, brand, barcode, SKU and a small image, with no cost, price or stock. Products webhooks update one product at a time; each night (the `/jobs/catalog` job) and on Refresh, a bulk export of every variant refreshes the copy and removes rows for products that are gone. An empty export never empties a copy that had rows. Search needs every typed word to appear; an exact barcode or SKU match comes first.
 
 ## Product costs page
-
-Not built yet. Agreed on Dec 26, 2026.
 
 One page in the app menu, **Product costs**. It answers "what does each distributor charge for this, and what did we pay for the units we have?" Scan a barcode or search, and the page shows for that product:
 

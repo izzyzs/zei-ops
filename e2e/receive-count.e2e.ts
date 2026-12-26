@@ -1,6 +1,6 @@
 import { expect, test } from "./support/fixtures";
 import { env, robot } from "./support/env";
-import { expectOnHandSettles, expectTotals, openInvoice, scanAndCount } from "./support/receiving";
+import { expectOnHandSettles, expectTotals, openInvoice, scan, scanAndCount } from "./support/receiving";
 import { createTestProduct, metaobject, metaobjectsWhere, money, onHand, TEST_DISTRIBUTOR, type TestProduct } from "./support/store";
 
 /**
@@ -69,5 +69,22 @@ test.describe.serial("Scan, count and cost", () => {
       expect(counts.map((c) => Number(c.quantity)).sort((a, b) => a - b)).toEqual([4, 6]);
       expect(counts.every((c) => c.status === "posted" && c.kind === "count")).toBe(true);
     }).toPass({ timeout: 30_000 });
+  });
+
+  test("Product costs shows the offer and the lot, with units left", async ({ app }) => {
+    expect(receiptId, "first test ran").not.toBe("");
+    await app.openApp("/app/costs");
+    await scan(app, product.barcode);
+    await expect(app.getByText(product.title, { exact: true })).toBeVisible();
+
+    const tables = app.getByRole("table");
+    await expect(tables).toHaveCount(2);
+    const offer = tables.first().getByRole("row").nth(1);
+    await expect(offer).toContainText(TEST_DISTRIBUTOR.name);
+    await expect(offer).toContainText("$3.25");
+    const lot = tables.last().getByRole("row").nth(1);
+    await expect(lot).toContainText(invoiceNumber);
+    await expect(lot.getByRole("cell")).toHaveText([/./, TEST_DISTRIBUTOR.name, invoiceNumber, "10", "10", "$3.25"]);
+    expect(await onHand(product.inventoryItemId), "reading changes no stock").toBe(base + 10);
   });
 });
