@@ -43,16 +43,15 @@ export default function ProductCostsPage() {
   const result: ProductCostsResult = data.ok ? data.result : { kind: "none" };
 
   // Ready for the next scan once an answer is in.
-  useEffect(() => {
-    setCode("");
-    scanRef.current?.focus();
-  }, [data]);
+  useEffect(() => scanRef.current?.focus(), [data]);
 
   const openItem = (item: string) => submit({ item }, { method: "get" });
 
   function onScan(e: React.FormEvent) {
     e.preventDefault();
-    if (code.trim()) submit({ code: code.trim() }, { method: "get" });
+    if (!code.trim()) return;
+    submit({ code: code.trim() }, { method: "get" });
+    setCode(""); // right away, so a scan before the answer starts on an empty box
   }
 
   async function searchByName() {
@@ -177,6 +176,11 @@ function Lots({ view }: { view: ProductCostsView }) {
       {view.unlotted > 0 ? (
         <s-banner tone="info">
           {view.unlotted} unit{view.unlotted === 1 ? " is" : "s are"} in stock with no lot, so with no cost.
+        </s-banner>
+      ) : null}
+      {view.unlotted < 0 ? (
+        <s-banner tone="warning">
+          {-view.unlotted} more unit{view.unlotted === -1 ? " was" : "s were"} sold than the lots held at the time, so that many fewer are in stock than the lots show.
         </s-banner>
       ) : null}
       {view.lots.length === 0 ? (

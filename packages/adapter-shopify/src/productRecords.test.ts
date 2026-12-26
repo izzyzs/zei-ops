@@ -14,7 +14,7 @@ const lot = (handle: string) => ({
   fields: [variant("1001"), from, { key: "quantity_received", value: "6" }, { key: "unit_cost_paid", value: usd("2.45") }, { key: "date_received", value: "2026-12-02" }],
 });
 
-function fake(lists: Record<string, unknown[][]>) {
+function fake(lists: Record<string, unknown[][]>, stored: { handle: string }[] = []) {
   const queries: string[] = [];
   const graphql: AdminGraphql = async (query, vars: any) => {
     queries.push(query);
@@ -32,6 +32,9 @@ function fake(lists: Record<string, unknown[][]>) {
           inventoryItem: { unitCost: { amount: "2.45" } },
         },
       };
+    }
+    if (query.includes("query ProductRecordsByHandle(")) {
+      return Object.fromEntries(Object.entries<any>(vars).map(([k, h]) => [k.replace("h", "m"), stored.find((n) => n.handle === h.handle) ?? null]));
     }
     const pages = lists[vars.key];
     if (!pages || !vars.id.endsWith("/1001")) return { productVariant: vars.id.endsWith("/1001") ? { metafield: null } : null };
@@ -59,6 +62,14 @@ describe("productRecords", () => {
     const p = await productRecords(graphql, "1001", [acme]);
     expect(p!.offers.map((o) => o.handle)).toEqual(["acme-wholesale--a1"]);
     expect(p!.lots).toEqual([]);
+  });
+
+  it("finds an offer and a lot that a failed save left off the lists, once each", async () => {
+    const saved = [offer("acme-wholesale--v1001"), lot("lot-9")];
+    const { graphql } = fake({ supplier_offers: [[offer("acme-wholesale--a1")]] }, saved);
+    const p = await productRecords(graphql, "1001", [acme], ["lot-9", "gone"]);
+    expect(p!.offers.map((o) => o.handle)).toEqual(["acme-wholesale--a1", "acme-wholesale--v1001"]);
+    expect(p!.lots.map((l) => [l.handle, l.distributorHandle])).toEqual([["lot-9", "acme-wholesale"]]);
   });
 
   it("returns null for an unknown variant", async () => {

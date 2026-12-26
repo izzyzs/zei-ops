@@ -37,11 +37,14 @@ export async function loadProductCosts(shop: string, graphql: AdminGraphql, ask:
   }
   if (!/^\d+$/.test(itemId)) return { kind: "missing", code: itemId };
 
-  const [distributors, location] = await Promise.all([loadDistributors(graphql), receivingLocation(graphql, receivingConfig.location())]);
-  const [records, stock, ledger] = await Promise.all([
-    productRecords(graphql, itemId, distributors),
-    stockLevels(graphql, location.id, [itemId]),
+  const [distributors, location, ledger] = await Promise.all([
+    loadDistributors(graphql),
+    receivingLocation(graphql, receivingConfig.location()),
     ledgerFor(shop).load(itemId),
+  ]);
+  const [records, stock] = await Promise.all([
+    productRecords(graphql, itemId, distributors, ledger?.lots.map((l) => l.lotHandle)),
+    stockLevels(graphql, location.id, [itemId]),
   ]);
   if (!records) return { kind: "missing", code: itemId };
   const { title, sku, price, costPerItem, offers, lots, timeZone } = records;

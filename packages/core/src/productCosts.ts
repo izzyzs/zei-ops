@@ -37,7 +37,7 @@ export interface LotRow {
 export interface ProductCosts<O extends SupplierOffer = SupplierOffer> {
   offers: OfferRow<O>[];
   lots: LotRow[];
-  /** Units the ledger holds with no lot, so with no cost. */
+  /** Units the ledger holds with no lot, so with no cost. Below 0 when more sold than the lots held: the lots then show that many too many left. */
   unlotted: number;
 }
 

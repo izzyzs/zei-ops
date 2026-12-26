@@ -105,6 +105,11 @@ describe("lotRows", () => {
 });
 
 describe("productCosts", () => {
+  it("reports units sold beyond what the lots held", () => {
+    const view = productCosts({ offers: [], lots: [lot("a", "2026-12-20", "2.00")], ledger: ledger([balance("a", 6)], -3), today: "2026-12-26" });
+    expect([view.lots[0]!.left, view.unlotted]).toEqual([6, -3]);
+  });
+
   it("reports units held with no lot, and works for a product with nothing yet", () => {
     expect(productCosts({ offers: [], lots: [], ledger: ledger([], 4), today: "2026-12-26" })).toEqual({ offers: [], lots: [], unlotted: 4 });
     expect(productCosts({ offers: [], lots: [], ledger: null, today: "2026-12-26" })).toEqual({ offers: [], lots: [], unlotted: 0 });
