@@ -265,6 +265,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   const stash = useStash(`build-order:${version ? `${handle}:${version}` : view.distributor.handle}`);
   const [code, setCode] = useState("");
   const [finding, setFinding] = useState(false);
+  const [queue, setQueue] = useState<string[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [choices, setChoices] = useState<BuyItem[]>([]);
   const [hit, setHit] = useState<string | null>(null);
@@ -346,6 +347,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     setBudget(start.inputs.budget);
     setNotes(start.notes);
     setAddedIds([]);
+    setRead({ days: view.recentDays, items: [] });
     setDirty(false);
     setRestored(false);
   }
@@ -387,11 +389,16 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   function onScan(e: FormEvent) {
     e.preventDefault();
     const c = code.trim();
-    // One at a time: the next code stays in the box until this one is found.
-    if (finding) return;
     setCode("");
-    if (c) void find({ code: c });
+    if (c) setQueue((q) => [...q, c]);
   }
+  // Scans are looked up one at a time, in order.
+  useEffect(() => {
+    if (finding || !queue.length) return;
+    setQueue((q) => q.slice(1));
+    void find({ code: queue[0]! });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finding, queue]);
 
   const badPrice = Object.values(edits).some((e) => e.cost && !isPrice(e.cost));
   const badBudget = budget.trim() !== "" && !isPrice(budget);
@@ -448,7 +455,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
         </label>
         <label>
           Recent sales, days
-          <WindowBox value={view.recentDays} busy={busy} onWindow={(d) => (setDirty(true), setReadFailed(false), onWindow(d))} />
+          <WindowBox key={view.recentDays} value={view.recentDays} busy={busy} onWindow={(d) => (setDirty(true), setReadFailed(false), onWindow(d))} />
         </label>
         {set ? (
           <button type="button" onClick={() => (setEdits(recalculate(edits)), setDirty(true))}>

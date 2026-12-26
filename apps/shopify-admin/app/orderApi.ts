@@ -1,18 +1,18 @@
 import type { OrderAsk } from "./routes/app.order-api";
 
-/** The server got the request and said no, so nothing was lost on the way. */
+/** The app looked at the request and said no, so nothing was written. Any other failure may have been half way. */
 export class Refused extends Error {}
 
 /** Asks the server for something from a Build order page. App Bridge adds the sign-in token. */
 export async function askOrders<T>(ask: OrderAsk): Promise<T> {
-  let body: ({ ok: true } & T) | { ok: false; error: string };
+  let body: ({ ok: true } & T) | { ok: false; refused?: boolean; error: string };
   try {
     const res = await fetch("/app/order-api", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ask) });
     body = await res.json();
   } catch {
     throw new Error("No answer from the app. Check the connection and try again.");
   }
-  if (!body.ok) throw new Refused(body.error ?? "That didn't work. Try again.");
+  if (!body.ok) throw new (body.refused ? Refused : Error)(body.error ?? "That didn't work. Try again.");
   return body;
 }
 
@@ -37,7 +37,7 @@ export function orderSaver<O extends { handle: string; version: string | null }>
     try {
       return await send(next);
     } catch (e) {
-      failed = next;
+      if (!(e instanceof Refused)) failed = next;
       throw e;
     }
   };

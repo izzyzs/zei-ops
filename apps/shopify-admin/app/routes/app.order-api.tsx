@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import type { PlanStatus } from "@zei-ops/core";
-import { changeStatus, lookUpItems, saveDraft, type SaveOrder } from "../buildOrder.server";
+import { PlanChanged } from "@zei-ops/adapter-shopify";
+import { changeStatus, lookUpItems, OrderError, saveDraft, type SaveOrder } from "../buildOrder.server";
 import { longJob } from "../longJob.server";
 import { refreshSales } from "../salesHistory.server";
 import { authenticate } from "../shopify.server";
@@ -45,7 +46,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     try {
       return Response.json({ ok: true, ...(await answer()) });
     } catch (e) {
-      return Response.json({ ok: false, error: e instanceof Error ? e.message : "That didn't work. Try again." });
+      return Response.json({ ok: false, refused: e instanceof OrderError || e instanceof PlanChanged, error: e instanceof Error ? e.message : "That didn't work. Try again." });
     }
   });
 };

@@ -28,7 +28,7 @@ async function store(graphql: AdminGraphql) {
 const buyable = (all: DistributorEntry[]) => all.filter((d) => !d.reserved);
 
 /** A sent plan nobody closed is no longer followed after this many days, so one forgotten plan can't slow every order down. */
-const FOLLOW_DAYS = 120;
+const FOLLOW_DAYS = 365;
 
 /** The sent plans, the received ones that may have taken the same deliveries, and what arrived for them. `always` is a plan to follow whatever its age. */
 async function deliveries(shop: string, graphql: AdminGraphql, plans: PlanSummary[], distributors: DistributorEntry[], always?: string): Promise<{ plans: OrderPlan[]; arrivals: ArrivedUnits[] }> {
@@ -138,18 +138,17 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
   const offered = new Set(offers.filter((o) => o.distributorHandle === distributor.handle && o.status === "active").map((o) => o.itemId));
   const requestedHere = await sales.withVendor([...new Set(wanted.map((r) => r.itemId!))], distributor.name);
   const inOrder = new Set(saved?.lines.map((l) => l.itemId));
-  // Requests for products this list can show.
-  const relevant = wanted.filter((r) => offered.has(r.itemId!) || requestedHere.has(r.itemId!) || vendorSales.has(r.itemId!) || inOrder.has(r.itemId!));
   const [{ plans: live, arrivals }, receivedLines, recentOrders] = await Promise.all([
     deliveries(shop, graphql, plans, distributors),
-    receivedLinesFor(graphql, relevant.map((r) => r.id)),
+    receivedLinesFor(graphql, wanted.map((r) => r.id)),
     // About a year of orders placed with this distributor.
     Promise.all(mine.filter((p) => p.status === "sent" || p.status === "received").sort((a, b) => b.plannedDate.localeCompare(a.plannedDate)).slice(0, 26).map((p) => withLines(graphql, p))),
   ]);
   const now = new Date();
   const covered = coveredRequests(live, receivedLines, arrivals, open, now);
+  // For every product: one from another Vendor can be added by hand.
   const byItem: Record<string, BuyRequest[]> = {};
-  for (const r of relevant) if (!covered.has(r.id)) (byItem[r.itemId!] ??= []).push({ ref: r.id, quantity: r.quantity, requestedAt: r.requestedAt });
+  for (const r of wanted) if (!covered.has(r.id)) (byItem[r.itemId!] ??= []).push({ ref: r.id, quantity: r.quantity, requestedAt: r.requestedAt });
 
   // Which products to list.
   const offersOf = new Map<string, StoredOffer[]>();
@@ -163,7 +162,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     }
   }
   const offeredSales = await sales.forItems([...offered]);
-  const listed = new Set([...vendorSales.keys(), ...offeredSales.keys(), ...Object.keys(byItem), ...inOrder]);
+  const listed = new Set([...vendorSales.keys(), ...offeredSales.keys(), ...Object.keys(byItem).filter((id) => offered.has(id) || requestedHere.has(id)), ...inOrder]);
   const savedSales = await sales.forItems([...listed].filter((id) => !vendorSales.has(id) && !offeredSales.has(id)));
   // An archived product isn't suggested, unless a customer asked for it or it is already on this order.
   const found = (await orderableItems(graphql, location.id, [...listed])).filter((o) => !o.inactive || byItem[o.itemId] || inOrder.has(o.itemId));

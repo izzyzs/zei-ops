@@ -37,7 +37,7 @@ export default function BuildOrderPage() {
   const [error, setError] = useState<string | null>(null);
   const saver = useRef<ReturnType<typeof newSaver> | null>(null);
   const navigate = useNavigate();
-  const [, setParams] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const loading = useNavigation().state !== "idle";
   const shopify = useAppBridge();
   if (!data.ok) {
@@ -59,14 +59,15 @@ export default function BuildOrderPage() {
       const done = await (saver.current ??= newSaver())(order);
       setSaved(done);
       // Reloading the page then opens the saved draft, not a new order.
-      setParams(
-        (p) => {
-          p.delete("distributor");
-          p.set("plan", done.handle);
-          return p;
-        },
-        { replace: true },
-      );
+      if (params.get("plan") !== done.handle)
+        setParams(
+          (p) => {
+            p.delete("distributor");
+            p.set("plan", done.handle);
+            return p;
+          },
+          { replace: true },
+        );
     } catch (e) {
       setError(`Not saved. ${e instanceof Error ? e.message : String(e)}`);
     } finally {
