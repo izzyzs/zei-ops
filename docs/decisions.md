@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: the app asks for older orders
+
+- **`read_all_orders` is added to the scopes,** next to `read_orders`. Why: Build order needs a year of sales, and `read_orders` gives 60 days. A new app version has to be released and approved on each store; nothing breaks before that. Build order only reads units sold from it, and the cost ledger still starts at go-live.
+
 ## 2026-12-26: Build order's pages
 
 - **The list recalculates in the browser as the buyer types,** with the same rules in `core`. Why: on a tablet in an aisle, waiting for the server after each tap would make it unusable.
