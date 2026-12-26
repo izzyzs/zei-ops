@@ -255,3 +255,27 @@ model PastDelivery {
   @@id([shop, distributor, invoiceKey, itemId])
   @@map("past_delivery")
 }
+
+// Units sold per product per day over the last 12 months, for Build order.
+// `daily` is JSON: units by calendar day in the store's time zone. Rebuilt
+// from the store's orders every night.
+model ItemSales {
+  shop        String
+  itemId      String @map("item_id")
+  daily       String
+  refreshedAt String @map("refreshed_at")
+
+  @@id([shop, itemId])
+  @@map("item_sales")
+}
+
+// The last finished sales refresh: which days the numbers above cover.
+model SalesRefresh {
+  shop       String  @id
+  finishedAt String  @map("finished_at")
+  throughDay String  @map("through_day")
+  firstDay   String? @map("first_day")
+  orders     Int
+
+  @@map("sales_refresh")
+}

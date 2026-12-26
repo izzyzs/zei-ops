@@ -61,6 +61,8 @@ export interface OrderItem {
    * shows it was ever bought from them, while other products have offers.
    */
   vendorOnly?: boolean;
+  /** The quantity a person set on this line. It stays as it is, and the budget pays for it first. */
+  fixedQty?: number | null;
 }
 
 /**
@@ -111,6 +113,7 @@ function lineFor(i: OrderItem, inputs: OrderInputs, rules: OrderRules): OrderLin
   check(i, "Shelf count", i.shelfCount);
   check(i, "On order", i.onOrder);
   check(i, "Requested units", i.requested);
+  check(i, "Quantity", i.fixedQty);
   const recent = Math.max(0, i.recentUnits);
   const year = Math.max(0, i.yearUnits, recent);
   const requested = i.requested ?? 0;
@@ -174,6 +177,8 @@ function expectedSold(mean: number, stock: number): number {
  * first), then wherever the next pack is expected to earn the most gross
  * profit per dollar. Money left after that goes to the needed items with no
  * expected profit, such as one with no selling price, shortest cover first.
+ * Quantities a person set are kept and paid for before any of that, so only
+ * they can take the total over the budget.
  */
 export function suggestOrder(items: OrderItem[], inputs: OrderInputs, rules: OrderRules = DEFAULT_ORDER_RULES): OrderLine[] {
   if (!(inputs.recentDays > 0) || !(inputs.daysToNextOrder >= 0)) throw new Error("The sales window and the days until the next order must be positive.");
@@ -183,16 +188,20 @@ export function suggestOrder(items: OrderItem[], inputs: OrderInputs, rules: Ord
     seen.add(i.itemId);
   }
   const lines = items.map((i) => lineFor(i, inputs, rules));
+  lines.forEach((l, n) => (l.approved = items[n]!.fixedQty ?? l.approved));
   if (!blank(inputs.budget)) fitBudget(items, lines, inputs, rules);
   return lines.map((l, n) => ({ ...l, belowMoq: isBelowMoq(l.approved, items[n]!.moq) }));
 }
 
 function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, rules: OrderRules): void {
   let left = toMicros(inputs.budget!);
+  items.forEach((i, n) => {
+    if (i.fixedQty != null && !lines[n]!.noCost) left -= toMicros(i.unitCost!) * BigInt(i.fixedQty);
+  });
   const days = inputs.daysToNextOrder + rules.bufferDays;
   const open = items.flatMap((item, n) => {
     const line = lines[n]!;
-    if (!line.needed || line.noCost) return [];
+    if (!line.needed || line.noCost || item.fixedQty != null) return [];
     line.approved = 0;
     const cost = toMicros(item.unitCost!);
     const mean = line.dailySales * days + (item.requested ?? 0);
@@ -230,4 +239,19 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
   }
   const cover = (o: Open) => coverDays(o.line, o.line.approved) ?? Infinity;
   for (const o of open.filter((x) => x.line.approved < x.line.needed).sort((a, b) => cover(a) - cover(b) || byId(a, b))) while (buy(o));
+}
+
+/** Below this many days of cover, an item with nothing ordered is offered as an add-on. */
+export const ADD_ON_DAYS = 30;
+
+/**
+ * Items to fill up an order that is under the distributor's minimum or has
+ * budget left: they sell, nothing is ordered of them, and they would run out
+ * within ADD_ON_DAYS. Lowest cover first.
+ */
+export function addOns(lines: OrderLine[]): OrderLine[] {
+  const cover = (l: OrderLine) => coverDays(l, 0) ?? Infinity;
+  return lines
+    .filter((l) => !l.approved && (l.status === "order" || l.status === "enough") && cover(l) < ADD_ON_DAYS)
+    .sort((a, b) => cover(a) - cover(b) || (a.itemId < b.itemId ? -1 : 1));
 }

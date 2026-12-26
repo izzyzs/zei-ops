@@ -15,3 +15,6 @@ export * from "./bulk";
 export * from "./openingStore";
 export * from "./catalogExport";
 export * from "./productRecords";
+export * from "./orderPlans";
+export * from "./salesHistory";
+export * from "./throttle";

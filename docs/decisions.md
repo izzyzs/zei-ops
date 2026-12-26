@@ -2,6 +2,16 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: saved order plans and the sales history
+
+- **Units arrive on a plan from any invoice of that distributor opened after the plan was sent,** oldest plan first. A plan marked received keeps the units that had arrived by then on its lines (`received_qty`). Why: receiving always starts from the invoice (order plans never pre-fill it), so matching has to happen behind the scenes, and a stored count says later whether a linked request was met.
+- **A sent plan stops counting as on order after 30 days.** Why: a plan nobody closes must not hide a need for long.
+- **Every status step can be undone** (sent back to draft, received back to sent, cancelled back to draft). Why: a wrong tap on a tablet shouldn't need a visit to Shopify's records.
+- **Saving refuses when someone else changed the plan in between,** and a repeated save makes no second plan. Why: a plan can be open on a tablet and a desk at the same time.
+- **A price typed per dozen is kept as typed** (`dozen_price`), next to the unit cost. Why: a twelfth of $10.00 isn't a whole number of cents, and the purchase order must show the price the distributor quoted.
+- **A quantity a person sets is kept as it is and paid for first;** the budget rule fills in only the rest. Why: people decide. P3 holds for everything the rules fill in.
+- **A year of sales is copied into the app's database every night** (`/jobs/sales`), as units per product per day. Why: reading a year of orders each time the screen opens would take minutes.
+
 ## 2026-12-26: Build order's rules
 
 - **The rules are fixed numbers in `packages/core/src/orderPlan.ts`:** a 7-day buffer; no pack that makes stock last over 120 days; items under 1 unit per 30 days recently and under 8 a year are left out; under a budget, requested and must-have items, then steady sellers (5 or more per 30 days), come first, then the best expected gross profit per dollar. Why: a first trial on real orders did better with these than with plain need. They are starting values to tune after real orders.
