@@ -35,6 +35,6 @@ export async function savePastDeliveries(shop: string, invoice: PastInvoice, del
 }
 
 export async function loadPastDeliveries(shop: string): Promise<PastDelivery[]> {
-  const rows = await prisma.pastDelivery.findMany({ where: { shop } });
+  const rows: (Omit<PastDelivery, "distributorHandle"> & { distributor: string })[] = await prisma.pastDelivery.findMany({ where: { shop } });
   return rows.map(({ distributor, invoiceNumber, invoiceDate, itemId, units, unitCost }) => ({ distributorHandle: distributor, invoiceNumber, invoiceDate, itemId, units, unitCost }));
 }
