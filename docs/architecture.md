@@ -198,9 +198,10 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 | `offer` | metaobject_reference → supplier_offer | No | Empty when the item is listed by its Vendor or added by the buyer. (Still required in the setup script until Build order is built) |
 | `suggested_qty` | number_integer | Yes | What the screen calculated |
 | `approved_qty` | number_integer | Yes | What management decided; can be 0 |
-| `unit_cost` | money | No | Cost at the time of the plan: the offer's, else Cost per item, else what the buyer typed. Empty when unknown. (Still required in the setup script until Build order is built) |
+| `unit_cost` | money | No | Cost at the time of the plan: what the buyer typed, else the offer's, else Cost per item. Empty when unknown. (Still required in the setup script until Build order is built) |
 | `below_moq` | boolean | Yes | True if the approved quantity is above 0 but under the offer's MOQ |
 | `pack_size` | number_integer | No | Min 1. Pack size used on this line (added when Build order is built) |
+| `must_have` | boolean | No | The buyer's must-have mark, used by the budget rule (added when Build order is built) |
 | `shelf_count` | number_integer | No | Min 0. What the buyer counted on the shelf, for this plan only (added when Build order is built) |
 | `requests` | list.metaobject_reference → customer_request | No | The requests this line covers (added when Build order is built) |
 
@@ -530,8 +531,8 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 **Which items are listed**
 
 - Products whose Shopify Vendor is the distributor, at their Cost per item, plus every product the distributor has an active offer for, at the offer's cost. The offer's cost wins when both exist.
-- The last 12 months of sales choose which of these are considered.
-- An item that has no stock and no sales in the recent window, but sold earlier in the year, goes on a separate **"Bring back?"** list with no quantity filled in.
+- The last 12 months of sales choose which of these are considered. A product with an open confirmed request is always listed, whatever its sales.
+- An item that has no stock and no sales in the recent window, but sold earlier in the year, goes on a separate **"Bring back?"** list with no quantity filled in, unless a customer has an open confirmed request for it. Then it stays on the main list.
 - The buyer can add any other product by scan or search.
 - An item with no cost is marked. The buyer can type one for this order. Until then its line is left out of the order total and the budget.
 
@@ -551,7 +552,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first. What is left stops counting when the plan is marked received or cancelled, or after a set number of days (chosen when this is built).
 
-**Requests:** a plan line keeps links to the customer requests it covers. Build order never writes to the request itself (P4). A linked request isn't counted again while its units are on order or once they have arrived. If the plan is cancelled or expires, or is marked received without the item, the request counts again.
+**Requests:** a plan line keeps links to the customer requests it covers. Build order never writes to the request itself (P4). A linked request isn't counted again while its units are on order or once they have arrived. If the plan is cancelled or expires, or is marked received without the item, the request counts again. Once the units arrive they are ordinary stock: nothing holds them back for the customer in the next plan. This is accepted, because nobody marks a request as picked up, so a hold would never end.
 
 **Pack size and dozen price:** the pack size comes from the offer, else from the item's latest plan line, else 1, and can be typed on the line. A price can be typed per dozen or per unit; it is stored per unit.
 
