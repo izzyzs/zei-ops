@@ -5,8 +5,9 @@
  * handle, and Build order writes nothing but these two record types (P4).
  */
 
-import { fromMicros, MAX_PLAN_LINES, planLineHandle, toMicros, type ArrivedUnits, type OrderPlan, type PlanLine, type PlanStatus } from "@zei-ops/core";
+import { fromMicros, MAX_PLAN_LINES, toMicros, type ArrivedUnits, type OrderPlan, type PlanLine, type PlanStatus } from "@zei-ops/core";
 import { variantGid, type DistributorRecord } from "./offers";
+import { receivingRecords, type ReceivingRecordsOptions } from "./receiving";
 import type { AdminGraphql } from "./setup/runSetup";
 
 const numericId = (gid: string) => gid.slice(gid.lastIndexOf("/") + 1);
@@ -20,7 +21,6 @@ type FieldNode = { key: string; value: string | null };
 
 export function planLineFields(l: PlanLine): Field[] {
   const text = (key: string, value: string | number | boolean | undefined): Field => ({ key, value: value === undefined ? "" : String(value) });
-  // Empty clears what an earlier save of the same draft had.
   return [
     { key: "variant", value: variantGid(l.itemId) },
     text("offer", l.offerRef),
@@ -34,8 +34,29 @@ export function planLineFields(l: PlanLine): Field[] {
     text("shelf_count", l.shelfCount),
     { key: "requests", value: l.requestRefs.length ? JSON.stringify(l.requestRefs) : "" },
     text("received_qty", l.receivedQty),
-  ];
+  ].filter((f) => f.value);
 }
+
+/** A short fingerprint of a line's values (cyrb53). */
+function fingerprint(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/**
+ * `{plan}-v{variant id}-{fingerprint of the values}`. A changed line is a new
+ * record and the plan is switched to it last, so a save cut off half way
+ * leaves the saved order whole, and a retry lands on the same records.
+ */
+export const planLineHandle = (plan: string, l: PlanLine) => `${plan}-v${l.itemId}-${fingerprint(JSON.stringify(planLineFields(l)))}`;
 
 export function planLineFromFields(fields: FieldNode[]): PlanLine {
   const f = new Map(fields.map((x) => [x.key, x.value ?? undefined]));
@@ -176,8 +197,8 @@ const UPSERT_PLAN = `#graphql
     }
   }`;
 
-/** Upserts lines 20 to a call and returns their ids by item. An empty value is sent only to clear one the line already has. */
-async function upsertLines(graphql: AdminGraphql, plan: string, lines: PlanLine[], before: Map<string, { line: PlanLine }>): Promise<Map<string, string>> {
+/** Upserts lines 20 to a call and returns their ids by item. */
+async function upsertLines(graphql: AdminGraphql, plan: string, lines: PlanLine[]): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
   for (let i = 0; i < lines.length; i += 20) {
     const batch = lines.slice(i, i + 20);
@@ -187,11 +208,7 @@ async function upsertLines(graphql: AdminGraphql, plan: string, lines: PlanLine[
           .map((_, n) => `m${n}: metaobjectUpsert(handle: { type: "order_plan_line", handle: $h${n} }, metaobject: { fields: $f${n} }) { metaobject { id } userErrors { field message } }`)
           .join("\n        ")}
       }`;
-    const fieldsOf = (l: PlanLine) => {
-      const had = new Set(before.has(l.itemId) ? planLineFields(before.get(l.itemId)!.line).flatMap((f) => (f.value ? [f.key] : [])) : []);
-      return planLineFields(l).filter((f) => f.value || had.has(f.key));
-    };
-    const vars = Object.fromEntries(batch.flatMap((l, n) => [[`h${n}`, planLineHandle(plan, l.itemId)], [`f${n}`, fieldsOf(l)]]));
+    const vars = Object.fromEntries(batch.flatMap((l, n) => [[`h${n}`, planLineHandle(plan, l)], [`f${n}`, planLineFields(l)]]));
     const res = await graphql(mutation, vars);
     batch.forEach((l, n) => {
       const r = res[`m${n}`];
@@ -202,7 +219,7 @@ async function upsertLines(graphql: AdminGraphql, plan: string, lines: PlanLine[
   return ids;
 }
 
-/** Lines taken off a draft. The plan no longer lists them, so one that can't be deleted does no harm. */
+/** Lines replaced or taken off. The plan no longer lists them, so one that can't be deleted does no harm. */
 async function deleteLines(graphql: AdminGraphql, ids: string[]): Promise<void> {
   for (let i = 0; i < ids.length; i += 20) {
     const batch = ids.slice(i, i + 20);
@@ -224,18 +241,33 @@ export class PlanChanged extends Error {
 
 const same = (a: PlanLine, b: PlanLine) => JSON.stringify(planLineFields(a)) === JSON.stringify(planLineFields(b));
 
+/** Saves of one plan in this app run one after another. */
+const saving = new Map<string, Promise<unknown>>();
+
 /**
  * Saves a plan: the lines first, then the plan that lists them, so a save cut
  * off half way leaves the last complete plan in place and a retry finishes
  * it. `version` is what the page last read, or null for a plan it is saving
- * for the first time. A first save whose answer got lost finds its own plan
+ * for the first time. A save whose answer got lost finds its own result
  * already there; saving it again changes nothing.
  */
 export async function savePlan(graphql: AdminGraphql, plan: OrderPlan, distributor: DistributorRecord, version: string | null): Promise<StoredPlan> {
+  const key = `${distributor.id}/${plan.handle}`;
+  const turn = (saving.get(key) ?? Promise.resolve()).catch(() => {}).then(() => saveNow(graphql, plan, distributor, version));
+  saving.set(key, turn);
+  try {
+    return await turn;
+  } finally {
+    if (saving.get(key) === turn) saving.delete(key);
+  }
+}
+
+async function saveNow(graphql: AdminGraphql, plan: OrderPlan, distributor: DistributorRecord, version: string | null): Promise<StoredPlan> {
   if (plan.lines.length > MAX_PLAN_LINES) throw new Error(`An order can hold ${MAX_PLAN_LINES} products. This one has ${plan.lines.length}.`);
   if (new Set(plan.lines.map((l) => l.itemId)).size !== plan.lines.length) throw new Error("A product is on this order twice.");
-  const found = await summaryByHandle(graphql, plan.handle, [distributor]);
-  if (version ? !found || found.version !== version : found) {
+  const read = () => summaryByHandle(graphql, plan.handle, [distributor]);
+  const found = await read();
+  if ((found?.version ?? null) !== version) {
     const stored = found && (await withLines(graphql, found));
     if (stored && isSame(stored, plan, distributor)) return stored;
     throw new PlanChanged();
@@ -243,14 +275,17 @@ export async function savePlan(graphql: AdminGraphql, plan: OrderPlan, distribut
   const before = found ? await linesById(graphql, found.lineIds) : new Map<string, { id: string; line: PlanLine }>();
   const changed = plan.lines.filter((l) => !before.has(l.itemId) || !same(before.get(l.itemId)!.line, l));
   const ids = new Map([...before].map(([itemId, b]) => [itemId, b.id]));
-  for (const [itemId, id] of await upsertLines(graphql, plan.handle, changed, before)) ids.set(itemId, id);
-  const all = planFields(plan, distributor, plan.lines.map((l) => ids.get(l.itemId)!));
+  for (const [itemId, id] of await upsertLines(graphql, plan.handle, changed)) ids.set(itemId, id);
+  const lineIds = plan.lines.map((l) => ids.get(l.itemId)!);
+  const all = planFields(plan, distributor, lineIds);
   // On a new plan, empty fields are left out; on a saved one they clear the old value.
   const fields = found ? all : all.filter((f) => f.value);
+  // Once more, now that the slow part is done: someone may have saved from Admin or another machine.
+  if (((await read())?.version ?? null) !== version) throw new PlanChanged();
   const r: any = (await graphql(UPSERT_PLAN, { handle: plan.handle, fields })).metaobjectUpsert;
   if (r.userErrors.length) throw new Error(`Order not saved: ${errors(r.userErrors)}`);
-  const kept = new Set(plan.lines.map((l) => l.itemId));
-  await deleteLines(graphql, [...before].flatMap(([itemId, b]) => (kept.has(itemId) ? [] : [b.id])));
+  const kept = new Set(lineIds);
+  await deleteLines(graphql, [...before.values()].map((b) => b.id).filter((id) => !kept.has(id)));
   return { ...plan, id: r.metaobject.id, version: r.metaobject.updatedAt };
 }
 
@@ -315,70 +350,76 @@ const RECEIPTS = `#graphql
   query ReceiptsSince($after: String) {
     metaobjects(type: "receipt", first: 100, after: $after, sortKey: "updated_at", reverse: true) {
       pageInfo { hasNextPage endCursor }
-      nodes { id updatedAt distributor: field(key: "distributor") { value } startedAt: field(key: "started_at") { value } }
+      nodes { handle updatedAt distributor: field(key: "distributor") { value } startedAt: field(key: "started_at") { value } }
     }
   }`;
 
-const RECEIPT_LOTS = `#graphql
-  query ReceiptUnits($query: String!, $after: String) {
-    metaobjects(type: "receiving_lot", first: 200, after: $after, query: $query) {
-      pageInfo { hasNextPage endCursor }
-      nodes { variant: field(key: "variant") { value } quantity: field(key: "quantity_received") { value } receipt: field(key: "receipt") { value } }
-    }
-  }`;
-
-/** Units received from these distributors on invoices opened after `since`. */
-export async function arrivedSince(graphql: AdminGraphql, distributors: DistributorRecord[], since: string): Promise<ArrivedUnits[]> {
+/** Units received from these distributors on invoices opened after `since`. `options` adds the lots the cost ledger knows, so a lagging search can't hide one. */
+export async function arrivedSince(graphql: AdminGraphql, distributors: DistributorRecord[], since: string, options: ReceivingRecordsOptions = {}): Promise<ArrivedUnits[]> {
   if (!distributors.length) return [];
-  const handles = byGid(distributors);
+  const byId = new Map(distributors.map((d) => [d.id, d]));
   const from = Date.parse(since);
-  const receipts: { id: string; distributorHandle: string; openedAt: string }[] = [];
+  const receipts: { handle: string; distributor: DistributorRecord; openedAt: string }[] = [];
   // Newest change first, and an invoice opened after `since` also changed after it.
   for (let after: string | null = null, more = true; more; ) {
     const page: any = (await graphql(RECEIPTS, { after })).metaobjects;
     for (const n of page.nodes) {
       if (Date.parse(n.updatedAt) < from) more = false;
-      const distributorHandle = handles.get(n.distributor?.value ?? "");
+      const distributor = byId.get(n.distributor?.value ?? "");
       const openedAt = n.startedAt?.value;
-      if (distributorHandle && openedAt && Date.parse(openedAt) >= from) receipts.push({ id: n.id, distributorHandle, openedAt });
+      if (distributor && openedAt && Date.parse(openedAt) >= from) receipts.push({ handle: n.handle, distributor, openedAt });
     }
     if (!page.pageInfo.hasNextPage) break;
     after = page.pageInfo.endCursor;
   }
   const out: ArrivedUnits[] = [];
   for (const r of receipts) {
-    for (let after: string | null = null; ; ) {
-      const page: any = (await graphql(RECEIPT_LOTS, { query: `fields.receipt:"${r.id}"`, after })).metaobjects;
-      for (const n of page.nodes) {
-        const units = Number(n.quantity?.value ?? 0);
-        // Checked here too, in case the store's receipt field isn't filterable yet.
-        if (n.receipt?.value === r.id && n.variant?.value && units > 0) out.push({ distributorHandle: r.distributorHandle, itemId: numericId(n.variant.value), units, openedAt: r.openedAt });
-      }
-      if (!page.pageInfo.hasNextPage) break;
-      after = page.pageInfo.endCursor;
+    for (const lot of await receivingRecords(graphql, r.distributor, options).lotsForReceipt(r.handle)) {
+      if (lot.quantityReceived > 0) out.push({ distributorHandle: r.distributor.handle, itemId: lot.itemId, units: lot.quantityReceived, openedAt: r.openedAt });
     }
   }
   return out;
 }
 
-const REQUEST_LINES = `#graphql
-  query RequestPlanLines($ids: [ID!]!) {
-    nodes(ids: $ids) {
+const REFERRERS = `#graphql
+  query RequestReferrers($id: ID!, $after: String) {
+    node(id: $id) {
       ... on Metaobject {
-        id
-        referencedBy(first: 10) { nodes { referencer { ... on Metaobject { type received: field(key: "received_qty") { value } } } } }
+        referencedBy(first: 50, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { referencer { ... on Metaobject { id type } } }
+        }
       }
     }
   }`;
 
-/** Of these requests, the ones a plan line covered whose units had arrived when the plan was marked received. */
-export async function requestsAlreadyMet(graphql: AdminGraphql, requestIds: string[]): Promise<Set<string>> {
-  const out = new Set<string>();
-  for (let i = 0; i < requestIds.length; i += 20) {
-    const nodes: any[] = (await graphql(REQUEST_LINES, { ids: requestIds.slice(i, i + 20) })).nodes;
-    for (const n of nodes) {
-      if (n?.referencedBy?.nodes.some((x: any) => x.referencer?.type === "order_plan_line" && Number(x.referencer.received?.value ?? 0) > 0)) out.add(n.id);
+const LINE_PLANS = `#graphql
+  query LinePlans($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Metaobject {
+        id
+        fields { key value }
+        referencedBy(first: 3) { nodes { referencer { ... on Metaobject { type status: field(key: "status") { value } } } } }
+      }
     }
+  }`;
+
+/** The lines that link to any of these requests and are on a plan marked received. */
+export async function receivedLinesFor(graphql: AdminGraphql, requestIds: string[]): Promise<PlanLine[]> {
+  const lineIds = new Set<string>();
+  for (const id of requestIds) {
+    for (let after: string | null = null; ; ) {
+      const refs: any = (await graphql(REFERRERS, { id, after })).node?.referencedBy;
+      for (const n of refs?.nodes ?? []) if (n.referencer?.type === "order_plan_line") lineIds.add(n.referencer.id);
+      if (!refs?.pageInfo.hasNextPage) break;
+      after = refs.pageInfo.endCursor;
+    }
+  }
+  const out: PlanLine[] = [];
+  const all = [...lineIds];
+  for (let i = 0; i < all.length; i += 25) {
+    const nodes: any[] = (await graphql(LINE_PLANS, { ids: all.slice(i, i + 25) })).nodes;
+    for (const n of nodes) if (n?.referencedBy?.nodes.some((x: any) => x.referencer?.type === "order_plan" && x.referencer.status?.value === "received")) out.push(planLineFromFields(n.fields));
   }
   return out;
 }

@@ -13,7 +13,11 @@ const refreshing = new Map<string, Promise<{ orders: number; items: number }>>()
 
 export const salesRefreshRunning = (shop: string) => refreshing.has(shop);
 
-/** Reads the last 12 months of orders again and replaces the copy. One at a time per shop. */
+/**
+ * Reads the last 12 months of orders again and replaces the copy. Without the
+ * `read_all_orders` scope Shopify returns only the last 60 days; the copy keeps
+ * the first day it covers, so the screen can say so. One at a time per shop.
+ */
 export function refreshSales(shop: string, graphql: AdminGraphql, maxWaitMs = 30 * 60_000): Promise<{ orders: number; items: number }> {
   const running = refreshing.get(shop);
   if (running) return running;
@@ -26,17 +30,20 @@ export function refreshSales(shop: string, graphql: AdminGraphql, maxWaitMs = 30
     // Two days more than the year used, so no time zone cuts into the first one.
     const id = await startSalesExport(graphql, back(368));
     let url: string | null = null;
+    let expected: number | null = null;
     for (let waited = 0, step = 2000; ; waited += step, step = Math.min(step * 2, 30_000)) {
       const job = await bulkJob(graphql, id);
       if (bulkDone(job.status)) {
         url = job.url;
+        expected = job.rootObjectCount;
         break;
       }
       if (bulkFailed(job.status)) throw new Error(`Reading sales ${job.status.toLowerCase()}${job.errorCode ? ` (${job.errorCode})` : ""}`);
       if (waited > maxWaitMs) throw new Error("Reading sales took too long; the next run tries again.");
       await sleep(step);
     }
-    const sales = url ? await readSalesExport(url, timeZone) : { items: new Map(), orders: 0, firstDay: null };
+    const sales = url ? await readSalesExport(url, timeZone) : { items: new Map(), orders: 0, read: 0, firstDay: null };
+    if (sales.read !== expected) throw new Error(`The sales file is incomplete: ${sales.read} of ${expected ?? "an unknown number of"} orders. The last sales numbers were kept.`);
     const copy = salesFor(shop);
     // No orders from a store that had some is more likely a fault than a year without a sale; keep the copy.
     if (!sales.orders && ((await copy.coverage())?.orders ?? 0) > 0) throw new Error("Shopify returned no orders, so the last sales numbers were kept.");

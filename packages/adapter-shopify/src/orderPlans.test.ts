@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OrderPlan, PlanLine } from "@zei-ops/core";
-import { arrivedSince, listPlans, loadPlan, orderableItems, PlanChanged, requestsAlreadyMet, savePlan } from "./orderPlans";
+import { arrivedSince, listPlans, loadPlan, orderableItems, PlanChanged, receivedLinesFor, savePlan } from "./orderPlans";
 import type { AdminGraphql } from "./setup/runSetup";
 
 const acme = { id: "gid://shopify/Metaobject/900", handle: "acme", name: "Acme Wholesale" };
@@ -84,7 +84,7 @@ describe("savePlan", () => {
     const written = new Set(s.calls.flatMap((c) => c.types));
     expect([...written].sort()).toEqual(["order_plan", "order_plan_line"]);
     expect(new Set(s.calls.map((c) => c.op))).toEqual(new Set(["OrderPlanByHandle", "OrderPlanLines", "UpsertOrderPlanLines", "UpsertOrderPlan", "DeleteOrderPlanLines"]));
-    expect([...s.objects.values()].filter((o) => o.type === "order_plan_line").map((o) => o.handle)).toEqual(["plan-acme-2026-12-26-1-v1", "plan-acme-2026-12-26-1-v3"]);
+    expect([...s.objects.values()].filter((o) => o.type === "order_plan_line").map((o) => o.handle.replace(/-[a-z0-9]+$/, ""))).toEqual(["plan-acme-2026-12-26-1-v1", "plan-acme-2026-12-26-1-v3"]);
   });
 
   it("writes only the lines that changed, and clears values taken off a line", async () => {
@@ -111,6 +111,27 @@ describe("savePlan", () => {
     expect([...s.objects.values()].map((o) => o.type).sort()).toEqual(["order_plan", "order_plan_line", "order_plan_line"]);
   });
 
+  it("a save cut off half way leaves the saved order whole, and keeps no value that was taken off", async () => {
+    const s = fakeShopify();
+    const p = await savePlan(s.graphql, plan(), acme, null);
+    s.fail(true);
+    const edited = { ...p, lines: [line("1", { approvedQty: 99 }), p.lines[1]!] };
+    await expect(savePlan(s.graphql, edited, acme, p.version)).rejects.toThrow("connection lost");
+    expect((await loadPlan(s.graphql, p.handle, [acme]))!.lines[0]).toEqual(plan().lines[0]);
+    s.fail(false);
+    await savePlan(s.graphql, { ...edited, lines: [line("1"), p.lines[1]!] }, acme, p.version);
+    expect((await loadPlan(s.graphql, p.handle, [acme]))!.lines[0]).toEqual(line("1"));
+  });
+
+  it("of two saves at the same moment, one wins whole and the other is told", async () => {
+    const s = fakeShopify();
+    const p = await savePlan(s.graphql, plan(), acme, null);
+    const edit = (approvedQty: number) => savePlan(s.graphql, { ...p, lines: p.lines.map((l) => ({ ...l, approvedQty })) }, acme, p.version);
+    const results = await Promise.allSettled([edit(1), edit(2)]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect((await loadPlan(s.graphql, p.handle, [acme]))!.lines.map((l) => l.approvedQty)).toEqual([1, 1]);
+  });
+
   it("refuses to save over someone else's change, or over another plan", async () => {
     const s = fakeShopify();
     const mine = await savePlan(s.graphql, plan(), acme, null);
@@ -128,29 +149,42 @@ describe("savePlan", () => {
 });
 
 describe("what the list reads", () => {
-  it("reads units from invoices opened after a time, from the given distributors", async () => {
-    const receipt = (id: string, distributor: string, startedAt: string, updatedAt: string) => ({ id, updatedAt, distributor: { value: distributor }, startedAt: { value: startedAt } });
-    const asked: string[] = [];
+  it("reads units from invoices opened after a time, from the given distributors, with lots only the ledger knows", async () => {
+    const receipt = (handle: string, distributor: string, startedAt: string, updatedAt: string) => ({ handle, updatedAt, distributor: { value: distributor }, startedAt: { value: startedAt } });
+    const lot = (receipt: string, item: string, quantity: string) => ({
+      id: `id-${receipt}-${item}`,
+      handle: `lot-${receipt.slice(8)}-v${item}`,
+      fields: [
+        { key: "variant", value: `gid://shopify/ProductVariant/${item}` }, { key: "quantity_received", value: quantity },
+        { key: "receipt", value: receipt, reference: { handle: receipt } }, { key: "distributor", value: acme.id, reference: { handle: "acme" } },
+      ],
+    });
+    const lots = [lot("receipt-acme-1", "5", "7"), lot("receipt-acme-1", "6", "0"), lot("receipt-acme-1", "8", "2")];
+    const opened: string[] = [];
     const graphql: AdminGraphql = async (query, vars: any) => {
       if (query.includes("ReceiptsSince")) {
         return {
           metaobjects: {
             pageInfo: { hasNextPage: true, endCursor: "x" },
             nodes: [
-              receipt("r1", acme.id, "2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z"),
-              receipt("r2", "other", "2026-12-20T00:00:00Z", "2026-12-20T00:00:00Z"),
-              receipt("r3", acme.id, "2026-12-01T00:00:00Z", "2026-12-19T00:00:00Z"),
-              receipt("r4", acme.id, "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z"),
+              receipt("receipt-acme-1", acme.id, "2026-12-20T00:00:00Z", "2026-12-21T00:00:00Z"),
+              receipt("receipt-other-2", "other", "2026-12-20T00:00:00Z", "2026-12-20T00:00:00Z"),
+              receipt("receipt-acme-3", acme.id, "2026-12-01T00:00:00Z", "2026-12-19T00:00:00Z"),
+              receipt("receipt-acme-4", acme.id, "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z"),
             ],
           },
         };
       }
-      asked.push(vars.query);
-      const lot = (receipt: string, item: string, quantity: string) => ({ variant: { value: `gid://shopify/ProductVariant/${item}` }, quantity: { value: quantity }, receipt: { value: receipt } });
-      return { metaobjects: { pageInfo: { hasNextPage: false }, nodes: [lot("r1", "5", "7"), lot("r1", "6", "0"), lot("r9", "5", "99")] } };
+      if (query.includes("ReceiptByHandle")) return opened.push(vars.handle), { metaobjectByHandle: { id: "r1", handle: vars.handle, fields: [] } };
+      if (query.includes("ReceivingSearch")) return { metaobjects: { pageInfo: { hasNextPage: false }, nodes: lots.slice(0, 2).map((l) => ({ id: l.id })) } };
+      if (query.includes("ReceivingByIds")) return { nodes: lots.filter((l) => vars.ids.includes(l.id)) };
+      if (query.includes("ReceivingByHandles")) return { n0: lots.find((l) => l.handle === vars.h0) ?? null };
+      throw new Error(query);
     };
-    expect(await arrivedSince(graphql, [acme], "2026-12-10T00:00:00Z")).toEqual([{ distributorHandle: "acme", itemId: "5", units: 7, openedAt: "2026-12-20T00:00:00Z" }]);
-    expect(asked).toEqual([`fields.receipt:"r1"`]);
+    const ledgerLotsByPrefix = async (prefix: string) => [`${prefix}8`];
+    const got = await arrivedSince(graphql, [acme], "2026-12-10T00:00:00Z", { ledgerLotsByPrefix });
+    expect(got).toEqual([5, 8].map((i) => ({ distributorHandle: "acme", itemId: String(i), units: i === 5 ? 7 : 2, openedAt: "2026-12-20T00:00:00Z" })));
+    expect(new Set(opened)).toEqual(new Set(["receipt-acme-1"]));
   });
 
   it("gives null on hand for a product without tracked stock", async () => {
@@ -159,15 +193,15 @@ describe("what the list reads", () => {
     expect((await orderableItems(graphql, "loc", ["1", "2", "3", "4"])).map((i) => [i.itemId, i.title, i.onHand])).toEqual([["1", "Gel 1", 4], ["2", "Gel 2", null], ["3", "Gel 3", null]]);
   });
 
-  it("finds requests whose units arrived on a received plan", async () => {
-    const ref = (type: string, received: string | null) => ({ referencer: { type, received: received === null ? null : { value: received } } });
-    const graphql: AdminGraphql = async () => ({
-      nodes: [
-        { id: "a", referencedBy: { nodes: [ref("order_plan_line", "3")] } },
-        { id: "b", referencedBy: { nodes: [ref("order_plan_line", "0"), ref("order_plan_line", null)] } },
-        { id: "c", referencedBy: { nodes: [{ referencer: {} }] } },
-      ],
-    });
-    expect([...(await requestsAlreadyMet(graphql, ["a", "b", "c"]))]).toEqual(["a"]);
+  it("finds the lines on received plans that link to a request, past the first page", async () => {
+    const plans: Record<string, string> = { l1: "cancelled", l2: "received", l3: "draft" };
+    const graphql: AdminGraphql = async (query, vars: any) => {
+      if (query.includes("RequestReferrers")) {
+        const nodes = vars.after ? [{ referencer: { id: "l2", type: "order_plan_line" } }] : [{ referencer: { id: "l1", type: "order_plan_line" } }, { referencer: { id: "l3", type: "order_plan_line" } }, { referencer: {} }];
+        return { node: { referencedBy: { pageInfo: { hasNextPage: !vars.after, endCursor: "2" }, nodes } } };
+      }
+      return { nodes: vars.ids.map((id: string) => ({ id, fields: [{ key: "variant", value: "gid://shopify/ProductVariant/5" }, { key: "received_qty", value: "3" }], referencedBy: { nodes: [{ referencer: { type: "order_plan", status: { value: plans[id] } } }] } })) };
+    };
+    expect(await receivedLinesFor(graphql, ["a"])).toMatchObject([{ itemId: "5", receivedQty: 3 }]);
   });
 });

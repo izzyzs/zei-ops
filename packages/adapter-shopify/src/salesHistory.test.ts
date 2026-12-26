@@ -12,7 +12,7 @@ describe("addUpSales", () => {
       "America/New_York",
     );
     expect(Object.fromEntries(h.items)).toEqual({ 7: { "2026-12-01": 5 }, 8: { "2026-12-01": 1 } });
-    expect(h).toMatchObject({ orders: 2, firstDay: "2026-12-01" });
+    expect(h).toMatchObject({ orders: 2, read: 2, firstDay: "2026-12-01" });
   });
 
   it("leaves out cancelled and test orders, and takes a line that comes before its order", async () => {
@@ -21,7 +21,7 @@ describe("addUpSales", () => {
       "UTC",
     );
     expect(Object.fromEntries(h.items)).toEqual({ 7: { "2026-12-05": 4 } });
-    expect(h.orders).toBe(1);
+    expect([h.orders, h.read]).toEqual([1, 3]);
   });
 
   it("asks only for a real day", async () => {

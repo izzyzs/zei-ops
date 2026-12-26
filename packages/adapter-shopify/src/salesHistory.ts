@@ -28,6 +28,8 @@ export async function startSalesExport(graphql: AdminGraphql, fromDay: string): 
 export interface SalesHistory {
   items: Map<string, DailySales>;
   orders: number;
+  /** Every order in the file, also the ones that don't count, to check that the file is whole. */
+  read: number;
   /** The day of the oldest order read, in the store's time zone. */
   firstDay: string | null;
 }
@@ -66,7 +68,7 @@ export async function addUpSales(lines: AsyncIterable<string> | Iterable<string>
     const day = dayOf.get(row.order);
     if (day) add(day, row.itemId, row.units);
   }
-  return { items, orders, firstDay };
+  return { items, orders, read: dayOf.size, firstDay };
 }
 
 export const readSalesExport = (url: string, timeZone: string, fetcher?: StreamFetcher): Promise<SalesHistory> => addUpSales(bulkLines(url, fetcher), timeZone);

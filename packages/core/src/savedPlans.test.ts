@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { CustomerRequest } from "./requests";
 import {
-  arrivedByLine, canChangeStatus, cheaperElsewhere, coveredRequests, notInCatalog, onOrder, perUnit, planLineAmount, requestsCovered, salesTotals,
-  type ArrivedUnits, type OrderPlan, type PlanLine,
+  arrivedByLine, canChangeStatus, cheaperElsewhere, coveredRequests, markReceived, notInCatalog, onOrder, perUnit, planLineAmount, reopenReceived, requestsCovered, salesTotals,
+  type ArrivedUnits, type OpenRequests, type OrderPlan, type PlanLine,
 } from "./savedPlans";
 import type { SupplierOffer } from "./types";
 
@@ -12,7 +12,7 @@ const plan = (n: number, sent: string, lines: PlanLine[], over: Partial<OrderPla
   handle: `p${n}`, distributorHandle: "acme", status: "sent", plannedDate: sent, sentAt: `${sent}T12:00:00.000Z`, daysToNextOrder: 14, lines, ...over,
 });
 const came = (day: string, itemId: string, units: number, distributorHandle = "acme"): ArrivedUnits => ({ distributorHandle, itemId, units, openedAt: `${day}T15:00:00.000Z` });
-const units = (plans: OrderPlan[], arrivals: ArrivedUnits[] = [], requests = new Map<string, number>()) => onOrder(plans, arrivals, requests, now).get("1")?.units ?? 0;
+const units = (plans: OrderPlan[], arrivals: ArrivedUnits[] = [], requests: OpenRequests = new Map()) => onOrder(plans, arrivals, requests, now).get("1")?.units ?? 0;
 
 describe("units on order", () => {
   it("counts sent plans only", () => {
@@ -38,6 +38,12 @@ describe("units on order", () => {
     expect(units(closed, [came("2026-12-15", "1", 3), came("2026-12-20", "1", 4)])).toBe(2);
   });
 
+  it("doesn't let a forgotten plan take a newer plan's delivery", () => {
+    const both = [plan(1, "2026-11-01", [line("1", 12)]), plan(2, "2026-12-10", [line("1", 12)])];
+    expect(units(both, [came("2026-12-15", "1", 12)])).toBe(0);
+    expect(Object.fromEntries(arrivedByLine(both, [came("2026-12-15", "1", 14)]))).toEqual({ "p2-v1": 12, "p1-v1": 2 });
+  });
+
   it("stops after 30 days", () => {
     expect(units([plan(1, "2026-11-27", [line("1", 12)])])).toBe(12);
     expect(units([plan(1, "2026-11-25", [line("1", 12)])])).toBe(0);
@@ -45,23 +51,40 @@ describe("units on order", () => {
 
   it("holds units for linked requests that are still open", () => {
     const p = [plan(1, "2026-12-10", [line("1", 12, { requestRefs: ["a", "b"] })])];
-    expect(onOrder(p, [], new Map([["a", 2]]), now).get("1")).toMatchObject({ units: 12, held: 2 });
-    expect(onOrder(p, [came("2026-12-11", "1", 11)], new Map([["a", 2]]), now).get("1")).toMatchObject({ units: 1, held: 1 });
+    expect(onOrder(p, [], new Map([["a", { quantity: 2, requestedAt: "2026-12-01" }]]), now).get("1")).toMatchObject({ units: 12, held: 2 });
+    expect(onOrder(p, [came("2026-12-11", "1", 11)], new Map([["a", { quantity: 2, requestedAt: "2026-12-01" }]]), now).get("1")).toMatchObject({ units: 1, held: 1 });
   });
 });
 
 describe("requests a plan covers", () => {
-  const p = (over: Partial<OrderPlan> = {}, l: Partial<PlanLine> = {}, sent = "2026-12-10") => [plan(1, sent, [line("1", 12, { requestRefs: ["a"], ...l })], over)];
+  const open: OpenRequests = new Map([["a", { quantity: 5, requestedAt: "2026-12-01" }], ["b", { quantity: 5, requestedAt: "2026-12-02" }]]);
+  const l = line("1", 12, { requestRefs: ["a", "b", "closed"] });
+  const p = (over: Partial<OrderPlan> = {}, sent = "2026-12-10") => [plan(1, sent, [l], over)];
+  const covered = (plans: OrderPlan[], arrivals: ArrivedUnits[] = [], received: PlanLine[] = []) => [...coveredRequests(plans, received, arrivals, open, now)];
   it("don't count again while on order or once arrived, and do after a cancel, an expiry or a receipt without the item", () => {
-    const covered = (plans: OrderPlan[], arrivals: ArrivedUnits[] = []) => coveredRequests(plans, arrivals, now).has("a");
-    expect(covered(p())).toBe(true);
-    expect(covered(p(), [came("2026-12-12", "1", 12)])).toBe(true);
-    expect(covered(p({ status: "received" }, { receivedQty: 4 }))).toBe(true);
-    expect(covered(p({}, {}, "2026-11-01"), [came("2026-11-05", "1", 12)])).toBe(true);
-    expect(covered(p({ status: "draft" }))).toBe(false);
-    expect(covered(p({ status: "cancelled" }))).toBe(false);
-    expect(covered(p({}, {}, "2026-11-01"))).toBe(false);
-    expect(covered(p({ status: "received" }, { receivedQty: 0 }))).toBe(false);
+    expect(covered(p())).toEqual(["a", "b"]);
+    expect(covered(p(), [came("2026-12-12", "1", 12)])).toEqual(["a", "b"]);
+    expect(covered(p({}, "2026-11-01"), [came("2026-11-05", "1", 12)])).toEqual(["a", "b"]);
+    expect(covered([], [], [{ ...l, receivedQty: 12 }])).toEqual(["a", "b"]);
+    expect(covered(p({ status: "draft" }))).toEqual([]);
+    expect(covered(p({ status: "cancelled" }))).toEqual([]);
+    expect(covered(p({}, "2026-11-01"))).toEqual([]);
+    expect(covered([], [], [{ ...l, receivedQty: 0 }])).toEqual([]);
+  });
+
+  it("counts again the ones a short delivery didn't fill", () => {
+    expect(covered([], [], [{ ...l, receivedQty: 6 }])).toEqual(["a"]);
+    expect(covered([], [], [{ ...l, receivedQty: 1 }])).toEqual([]);
+    expect(covered(p({}, "2026-11-01"), [came("2026-11-05", "1", 6)])).toEqual(["a"]);
+  });
+
+  it("marking received keeps what arrived for this plan, and undoing it forgets that", () => {
+    const [first, second] = [plan(1, "2026-12-10", [line("1", 12), line("2", 3)]), plan(2, "2026-12-14", [line("1", 6)])];
+    const arrivals = [came("2026-12-15", "1", 14)];
+    const done = markReceived(second!, [first!, second!], arrivals);
+    expect([done.status, done.lines[0]!.receivedQty]).toEqual(["received", 2]);
+    expect(markReceived(first!, [first!, second!], arrivals).lines.map((x) => x.receivedQty)).toEqual([12, 0]);
+    expect(reopenReceived(done)).toEqual(second);
   });
 
   it("link oldest first, only in full", () => {

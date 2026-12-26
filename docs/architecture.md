@@ -199,6 +199,8 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 
 ### `order_plan_line`
 
+Handle: `{plan handle}-v{variant id}-{fingerprint of the values}`. A changed line is saved as a new record and the plan is switched to it last, so a save cut off half way leaves the saved order whole; the replaced record is then deleted.
+
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
 | `variant` | variant_reference | Yes | |
@@ -212,7 +214,7 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 | `must_have` | boolean | No | The buyer's must-have mark, used by the budget rule |
 | `shelf_count` | number_integer | No | Min 0. What the buyer counted on the shelf, for this plan only |
 | `requests` | list.metaobject_reference → customer_request | No | The requests this line covers |
-| `received_qty` | number_integer | No | Min 0. Units that had arrived when the plan was marked received. 0 means the item didn't come, so its requests count again |
+| `received_qty` | number_integer | No | Min 0. Units that had arrived when the plan was marked received. The linked requests those units fill, oldest first, don't count again; the others do |
 
 Order plans never pre-fill receipts. Receiving always starts from the invoice that actually arrived.
 
@@ -576,7 +578,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **Shelf count:** each line has an optional box for what is really on the shelf. It replaces on hand in this plan's calculation only. It never changes Shopify stock; that is still done on Adjust stock or at receiving.
 
-**On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first. What is left stops counting when the plan is marked received or cancelled, or 30 days after it was sent.
+**On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first (a plan past its 30 days comes after the others). What is left stops counting when the plan is marked received or cancelled, or 30 days after it was sent.
 
 **Requests:** a plan line keeps links to the customer requests it covers. Build order never writes to the request itself (P4). A linked request isn't counted again while its units are on order or once they have arrived. If the plan is cancelled or expires, or is marked received without the item, the request counts again. Once the units arrive they are ordinary stock: nothing holds them back for the customer in the next plan. This is accepted, because nobody marks a request as picked up, so a hold would never end.
 

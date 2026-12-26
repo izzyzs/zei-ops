@@ -62,32 +62,35 @@ export interface ArrivedUnits {
 }
 
 export const planHandle = (distributorHandle: string, date: string, n: number) => `plan-${distributorHandle}-${date}-${n}`;
-export const planLineHandle = (plan: string, itemId: string) => `${plan}-v${itemId}`;
+const lineKey = (plan: string, itemId: string) => `${plan}-v${itemId}`;
 
 const NEXT: Record<PlanStatus, PlanStatus[]> = { draft: ["sent", "cancelled"], sent: ["received", "cancelled", "draft"], received: ["sent"], cancelled: ["draft"] };
 /** Whether a plan can go from one status to another. Every step has a way back, so a wrong tap can be undone. */
 export const canChangeStatus = (from: PlanStatus, to: PlanStatus): boolean => NEXT[from].includes(to);
 
 const DAY_MS = 86_400_000;
-/** A sent plan whose units no longer count as on order. */
+/** A sent plan whose units no longer count as on order at this time. */
 export const planExpired = (p: Pick<OrderPlan, "sentAt">, now: Date): boolean => !p.sentAt || now.getTime() - Date.parse(p.sentAt) > ON_ORDER_DAYS * DAY_MS;
 
 /**
  * Units that arrived for each plan line: every invoice opened after a plan
  * was sent counts toward that distributor's plans, oldest plan first. A plan
- * already marked received takes only what had arrived by then.
+ * that had expired when the invoice was opened comes after the others, so a
+ * forgotten one can't take a newer order's delivery. A plan already marked
+ * received takes only what had arrived by then. Keys are `{plan}-v{item}`.
  */
 export function arrivedByLine(plans: OrderPlan[], arrivals: ArrivedUnits[]): Map<string, number> {
   const out = new Map<string, number>();
   const live = plans.filter((p) => p.sentAt && (p.status === "sent" || p.status === "received")).sort((a, b) => Date.parse(a.sentAt!) - Date.parse(b.sentAt!) || a.handle.localeCompare(b.handle));
   for (const a of [...arrivals].sort((x, y) => Date.parse(x.openedAt) - Date.parse(y.openedAt))) {
     let left = a.units;
-    for (const p of live) {
+    const opened = new Date(a.openedAt);
+    for (const p of [...live.filter((x) => !planExpired(x, opened)), ...live.filter((x) => planExpired(x, opened))]) {
       if (left <= 0) break;
       if (p.distributorHandle !== a.distributorHandle || Date.parse(p.sentAt!) > Date.parse(a.openedAt)) continue;
       const line = p.lines.find((l) => l.itemId === a.itemId);
       if (!line) continue;
-      const key = planLineHandle(p.handle, a.itemId);
+      const key = lineKey(p.handle, a.itemId);
       const had = out.get(key) ?? 0;
       const takes = Math.min(left, (p.status === "received" ? (line.receivedQty ?? line.approvedQty) : line.approvedQty) - had);
       if (takes <= 0) continue;
@@ -98,53 +101,13 @@ export function arrivedByLine(plans: OrderPlan[], arrivals: ArrivedUnits[]): Map
   return out;
 }
 
-export interface OnOrder {
-  units: number;
-  /** Of those, units ordered for linked customer requests that are still open. */
-  held: number;
-  orders: { planHandle: string; distributorHandle: string; sentAt: string; units: number }[];
-}
+/** An open customer request a plan line can link to. */
+export type LinkedRequest = Pick<CustomerRequest, "quantity" | "requestedAt">;
+/** Open requests by the name a plan line links them with. */
+export type OpenRequests = Map<string, LinkedRequest>;
 
-/** Units of each product on sent plans that haven't arrived. `requests` are the open ones. */
-export function onOrder(plans: OrderPlan[], arrivals: ArrivedUnits[], requests: Map<string, number>, now: Date): Map<string, OnOrder> {
-  const arrived = arrivedByLine(plans, arrivals);
-  const out = new Map<string, OnOrder>();
-  for (const p of plans) {
-    if (p.status !== "sent" || planExpired(p, now)) continue;
-    for (const l of p.lines) {
-      const units = l.approvedQty - (arrived.get(planLineHandle(p.handle, l.itemId)) ?? 0);
-      if (units <= 0) continue;
-      const o = out.get(l.itemId) ?? { units: 0, held: 0, orders: [] };
-      o.units += units;
-      o.held += Math.min(units, l.requestRefs.reduce((n, r) => n + (requests.get(r) ?? 0), 0));
-      o.orders.push({ planHandle: p.handle, distributorHandle: p.distributorHandle, sentAt: p.sentAt!, units });
-      out.set(l.itemId, o);
-    }
-  }
-  return out;
-}
-
-/**
- * The linked requests that don't count again: their units are on order, or
- * the item has arrived. A request on a cancelled or expired plan, or on one
- * marked received without the item, isn't among them.
- */
-export function coveredRequests(plans: OrderPlan[], arrivals: ArrivedUnits[], now: Date): Set<string> {
-  const arrived = arrivedByLine(plans, arrivals);
-  const out = new Set<string>();
-  for (const p of plans) {
-    if (p.status !== "sent" && p.status !== "received") continue;
-    for (const l of p.lines) {
-      const came = (p.status === "received" ? l.receivedQty : undefined) ?? arrived.get(planLineHandle(p.handle, l.itemId)) ?? 0;
-      const coming = p.status === "sent" && !planExpired(p, now) && l.approvedQty > came;
-      if (came > 0 || coming) for (const r of l.requestRefs) out.add(r);
-    }
-  }
-  return out;
-}
-
-/** The requests a line of `quantity` units covers in full, oldest first. */
-export function requestsCovered<R extends Pick<CustomerRequest, "quantity" | "requestedAt">>(requests: R[], quantity: number): R[] {
+/** The requests `quantity` units cover in full, oldest first. */
+export function requestsCovered<R extends LinkedRequest>(requests: R[], quantity: number): R[] {
   let left = quantity;
   return [...requests]
     .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt))
@@ -153,6 +116,63 @@ export function requestsCovered<R extends Pick<CustomerRequest, "quantity" | "re
       left -= r.quantity;
       return true;
     });
+}
+
+const linked = (l: PlanLine, open: OpenRequests) => [...new Set(l.requestRefs)].flatMap((ref) => (open.has(ref) ? [{ ref, ...open.get(ref)! }] : []));
+
+export interface OnOrder {
+  units: number;
+  /** Of those, units ordered for linked customer requests that are still open. */
+  held: number;
+  orders: { planHandle: string; distributorHandle: string; sentAt: string; units: number }[];
+}
+
+/** Units of each product on sent plans that haven't arrived. */
+export function onOrder(plans: OrderPlan[], arrivals: ArrivedUnits[], open: OpenRequests, now: Date): Map<string, OnOrder> {
+  const arrived = arrivedByLine(plans, arrivals);
+  const out = new Map<string, OnOrder>();
+  for (const p of plans) {
+    if (p.status !== "sent" || planExpired(p, now)) continue;
+    for (const l of p.lines) {
+      const units = l.approvedQty - (arrived.get(lineKey(p.handle, l.itemId)) ?? 0);
+      if (units <= 0) continue;
+      const o = out.get(l.itemId) ?? { units: 0, held: 0, orders: [] };
+      o.units += units;
+      o.held += Math.min(units, linked(l, open).reduce((n, r) => n + r.quantity, 0));
+      o.orders.push({ planHandle: p.handle, distributorHandle: p.distributorHandle, sentAt: p.sentAt!, units });
+      out.set(l.itemId, o);
+    }
+  }
+  return out;
+}
+
+/**
+ * The open requests that don't count again: their units are on order, or
+ * enough of the item arrived for them (oldest request first). A request on a
+ * cancelled or expired plan, or on one marked received without enough of the
+ * item, isn't among them. `receivedLines` are lines of plans marked received,
+ * however old, that link to an open request.
+ */
+export function coveredRequests(plans: OrderPlan[], receivedLines: PlanLine[], arrivals: ArrivedUnits[], open: OpenRequests, now: Date): Set<string> {
+  const arrived = arrivedByLine(plans, arrivals);
+  const out = new Set<string>();
+  const cover = (l: PlanLine, units: number) => {
+    for (const r of requestsCovered(linked(l, open), units)) out.add(r.ref);
+  };
+  for (const l of receivedLines) cover(l, l.receivedQty ?? 0);
+  for (const p of plans) if (p.status === "sent") for (const l of p.lines) cover(l, planExpired(p, now) ? (arrived.get(lineKey(p.handle, l.itemId)) ?? 0) : l.approvedQty);
+  return out;
+}
+
+/** The plan as it is marked received: each line keeps what has arrived. */
+export function markReceived<P extends OrderPlan>(plan: P, plans: OrderPlan[], arrivals: ArrivedUnits[]): P {
+  const arrived = arrivedByLine([...plans.filter((p) => p.handle !== plan.handle), plan], arrivals);
+  return { ...plan, status: "received", lines: plan.lines.map((l) => ({ ...l, receivedQty: arrived.get(lineKey(plan.handle, l.itemId)) ?? 0 })) };
+}
+
+/** The plan set back from received to sent. */
+export function reopenReceived<P extends OrderPlan>(plan: P): P {
+  return { ...plan, status: "sent", lines: plan.lines.map(({ receivedQty: _, ...l }) => l) };
 }
 
 export interface NotInCatalog {
