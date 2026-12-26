@@ -20,7 +20,7 @@ import {
 } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, assertWritableStore, parseInvoice } from "../zei.server";
-import { savePastDeliveries } from "../pastDeliveries.server";
+import { countPastDeliveries, savePastDeliveries, type PastInvoice } from "../pastDeliveries.server";
 import { readProgress, startRead } from "../invoiceReads.server";
 import { SheetEditor } from "../components/SheetEditor";
 import { LineReview, SKIP, type Picked } from "../components/LineReview";
@@ -70,7 +70,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const known = [...existing.values()].flatMap((o) =>
         o.vendorItemId ? [{ itemId: o.itemId, distributorHandle: o.distributorHandle, vendorItemId: o.vendorItemId }] : [],
       );
-      return { intent, invoice, rows: reviewInvoice(invoice, distributor.handle, catalog, known), catalogSize: catalog.length };
+      const number = invoice.header.invoice_number;
+      const kept = number ? await countPastDeliveries(session.shop, { distributorHandle: distributor.handle, invoiceNumber: number }) : 0;
+      return { intent, invoice, kept, rows: reviewInvoice(invoice, distributor.handle, catalog, known), catalogSize: catalog.length };
     }
 
     if (intent === "save") {
@@ -85,11 +87,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       });
       if (plan.blockers.length) return { intent, error: plan.blockers.join(" ") };
       // Also what was delivered, whatever happens to its price: an older invoice still says where stock came from.
-      const deliveries = await savePastDeliveries(session.shop, pastDeliveries({ invoice, distributorHandle: distributor.handle, decisions }));
+      const { deliveries, leftOut } = pastDeliveries({ invoice, distributorHandle: distributor.handle, decisions });
+      const number = invoice.header.invoice_number;
+      if (number) {
+        await savePastDeliveries(session.shop, { distributorHandle: distributor.handle, invoiceNumber: number }, deliveries, {
+          addPart: form.get("addPart") === "true",
+          savedAs: JSON.parse(String(form.get("savedAs") ?? "null")) as PastInvoice | null,
+        });
+      }
       const report = await writeOffers(graphql, distributor, plan.writes);
       const counts: Partial<Record<LineOutcome, number>> = {};
       for (const o of plan.outcomes) counts[o] = (counts[o] ?? 0) + 1;
-      return { intent, counts, deliveries, written: report.written.length, failed: report.failed };
+      return { intent, counts, deliveries: deliveries.length, leftOut, written: report.written.length, failed: report.failed };
     }
     throw new Error(`Unknown action ${intent}`);
   } catch (e) {
@@ -138,6 +147,10 @@ export default function ImportInvoice() {
   const [readError, setReadError] = useState<string | null>(null);
   /** The invoice the last save was for, so its result doesn't show on the next one. */
   const [savedText, setSavedText] = useState("");
+  /** The number and distributor this file was last saved under, so correcting them moves its deliveries instead of doubling them. */
+  const savedAs = useRef<PastInvoice | null>(null);
+  /** The invoice was imported before, and this file is another part of it. */
+  const [addPart, setAddPart] = useState(false);
   const [sheet, setSheet] = useState<InvoiceSheet | null>(null);
   const [choice, setChoice] = useState<Record<number, string>>({});
   const [extra, setExtra] = useState<Record<number, Picked>>({});
@@ -154,6 +167,7 @@ export default function ImportInvoice() {
     const initial: Record<number, string> = {};
     for (const r of data.rows ?? []) if (r.preselect) initial[r.lineIndex] = r.preselect;
     setSheet(null);
+    setAddPart(false);
     setChoice(initial);
     setExtra({});
     setTotalsConfirmed(false);
@@ -237,9 +251,19 @@ export default function ImportInvoice() {
   function submitSave() {
     setSavedText(fileText);
     save.submit(
-      { intent: "save", distributor, invoice: fileText, decisions: JSON.stringify(decisions), totalsConfirmed: String(totalsConfirmed) },
+      {
+        intent: "save",
+        distributor,
+        invoice: fileText,
+        decisions: JSON.stringify(decisions),
+        totalsConfirmed: String(totalsConfirmed),
+        addPart: String(addPart),
+        savedAs: JSON.stringify(savedAs.current),
+      },
       { method: "post" },
     );
+    const number = invoice?.header.invoice_number;
+    if (number) savedAs.current = { distributorHandle: distributor, invoiceNumber: number };
   }
 
   return (
@@ -273,12 +297,16 @@ export default function ImportInvoice() {
               setFile(e.target.files?.[0] ?? null);
               setReadError(null);
               setFileText("");
+              savedAs.current = null;
             }}
           />
           <s-button variant="primary" onClick={start} disabled={!file || !distributor || reading || !!sheet || review.state !== "idle"}>
             {reading ? "Reading…" : review.state !== "idle" ? "Matching…" : readError ? "Try again" : isExtracted ? "Review lines" : "Read invoice"}
           </s-button>
-          <s-button onClick={() => setSheet(emptySheet())} disabled={!distributor || reading || !!sheet}>
+          <s-button onClick={() => {
+              savedAs.current = null;
+              setSheet(emptySheet());
+            }} disabled={!distributor || reading || !!sheet}>
             Enter by hand
           </s-button>
         </div>
@@ -364,6 +392,14 @@ export default function ImportInvoice() {
               : "Every line is decided."}{" "}
             Saving writes one offer per product for this distributor. An older invoice never replaces a newer price.
           </s-paragraph>
+          {data?.kept ? (
+            <div style={{ margin: "8px 0" }}>
+              This invoice was imported before, with deliveries of {data.kept} product{data.kept === 1 ? "" : "s"}. Saving replaces them.{" "}
+              <label>
+                <input type="checkbox" checked={addPart} onChange={(e) => setAddPart(e.target.checked)} /> This file is another part of the invoice, so keep them and add these
+              </label>
+            </div>
+          ) : null}
           <s-button variant="primary" onClick={submitSave} disabled={!!undecided || !totalsOk || save.state !== "idle"}>
             {save.state !== "idle" ? "Saving…" : "Save offers"}
           </s-button>
@@ -382,6 +418,12 @@ export default function ImportInvoice() {
                     ? null
                     : "The invoice has no number, so its deliveries weren't kept for opening stock. Add the number with Correct the lines and save again."}
               </div>
+              {saveResult.leftOut?.length ? (
+                <div>
+                  Not kept as deliveries, because the quantity, price or amount is missing or doesn't add up: line
+                  {saveResult.leftOut.length === 1 ? "" : "s"} {saveResult.leftOut.map((i) => i + 1).join(", ")}. Fix them with Correct the lines and save again.
+                </div>
+              ) : null}
               {saveResult.failed?.map((f) => (
                 <div key={f.handle}>
                   Not saved: {f.handle}: {f.error}

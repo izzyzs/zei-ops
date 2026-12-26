@@ -5,8 +5,8 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 ## 2026-12-26: importing an invoice also keeps what was delivered
 
 - **Saving an imported invoice records each product's units and landed unit cost in the app's database** (`past_delivery`, one row per product per invoice). The layered opening step will build opening stock from it. Why: an offer keeps only the newest price (O2) and no quantity, so without this the invoices would have to be loaded a second time at go-live.
-- **It changes no stock and creates no lots (O3, R6).** Importing the same invoice again replaces its rows, so units never count twice. An older invoice whose price is not used still records its delivery.
-- **A line whose quantity or price couldn't be read is left out,** and so is an invoice with no number. Why: guessed units or a guessed $0 would make opening stock look known when it isn't.
+- **It changes no stock and creates no lots (O3, R6).** Importing the same invoice again replaces its rows, so units never count twice; for an invoice loaded in parts, a person ticks that the file is another part and the rows are added. An older invoice whose price is not used still records its delivery.
+- **A line is left out, and the page says which, when its quantity or price couldn't be read or its amount isn't quantity × price;** so is an invoice with no number. Why: guessed units or a guessed $0 would make opening stock look known when it isn't.
 
 ## 2026-12-26: AI invoice reading in the app server
 
