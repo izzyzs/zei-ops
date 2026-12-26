@@ -111,6 +111,11 @@ export interface CountInput {
    * count updates that offer and never makes a second one (O1).
    */
   vendorItemId?: string;
+  /**
+   * That offer's handle. An offer first saved without a code keeps its handle
+   * when an invoice later gives it one, so the code alone may not find it (O1).
+   */
+  offerHandle?: string;
   /** Made on screen before the first attempt and reused by every retry. */
   countHandle: string;
   kind: "count" | "correction";
@@ -136,12 +141,15 @@ export interface CountResult {
 
 function newLot(receipt: Receipt, input: CountInput, cost: string): ReceivingLot {
   const vendorItemId = input.vendorItemId?.trim().toUpperCase() || undefined;
+  if (input.offerHandle && !input.offerHandle.startsWith(`${receipt.distributorHandle}--`)) {
+    throw new ReceivingError(`Offer ${input.offerHandle} isn't from this invoice's distributor`);
+  }
   return {
     handle: lotHandle(receipt.distributorHandle, receipt.invoiceNumber, input.itemId),
     receiptHandle: receipt.handle,
     itemId: input.itemId.trim(),
     distributorHandle: receipt.distributorHandle,
-    offerHandle: offerHandle(receipt.distributorHandle, { vendorItemId, itemId: input.itemId.trim() }),
+    offerHandle: input.offerHandle ?? offerHandle(receipt.distributorHandle, { vendorItemId, itemId: input.itemId.trim() }),
     vendorItemId,
     enteredCost: usd(cost),
     // Until the invoice is closed, the unit cost is the cost as typed.
@@ -486,6 +494,7 @@ export function retryInput(count: ReceivingCount, lot: ReceivingLot, today: stri
     receiptHandle: count.receiptHandle,
     itemId: lot.itemId,
     vendorItemId: lot.vendorItemId,
+    offerHandle: lot.offerHandle,
     countHandle: count.handle,
     kind: count.kind,
     quantity: count.quantity,

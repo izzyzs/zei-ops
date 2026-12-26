@@ -286,6 +286,33 @@ describe("O2: a count never overwrites a newer offer price", () => {
   });
 });
 
+describe("O1: a count goes to the offer the product already has", () => {
+  it("uses the offer's handle even when the offer learned its item code later", async () => {
+    const deps = await setup();
+    const handle = "acme-wholesale--v1001";
+    deps.records.offers.set(handle, {
+      handle,
+      itemId: "1001",
+      distributorHandle: "acme-wholesale",
+      vendorItemId: "D8123",
+      unitCost: { amount: "2.10", currencyCode: "USD" },
+      packSize: 1,
+      priceSource: "invoice",
+      priceDate: "2026-11-01",
+      status: "active",
+    });
+    const r = await saveCount(deps, input({ offerHandle: handle }));
+    expect(r.offer).toBe("written");
+    expect(r.lot.offerHandle).toBe(handle);
+    expect([...deps.records.offers.keys()]).toEqual([handle]);
+  });
+
+  it("refuses another distributor's offer", async () => {
+    const deps = await setup();
+    await expect(saveCount(deps, input({ offerHandle: "northside--d8123" }))).rejects.toThrow(/distributor/);
+  });
+});
+
 describe("Free goods (decided Dec 18): received at $0, never change an offer", () => {
   const paidOffer = {
     handle: "acme-wholesale--d8123",

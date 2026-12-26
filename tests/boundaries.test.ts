@@ -34,3 +34,14 @@ describe("request-form package boundaries", () => {
     });
   }
 });
+
+describe("invoice-reader package boundaries", () => {
+  // Turns a document into an ExtractionResult: no Shopify, no adapter, no database, no app.
+  const forbidden = [/@zei-ops\/(?!core$)/, /@shopify\//, /adapter-shopify/, /prisma/];
+  for (const file of files("packages/invoice-reader/src")) {
+    it(`${file} has no forbidden imports`, () => {
+      const imports = [...readFileSync(file, "utf8").matchAll(/(?:import|export)[^;]*?from\s+["']([^"']+)["']/g)].map((m) => m[1]!);
+      for (const spec of imports) for (const re of forbidden) expect(spec, `${file} imports ${spec}`).not.toMatch(re);
+    });
+  }
+});

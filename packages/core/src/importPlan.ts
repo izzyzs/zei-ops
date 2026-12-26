@@ -76,6 +76,23 @@ export interface ImportPlan {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY = /^\d+\.\d{2}$/;
 
+/**
+ * The offer a line's price belongs to (O1). A product may have been received
+ * before its item code was known, or be printed without one now; either way
+ * the price goes to the offer the distributor already has for it. An offer
+ * with a different code stays separate: it is another item of theirs.
+ */
+function offerFor(byItem: Map<string, SupplierOffer[]>, handle: string, itemId: string, vendorItemId: string | undefined): SupplierOffer | undefined {
+  const offers = byItem.get(itemId) ?? [];
+  const newest = (list: SupplierOffer[]) => list.reduce<SupplierOffer | undefined>((a, b) => (!a || b.priceDate > a.priceDate ? b : a), undefined);
+  if (!vendorItemId) return offers.find((o) => o.handle === handle) ?? newest(offers);
+  return (
+    offers.find((o) => o.handle === handle) ??
+    offers.find((o) => o.vendorItemId?.trim().toUpperCase() === vendorItemId) ??
+    offers.find((o) => !o.vendorItemId)
+  );
+}
+
 export function planImport(input: PlanInput): ImportPlan {
   const { invoice, distributorHandle, existing } = input;
   const blockers: string[] = [];
@@ -86,7 +103,7 @@ export function planImport(input: PlanInput): ImportPlan {
   }
 
   const costs = landedUnitCosts(
-    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total })),
+    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total, packSize: l.pack_size })),
     invoice.header.freight,
     invoice.adjustments.map((a) => a.amount),
   );
@@ -97,6 +114,8 @@ export function planImport(input: PlanInput): ImportPlan {
   const outcomes: LineOutcome[] = [];
   const writes: SupplierOffer[] = [];
   const seen = new Set<string>();
+  const byItem = new Map<string, SupplierOffer[]>();
+  for (const o of existing.values()) byItem.set(o.itemId, [...(byItem.get(o.itemId) ?? []), o]);
   let undecided = 0;
 
   invoice.lines.forEach((line, i) => {
@@ -112,20 +131,22 @@ export function planImport(input: PlanInput): ImportPlan {
     if (cost == null || !MONEY.test(cost) || Number(cost) <= 0) return void outcomes.push("free");
 
     const vendorItemId = line.vendor_item_id?.trim().toUpperCase() || undefined;
-    const handle = offerHandle(distributorHandle, { vendorItemId, itemId });
+    const own = offerHandle(distributorHandle, { vendorItemId, itemId });
+    const found = offerFor(byItem, own, itemId, vendorItemId);
+    const handle = found?.handle ?? own;
     if (seen.has(handle)) return void outcomes.push("duplicate");
     seen.add(handle);
 
     const before = existing.get(handle);
     if (before && date && before.priceDate > date) return void outcomes.push("older");
-    if (before && before.priceDate === date && before.unitCost.amount === cost && before.itemId === itemId) {
+    if (before && before.priceDate === date && before.unitCost.amount === cost && before.itemId === itemId && (!vendorItemId || before.vendorItemId === vendorItemId)) {
       return void outcomes.push("unchanged");
     }
     writes.push({
       handle,
       itemId,
       distributorHandle,
-      vendorItemId,
+      vendorItemId: vendorItemId ?? (before?.itemId === itemId ? before.vendorItemId : undefined),
       unitCost: { amount: cost, currencyCode: "USD" },
       packSize: before?.packSize ?? 1,
       moq: before?.moq,
@@ -192,7 +213,7 @@ export function reviewInvoice(
   const matcher = new Matcher(catalog, offers);
   const byId = new Map(catalog.map((c) => [c.itemId, c]));
   const costs = landedUnitCosts(
-    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total })),
+    invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total, packSize: l.pack_size })),
     invoice.header.freight,
     invoice.adjustments.map((a) => a.amount),
   );
@@ -211,6 +232,9 @@ export function reviewInvoice(
     else if (!SURE.includes(r.kind)) flags.push(r.kind === "title_code_near" ? "Item code is close, not exact" : "Matched on words only");
     if (!line.vendor_item_id && !line.barcode) flags.push("No item code read");
     if (line.confidence < options.confidenceThreshold) flags.push("Price or quantity hard to read");
+    if (line.pack_size && line.pack_size > 1 && unitCost != null) {
+      flags.push(`Read as a price per pack of ${line.pack_size}, so unit cost is the price ÷ ${line.pack_size}`);
+    }
     if (unitCost == null) flags.push("Free on this invoice, so it won't be costed");
 
     const only = candidates.length === 1 ? candidates[0]! : null;

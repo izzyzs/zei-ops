@@ -10,7 +10,7 @@ Phase 1 includes receiving into an invoice opened by hand (since Dec 16; nothing
 Admin users with Products access (Shopify Admin on desktop)
    └─> zei-ops app (embedded in Admin)
          ├─ Import invoice ──writes──> supplier offers only, after review (hidden since Dec 18: not in the menu)
-         │     (AI reading planned in the app server; the Python reader stays as an accuracy check)
+         │     (AI reading in the app server since Dec 22; the Python reader stays as an accuracy check)
          ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, new products (Quick add), ledger
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
          ├─ Product costs  ──reads───> offers, lots, units left (ledger)
@@ -40,6 +40,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | `packages/core` | Domain types (distributor, offer, lot, order plan) and the logic: order suggestions, budget trim, MOQ flags, cheaper-elsewhere flags, and FIFO cost assignment. Defines the interfaces below | No | No | Later |
 | `packages/ledger-postgres` | Implements `LedgerStore` with Postgres: lot balances, ledger entries, the sync bookmark and check runs | No | No | Later |
 | `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
+| `packages/invoice-reader` | Reads an invoice with a Claude model: the `Extractor` interface in TypeScript, `VisionModelExtractor`, and the loader for the deployment's reader config. Used only on the server | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
 | `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Product costs, Margins, Distributors, Request form setup, and later Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (AI reading, and an optional free template reader). Runs locally, not deployed | No | No | First |
@@ -300,10 +301,12 @@ No import creates lots. Lots come only from receiving and from the one-time open
 **Function A, step by step**
 
 1. **Read the invoice.** AI reading is the main reader (decided Dec 14): the app sends the invoice to a Claude model (Haiku by default, set in deployment config) and gets back the sheet format below.
-   - If AI reading fails, the screen shows the error and offers Retry or entering the sheet by hand. There is no automatic fallback reader for now.
+   - The read runs in the background in the app server (`packages/invoice-reader`), its status and result are saved in the app's database (`InvoiceRead`, kept 30 days; the file is not kept), and the page asks how it is going every two seconds. Files are PDF, PNG or JPEG, up to 20 MB.
+   - If AI reading fails, the screen shows the error and offers Try again or entering the sheet by hand. There is no automatic fallback reader for now.
+   - **Correct the lines** opens the same by-hand sheet filled in with what was read, so a misread price or pack size can be fixed before matching.
    - Optionally, a deployment can run the Python template reader locally and load its `.json` output. It uses only free tools: PyMuPDF or pdfplumber for PDFs with text, OpenCV and Tesseract for scans, and a small template per distributor that maps that distributor's columns to the sheet. It reads only distributors someone has written a template for.
    - Handwriting is not supported. Every extraction is reviewed by a person.
-2. **Review the sheet.** The extracted sheet is shown for checking before anything is written. Lines with low confidence, or totals that don't add up to the invoice total, are highlighted.
+2. **Review the sheet.** The extracted sheet is shown for checking before anything is written. Lines with low confidence, or totals that don't add up to the invoice total, are highlighted. A price read as per pack is divided by the pack size into a unit cost (O6), and that line always needs a person's pick.
 3. **Match.** Each line is matched to a variant by barcode first, then SKU, then an existing offer's vendor item ID. If none of those match, the tool suggests a title match, which a person must confirm.
 4. **Write offers.** Each confirmed line upserts a `supplier_offer` and adds it to the variant's offer list. If the same distributor and item appear more than once, the newest price date wins. A person confirms any distributor that isn't in the list yet before it's created, so typos don't create duplicates.
 5. **Report.** Unmatched lines are saved to a list, to fix by hand or to add a barcode to.
@@ -326,12 +329,12 @@ Extraction sits behind one interface, so the method can change without touching 
 | `checks` | lines plus adjustments vs the printed subtotal, lines missing both barcode and vendor item ID, and low-confidence lines |
 | `extractor` | name and version of the implementation that ran, plus cost in USD (0 for free tools) |
 
-**Implementations** (Python classes that share one abstract base, `Extractor.extract(document, hints) -> ExtractionResult`):
+**Implementations** (behind one interface, `extract(document, hints) -> ExtractionResult`; `VisionModelExtractor` exists in TypeScript, which the app runs, and in Python, which scores it on the test set, with the same prompt):
 
 | Implementation | How | Phase |
 | --- | --- | --- |
 | `VisionModelExtractor` | Sends the invoice to a Claude model with the schema and returns its JSON. Model, prices and API key come from config; Haiku is the recommended default. The main reader (Dec 14) | 1 |
-| `TemplateExtractor` | PyMuPDF for PDFs with text; OpenCV + Tesseract for scans; a template per distributor maps columns and turns on known repairs. Optional, local | 1 |
+| `TemplateExtractor` (Python only) | PyMuPDF for PDFs with text; OpenCV + Tesseract for scans; a template per distributor maps columns and turns on known repairs. Optional, local | 1 |
 
 A `FallbackExtractor` (run one extractor, and a second if its checks fail) is set aside for now; see Open in `docs/decisions.md`.
 
@@ -345,7 +348,7 @@ A `FallbackExtractor` (run one extractor, and a second if its checks fail) is se
 distributor,invoice_number,invoice_date,vendor_item_id,barcode,description,quantity,pack_size,unit_cost
 ```
 
-Each line needs at least a `barcode` or a `vendor_item_id`. Quantity is kept on the sheet for function B later; function A ignores it.
+Each line needs a `barcode` or a `vendor_item_id`, or, for a distributor that prints neither, a `description`. Quantity is kept on the sheet for function B later; function A ignores it.
 
 ## Cost ledger and margins
 

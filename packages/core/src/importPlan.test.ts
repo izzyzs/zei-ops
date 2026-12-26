@@ -70,6 +70,49 @@ describe("planImport", () => {
     expect(new Set([...first.writes, ...later.writes].map((w) => w.handle)).size).toBe(3);
   });
 
+  const received = (over: Partial<SupplierOffer> = {}): SupplierOffer => ({
+    handle: "acme-wholesale--v101",
+    itemId: "101",
+    distributorHandle: D,
+    unitCost: { amount: "1.10", currencyCode: "USD" },
+    packSize: 1,
+    priceSource: "invoice",
+    priceDate: "2026-02-01",
+    status: "active",
+    ...over,
+  });
+
+  it("O1: a product received without an item code keeps its one offer, which learns the code", () => {
+    const first = plan({ existing: asMap([received()]) });
+    expect(first.writes[0]).toMatchObject({ handle: "acme-wholesale--v101", vendorItemId: "AW101", unitCost: { amount: "1.25" } });
+    const again = plan({ existing: asMap(first.writes) });
+    expect(again.outcomes).toEqual(["unchanged", "unchanged", "unchanged"]);
+  });
+
+  it("O1, O2: an older invoice doesn't add a second offer beside a newer one from receiving", () => {
+    const p = plan({ existing: asMap([received({ priceDate: "2026-06-01" })]) });
+    expect(p.outcomes[0]).toBe("older");
+    expect(p.writes.map((w) => w.itemId)).toEqual(["205", "310"]);
+  });
+
+  it("O1: a line printed without a code updates the product's newest offer and keeps its code", () => {
+    const inv = invoice();
+    inv.lines[0] = { ...inv.lines[0]!, vendor_item_id: null };
+    const p = plan({
+      invoice: inv,
+      existing: asMap([
+        received({ handle: "acme-wholesale--aw100", vendorItemId: "AW100", priceDate: "2025-01-01" }),
+        received({ handle: "acme-wholesale--aw101", vendorItemId: "AW101" }),
+      ]),
+    });
+    expect(p.writes[0]).toMatchObject({ handle: "acme-wholesale--aw101", vendorItemId: "AW101" });
+  });
+
+  it("O1: a different item code for the same product stays a separate offer", () => {
+    const p = plan({ existing: asMap([received({ handle: "acme-wholesale--aw100", vendorItemId: "AW100" })]) });
+    expect(p.writes[0]).toMatchObject({ handle: "acme-wholesale--aw101", vendorItemId: "AW101" });
+  });
+
   it("O2: an older invoice never overwrites a newer price", () => {
     const newer = plan({ invoice: invoice({ header: { ...invoice().header, invoice_date: "2026-06-01" } }) });
     const older = plan({ existing: asMap(newer.writes) });
