@@ -4,6 +4,7 @@ import { useFetcher, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import {
   emptySheet,
+  pastDeliveries,
   planImport,
   reviewInvoice,
   sheetFrom,
@@ -19,6 +20,7 @@ import {
 } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
 import { adminGraphql, assertWritableStore, parseInvoice } from "../zei.server";
+import { savePastDeliveries } from "../pastDeliveries.server";
 import { readProgress, startRead } from "../invoiceReads.server";
 import { SheetEditor } from "../components/SheetEditor";
 import { LineReview, SKIP, type Picked } from "../components/LineReview";
@@ -26,7 +28,8 @@ import { LineReview, SKIP, type Picked } from "../components/LineReview";
 /**
  * Import invoice (function A): read an invoice with AI (or load an extracted
  * one, or type it by hand), check every line's product, and save the
- * distributor's offers. Offers only: no stock, no lots.
+ * distributor's offers. No stock and no lots. What the invoice says was
+ * delivered is kept in the app's database for the go-live opening step.
  */
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -81,10 +84,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         totalsConfirmed: form.get("totalsConfirmed") === "true",
       });
       if (plan.blockers.length) return { intent, error: plan.blockers.join(" ") };
+      // Also what was delivered, whatever happens to its price: an older invoice still says where stock came from.
+      const deliveries = await savePastDeliveries(session.shop, pastDeliveries({ invoice, distributorHandle: distributor.handle, decisions }));
       const report = await writeOffers(graphql, distributor, plan.writes);
       const counts: Partial<Record<LineOutcome, number>> = {};
       for (const o of plan.outcomes) counts[o] = (counts[o] ?? 0) + 1;
-      return { intent, counts, written: report.written.length, failed: report.failed };
+      return { intent, counts, deliveries, written: report.written.length, failed: report.failed };
     }
     throw new Error(`Unknown action ${intent}`);
   } catch (e) {
@@ -370,6 +375,13 @@ export default function ImportInvoice() {
                 .map(([k, n]) => `${n} ${OUTCOME_LABEL[k as LineOutcome]}`)
                 .join(", ")}
               .
+              <div>
+                {saveResult.deliveries
+                  ? `Kept what was delivered of ${saveResult.deliveries} product${saveResult.deliveries === 1 ? "" : "s"}, for opening stock at go-live.`
+                  : invoice.header.invoice_number
+                    ? null
+                    : "The invoice has no number, so its deliveries weren't kept for opening stock. Add the number with Correct the lines and save again."}
+              </div>
               {saveResult.failed?.map((f) => (
                 <div key={f.handle}>
                   Not saved: {f.handle}: {f.error}

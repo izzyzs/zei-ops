@@ -2,6 +2,12 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: importing an invoice also keeps what was delivered
+
+- **Saving an imported invoice records each product's units and landed unit cost in the app's database** (`past_delivery`, one row per product per invoice). The layered opening step will build opening stock from it. Why: an offer keeps only the newest price (O2) and no quantity, so without this the invoices would have to be loaded a second time at go-live.
+- **It changes no stock and creates no lots (O3, R6).** Importing the same invoice again replaces its rows, so units never count twice. An older invoice whose price is not used still records its delivery.
+- **A line whose quantity or price couldn't be read is left out,** and so is an invoice with no number. Why: guessed units or a guessed $0 would make opening stock look known when it isn't.
+
 ## 2026-12-26: AI invoice reading in the app server
 
 - **A new package, `packages/invoice-reader`, holds the TypeScript reader:** the `Extractor` interface, `VisionModelExtractor` on the official Anthropic SDK, and the loader for the deployment's reader config. The result format, the shape check and the total check are in `core`, so sheets typed by hand go through the same checks. Why: the AI SDK and the reader config are neither domain logic nor Shopify code.
