@@ -63,7 +63,7 @@ import { buildOrder, planLines } from "../apps/shopify-admin/app/buildOrder";
 const graphql = async () => ({ shop: { name: "Corner Store", ianaTimezone: "America/New_York" } });
 const item = (itemId: string) => ({ itemId, title: `Item ${itemId}`, barcode: `99${itemId}`, price: "5.00", onHand: 0, costPerItem: "2.00", color: "Red", size: "" });
 const offer = (itemId: string, over: Partial<StoredOffer> = {}) =>
-  ({ id: `gid://shopify/Metaobject/5${itemId}`, itemId, distributorHandle: "acme", status: "active", unitCost: { amount: "1.50" }, priceDate: "2026-12-01", vendorItemId: `AC-${itemId}`, packSize: 12, ...over }) as StoredOffer;
+  ({ id: `gid://shopify/Metaobject/5${itemId}`, handle: `acme-${itemId}`, itemId, distributorHandle: "acme", status: "active", unitCost: { amount: "1.50" }, priceDate: "2026-12-01", vendorItemId: `AC-${itemId}`, packSize: 12, ...over }) as StoredOffer;
 const load = (plan = "") => loadBuildOrder("shop", graphql as never, { distributor: "acme", plan, recentDays: 0 });
 const draft = (view: Awaited<ReturnType<typeof load>>, over: Partial<SaveOrder> = {}): SaveOrder => ({
   handle: view.handle, version: null, distributor: "acme", plannedDate: view.today, days: 14, recentDays: 60, budget: "", notes: "",
@@ -88,6 +88,25 @@ describe("opening an order", () => {
     const v = await load();
     expect(v.items.map((i) => [i.itemId, i.vendorOnly, i.packSize, i.recentUnits]).sort()).toEqual([["1", false, 12, 60], ["2", true, 1, 60]]);
     expect(v.handle).toBe(`plan-acme-${v.today}-1`);
+  });
+
+  it("leaves out an archived product, unless it is already on the order", async () => {
+    const s = await saveDraft(graphql as never, draft(await load()));
+    w.items.set("1", { ...item("1"), inactive: "archived" });
+    expect((await load()).items.map((i) => i.itemId)).toEqual(["2"]);
+    expect((await load(s.handle)).items.map((i) => i.itemId).sort()).toEqual(["1", "2"]);
+  });
+
+  it("remembers pack sizes from placed orders, not from drafts or cancelled ones", async () => {
+    const v = await load();
+    const d = draft(v);
+    const line = { itemId: "2", suggestedQty: 0, approvedQty: 6, belowMoq: false, packSize: 6, requestRefs: [] };
+    const s = await saveDraft(graphql as never, { ...d, lines: [line] });
+    expect((await load()).packs).toEqual({});
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    const again = await load();
+    expect(again.packs).toEqual({ 2: 6 });
+    expect(again.items.find((i) => i.itemId === "2")).toMatchObject({ packSize: 6, vendorOnly: false });
   });
 
   it("adds any other product by its code", async () => {
@@ -150,6 +169,27 @@ describe("a saved order's steps", () => {
     await expect(changeStatus("shop", graphql as never, { handle: s.handle, version: po.version, to: "sent" })).rejects.toThrow();
     await changeStatus("shop", graphql as never, { handle: s.handle, version: w.plans.get(s.handle).version, to: "sent" });
     await expect(changeStatus("shop", graphql as never, { handle: s.handle, version: w.plans.get(s.handle).version, to: "nonsense" as never })).rejects.toThrow("can't be marked");
+  });
+
+  it("an order set back to draft by mistake can go back to its old sent date, also after an edit", async () => {
+    const d = draft(await load());
+    const s = await saveDraft(graphql as never, d);
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    w.plans.get(s.handle).sentAt = "2026-12-01T15:00:00.000Z";
+    const v = () => ({ handle: s.handle, version: w.plans.get(s.handle).version });
+    await changeStatus("shop", graphql as never, { ...v(), to: "draft" });
+    await saveDraft(graphql as never, { ...d, ...v(), notes: "edited" });
+    await changeStatus("shop", graphql as never, { ...v(), to: "sent", keepSentDate: true });
+    expect(w.plans.get(s.handle)).toMatchObject({ sentAt: "2026-12-01T15:00:00.000Z", notes: "edited" });
+    await changeStatus("shop", graphql as never, { ...v(), to: "draft" });
+    await changeStatus("shop", graphql as never, { ...v(), to: "sent" });
+    expect(Date.parse(w.plans.get(s.handle).sentAt)).toBeGreaterThan(Date.parse("2026-12-02"));
+  });
+
+  it("prints the current item number, not a discontinued one", async () => {
+    const s = await saveDraft(graphql as never, draft(await load()));
+    w.offers = [offer("1"), offer("1", { id: "gid://shopify/Metaobject/59", handle: "z", status: "discontinued", vendorItemId: "OLD-1" } as never)];
+    expect((await loadPurchaseOrder("shop", graphql as never, s.handle)).lines[0]!.itemNumber).toBe("AC-1");
   });
 
   it("an order with no quantities can't be sent", async () => {

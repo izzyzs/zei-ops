@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildOrder, editsFromPlan, planLines, recalculate, type BuyData, type BuyInputs, type BuyItem } from "../apps/shopify-admin/app/buildOrder";
 
+import { orderSaver, Refused } from "../apps/shopify-admin/app/orderApi";
+
 const item = (itemId: string, over: Partial<BuyItem> = {}): BuyItem => ({
   itemId, title: `Item ${itemId}`, price: "5.00", onHand: 0, recentUnits: 60, yearUnits: 365, costPerItem: "2.00", packSize: 1, vendorOnly: false, ...over,
 });
@@ -81,7 +83,45 @@ describe("saving and reopening", () => {
     expect(again.sections.order.find((r) => r.item.itemId === "2")!.line.approved).toBe(30);
   });
 
+  it("follows a changed offer price and says what it was, but keeps a typed one", () => {
+    const offer = { ref: "gid://shopify/Metaobject/5", unitCost: "2.00", priceDate: "2026-12-01", old: false };
+    const saved = planLines(buildOrder(data([item("1", { offer }), item("2", { offer })]), { 2: { cost: "1.90" } }, inputs));
+    const now = data([item("1", { offer: { ...offer, unitCost: "2.50" } }), item("2", { offer: { ...offer, unitCost: "2.50" } })]);
+    const e = editsFromPlan(now, saved, inputs);
+    expect([e["1"]!.was, e["1"]!.cost, e["2"]!.was, e["2"]!.cost]).toEqual(["2.00", undefined, undefined, "1.90"]);
+    expect(planLines(buildOrder(now, e, inputs)).map((l) => [l.itemId, l.unitCost, l.offerRef]).sort()).toEqual([["1", "2.50", offer.ref], ["2", "1.90", undefined]]);
+  });
+
   it("a product deleted since is left out", () => {
     expect(editsFromPlan(data([]), [{ itemId: "9", suggestedQty: 1, approvedQty: 1, belowMoq: false, requestRefs: [] }], inputs)).toEqual({});
+  });
+});
+
+describe("saving over a bad connection", () => {
+  it("an answer that got lost makes no second order", async () => {
+    const stored = new Map<string, { body: string; version: number }>();
+    let lose = true;
+    const send = async (o: { handle: string; version: string | null; body: string }) => {
+      const there = stored.get(o.handle);
+      if ((there ? String(there.version) : null) !== o.version && there?.body !== o.body) {
+        if (o.version) throw new Refused("changed");
+        return send({ ...o, handle: `${o.handle}+` });
+      }
+      const version = there?.body === o.body ? there.version : (there?.version ?? 0) + 1;
+      stored.set(o.handle, { body: o.body, version });
+      if (lose) {
+        lose = false;
+        throw new Error("No answer");
+      }
+      return { handle: o.handle, version: String(version) };
+    };
+    const save = orderSaver(send);
+    await expect(save({ handle: "p", version: null, body: "a" })).rejects.toThrow("No answer");
+    const r = await save({ handle: "p", version: null, body: "b" });
+    expect([...stored]).toEqual([["p", { body: "b", version: 2 }]]);
+    lose = true;
+    await expect(save({ ...r, body: "c" })).rejects.toThrow("No answer");
+    await save({ ...r, body: "d" });
+    expect([...stored]).toEqual([["p", { body: "d", version: 4 }]]);
   });
 });

@@ -1,11 +1,11 @@
 import { useState } from "react";
-import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useFetcher, useLoaderData, useNavigate, useNavigation } from "react-router";
+import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useLoaderData, useNavigate, useNavigation, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { ON_ORDER_DAYS } from "@zei-ops/core";
 import { loadOrders } from "../buildOrder.server";
-import { longJob } from "../longJob.server";
-import { refreshSales, salesRefreshRunning } from "../salesHistory.server";
+import { askOrders } from "../orderApi";
+import { salesRefreshRunning } from "../salesHistory.server";
 import { authenticate } from "../shopify.server";
 import { adminGraphql } from "../zei.server";
 
@@ -14,19 +14,6 @@ import { adminGraphql } from "../zei.server";
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
   return { ...(await loadOrders(session.shop, adminGraphql(admin))), refreshing: salesRefreshRunning(session.shop), now: new Date().toISOString() };
-};
-
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
-  // Held open until done, so the host doesn't stop the app half way.
-  return longJob(async () => {
-    try {
-      const r = await refreshSales(session.shop, adminGraphql(admin));
-      return Response.json({ ok: true, message: `Sales read: ${r.orders.toLocaleString("en-US")} orders, ${r.items.toLocaleString("en-US")} products.` });
-    } catch (e) {
-      return Response.json({ ok: false, message: e instanceof Error ? e.message : String(e) });
-    }
-  });
 };
 
 const day = (d: string) => new Date(`${d.slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
@@ -38,10 +25,26 @@ export default function OrdersPage() {
   const { plans, distributors, sales, refreshing, now } = useLoaderData<typeof loader>();
   const navigate = useNavigate();
   const opening = useNavigation().state !== "idle";
-  const refresh = useFetcher<{ ok: boolean; message: string }>();
+  const revalidator = useRevalidator();
+  const [refreshingNow, setRefreshingNow] = useState(false);
+  const [answer, setAnswer] = useState<{ ok: boolean; message: string } | null>(null);
   const [distributor, setDistributor] = useState("");
-  const reading = refresh.state !== "idle" || refreshing;
+  const reading = refreshingNow || refreshing;
   const span = sales?.firstDay ? Math.round((Date.parse(sales.throughDay) - Date.parse(sales.firstDay)) / DAY_MS) : 0;
+
+  async function refresh() {
+    setRefreshingNow(true);
+    setAnswer(null);
+    try {
+      setAnswer({ ok: true, message: (await askOrders<{ message: string }>({ intent: "refresh-sales" })).message });
+      revalidator.revalidate();
+    } catch (e) {
+      setAnswer({ ok: false, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setRefreshingNow(false);
+    }
+  }
+
   return (
     <s-page heading="Build order">
       <s-section heading="Start an order">
@@ -61,12 +64,12 @@ export default function OrdersPage() {
         </div>
         <div style={{ ...small, marginTop: 12 }}>
           {sales ? `Sales are counted through ${day(sales.throughDay)}${sales.firstDay ? `, going back to ${day(sales.firstDay)}` : ""}.` : "Sales haven't been read yet."}{" "}
-          <s-button variant="tertiary" loading={reading} disabled={reading} onClick={() => refresh.submit({}, { method: "post" })}>
+          <s-button variant="tertiary" loading={reading} disabled={reading} onClick={() => void refresh()}>
             Refresh sales
           </s-button>
           {reading ? " Reading a year of orders. This can take several minutes; keep this page open." : ""}
         </div>
-        {refresh.data ? <s-banner tone={refresh.data.ok ? "success" : "critical"}>{refresh.data.message}</s-banner> : null}
+        {answer ? <s-banner tone={answer.ok ? "success" : "critical"}>{answer.message}</s-banner> : null}
         {sales && span < 330 ? (
           <s-banner tone="warning">Shopify gave only {span} days of sales, so an item that sold earlier in the year won't show under "Bring back?".</s-banner>
         ) : null}

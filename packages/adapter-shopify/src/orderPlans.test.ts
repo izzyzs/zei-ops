@@ -197,8 +197,9 @@ describe("what the list reads", () => {
     const plans: Record<string, string> = { l1: "cancelled", l2: "received", l3: "draft" };
     const graphql: AdminGraphql = async (query, vars: any) => {
       if (query.includes("RequestReferrers")) {
-        const nodes = vars.after ? [{ referencer: { id: "l2", type: "order_plan_line" } }] : [{ referencer: { id: "l1", type: "order_plan_line" } }, { referencer: { id: "l3", type: "order_plan_line" } }, { referencer: {} }];
-        return { node: { referencedBy: { pageInfo: { hasNextPage: !vars.after, endCursor: "2" }, nodes } } };
+        if (vars.ids) return { nodes: [{ id: "a", referencedBy: { pageInfo: { hasNextPage: true, endCursor: "1" }, nodes: [] } }, null] };
+        const nodes = vars.after === "2" ? [{ referencer: { id: "l2", type: "order_plan_line" } }] : [{ referencer: { id: "l1", type: "order_plan_line" } }, { referencer: { id: "l3", type: "order_plan_line" } }, { referencer: {} }];
+        return { node: { referencedBy: { pageInfo: { hasNextPage: vars.after !== "2", endCursor: "2" }, nodes } } };
       }
       return { nodes: vars.ids.map((id: string) => ({ id, fields: [{ key: "variant", value: "gid://shopify/ProductVariant/5" }, { key: "received_qty", value: "3" }], referencedBy: { nodes: [{ referencer: { type: "order_plan", status: { value: plans[id] } } }] } })) };
     };

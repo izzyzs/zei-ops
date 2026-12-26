@@ -1,5 +1,5 @@
 import {
-  arrivedFor, canChangeStatus, cheaperElsewhere, countsForOrdering, coveredRequests, isConfirmed, markReceived, notInCatalog, offerRows, onOrder, planHandle, reopenReceived, salesTotals, todayIn, toMicros,
+  MAX_PLAN_LINES, arrivedFor, canChangeStatus, cheaperElsewhere, countsForOrdering, coveredRequests, isConfirmed, markReceived, notInCatalog, offerRows, onOrder, planHandle, reopenReceived, salesTotals, todayIn, toMicros,
   type ArrivedUnits, type DailySales, type NotInCatalog, type OrderPlan, type PlanLine, type PlanStatus,
 } from "@zei-ops/core";
 import {
@@ -27,9 +27,12 @@ async function store(graphql: AdminGraphql) {
 
 const buyable = (all: DistributorEntry[]) => all.filter((d) => !d.reserved);
 
-/** The sent plans, the received ones that may have taken the same deliveries, and what arrived for them. */
-async function deliveries(shop: string, graphql: AdminGraphql, plans: PlanSummary[], distributors: DistributorEntry[]): Promise<{ plans: OrderPlan[]; arrivals: ArrivedUnits[] }> {
-  const sent = plans.filter((p) => p.status === "sent" && p.sentAt);
+/** A sent plan nobody closed is no longer followed after this many days, so one forgotten plan can't slow every order down. */
+const FOLLOW_DAYS = 120;
+
+/** The sent plans, the received ones that may have taken the same deliveries, and what arrived for them. `always` is a plan to follow whatever its age. */
+async function deliveries(shop: string, graphql: AdminGraphql, plans: PlanSummary[], distributors: DistributorEntry[], always?: string): Promise<{ plans: OrderPlan[]; arrivals: ArrivedUnits[] }> {
+  const sent = plans.filter((p) => p.status === "sent" && p.sentAt && (p.handle === always || Date.now() - Date.parse(p.sentAt) < FOLLOW_DAYS * DAY_MS));
   if (!sent.length) return { plans: [], arrivals: [] };
   const first = Math.min(...sent.map((p) => Date.parse(p.sentAt!)));
   const from = new Set(sent.map((p) => p.distributorHandle));
@@ -73,6 +76,8 @@ export interface BuildOrderView extends BuyData {
   hasOffers: boolean;
   notInCatalog: NotInCatalog[];
   unconfirmed: { text: string; quantity: number; requestedAt: string }[];
+  /** Pack sizes from earlier orders with this distributor, by product. */
+  packs: Record<string, number>;
 }
 
 function buyItem(o: OrderableItem, sales: DailySales | undefined, ctx: { through: string; recentDays: number; today: string; distributor: string; names: Map<string, string>; offers: StoredOffer[]; hasOffers: boolean; lastPack?: number; bought: boolean }): BuyItem {
@@ -97,6 +102,7 @@ function buyItem(o: OrderableItem, sales: DailySales | undefined, ctx: { through
         }
       : {}),
     packSize: own?.offer.packSize ?? ctx.lastPack ?? 1,
+    ...(own?.offer.packSize || ctx.lastPack ? {} : { packUnknown: true }),
     vendorOnly: ctx.hasOffers && !own && !ctx.bought,
     ...(cheaper ? { cheaper: { name: ctx.names.get(cheaper.distributorHandle) ?? cheaper.distributorHandle, unitCost: cheaper.unitCost.amount } } : {}),
   };
@@ -129,32 +135,38 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
   const wanted = requests.filter((r) => countsForOrdering(r) && r.itemId);
   const open = new Map(wanted.map((r) => [r.id, { quantity: r.quantity, requestedAt: r.requestedAt }]));
   const mine = plans.filter((p) => p.distributorHandle === distributor.handle && p.handle !== saved?.handle);
+  const offered = new Set(offers.filter((o) => o.distributorHandle === distributor.handle && o.status === "active").map((o) => o.itemId));
+  const requestedHere = await sales.withVendor([...new Set(wanted.map((r) => r.itemId!))], distributor.name);
+  const inOrder = new Set(saved?.lines.map((l) => l.itemId));
+  // Requests for products this list can show.
+  const relevant = wanted.filter((r) => offered.has(r.itemId!) || requestedHere.has(r.itemId!) || vendorSales.has(r.itemId!) || inOrder.has(r.itemId!));
   const [{ plans: live, arrivals }, receivedLines, recentOrders] = await Promise.all([
     deliveries(shop, graphql, plans, distributors),
-    receivedLinesFor(graphql, wanted.map((r) => r.id)),
-    Promise.all([...mine].sort((a, b) => b.plannedDate.localeCompare(a.plannedDate)).slice(0, 3).map((p) => withLines(graphql, p))),
+    receivedLinesFor(graphql, relevant.map((r) => r.id)),
+    // About a year of orders placed with this distributor.
+    Promise.all(mine.filter((p) => p.status === "sent" || p.status === "received").sort((a, b) => b.plannedDate.localeCompare(a.plannedDate)).slice(0, 26).map((p) => withLines(graphql, p))),
   ]);
   const now = new Date();
   const covered = coveredRequests(live, receivedLines, arrivals, open, now);
   const byItem: Record<string, BuyRequest[]> = {};
-  for (const r of wanted) if (!covered.has(r.id)) (byItem[r.itemId!] ??= []).push({ ref: r.id, quantity: r.quantity, requestedAt: r.requestedAt });
+  for (const r of relevant) if (!covered.has(r.id)) (byItem[r.itemId!] ??= []).push({ ref: r.id, quantity: r.quantity, requestedAt: r.requestedAt });
 
   // Which products to list.
   const offersOf = new Map<string, StoredOffer[]>();
   for (const o of offers) offersOf.set(o.itemId, [...(offersOf.get(o.itemId) ?? []), o]);
-  const offered = new Set(offers.filter((o) => o.distributorHandle === distributor.handle && o.status === "active").map((o) => o.itemId));
   const lastPack = new Map<string, number>();
   const bought = new Set<string>();
   for (const p of [...recentOrders].reverse()) {
     for (const l of p.lines) {
       if (l.packSize) lastPack.set(l.itemId, l.packSize);
-      if (l.approvedQty > 0 && (p.status === "sent" || p.status === "received")) bought.add(l.itemId);
+      if (l.approvedQty > 0) bought.add(l.itemId);
     }
   }
-  const [offeredSales, requestedHere] = await Promise.all([sales.forItems([...offered]), sales.withVendor(Object.keys(byItem), distributor.name)]);
-  const listed = new Set([...vendorSales.keys(), ...offeredSales.keys(), ...Object.keys(byItem).filter((id) => offered.has(id) || requestedHere.has(id)), ...(saved?.lines.map((l) => l.itemId) ?? [])]);
+  const offeredSales = await sales.forItems([...offered]);
+  const listed = new Set([...vendorSales.keys(), ...offeredSales.keys(), ...Object.keys(byItem), ...inOrder]);
   const savedSales = await sales.forItems([...listed].filter((id) => !vendorSales.has(id) && !offeredSales.has(id)));
-  const found = await orderableItems(graphql, location.id, [...listed]);
+  // An archived product isn't suggested, unless a customer asked for it or it is already on this order.
+  const found = (await orderableItems(graphql, location.id, [...listed])).filter((o) => !o.inactive || byItem[o.itemId] || inOrder.has(o.itemId));
 
   const names = new Map(distributors.map((d) => [d.handle, d.name]));
   const through = coverage?.throughDay ?? today;
@@ -177,6 +189,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     requests: byItem,
     notInCatalog: notInCatalog(requests),
     unconfirmed: unconfirmed.map((r) => ({ text: r.freeText ?? "", quantity: r.quantity, requestedAt: r.requestedAt ? dayOf(r.requestedAt) : "" })),
+    packs: Object.fromEntries(lastPack),
   };
 }
 
@@ -188,9 +201,9 @@ function nextHandle(plans: Pick<PlanSummary, "handle">[], distributor: string, d
 }
 
 /** One more product for the order, by scanned code or picked id, from any Vendor. */
-export async function lookUpItems(shop: string, admin: AdminGraphql, ask: { distributor: string; code?: string; itemId?: string; recentDays: number }): Promise<BuyItem[]> {
+export async function lookUpItems(shop: string, admin: AdminGraphql, ask: { distributor: string; code?: string; itemIds?: string[]; recentDays: number }): Promise<BuyItem[]> {
   const graphql = patient(admin);
-  const ids = ask.itemId ? [ask.itemId] : (await findVariantsByCode(graphql, ask.code ?? "")).map((v) => v.itemId);
+  const ids = ask.itemIds ? ask.itemIds.slice(0, MAX_PLAN_LINES) : (await findVariantsByCode(graphql, ask.code ?? "")).map((v) => v.itemId);
   if (!ids.length || ids.some((id) => !/^\d+$/.test(id))) return [];
   const sales = salesFor(shop);
   const [{ today }, location, distributors, coverage, sold] = await Promise.all([store(graphql), receivingLocation(graphql, receivingConfig.location()), listDistributors(graphql), sales.coverage(), sales.forItems(ids)]);
@@ -250,21 +263,27 @@ export async function saveDraft(admin: AdminGraphql, s: SaveOrder): Promise<{ ha
     daysToNextOrder: s.days,
     recentDays: s.recentDays,
     ...(s.budget.trim() ? { budget: s.budget.trim() } : {}),
+    ...(sentAt ? { sentAt } : {}),
     ...(s.notes.trim() ? { notes: s.notes.trim().slice(0, 5000) } : {}),
     lines: s.lines.map(checkLine),
   });
+  let sentAt: string | undefined;
   if (s.version) {
     const current = await loadPlan(graphql, s.handle, distributors);
     if (current && current.status !== "draft") throw new OrderError("This order was sent or closed since you opened it, so it can't be changed here. Open it from the list of orders.");
+    sentAt = current?.sentAt;
   }
-  try {
-    const { handle, version } = await savePlan(graphql, plan(s.handle), distributor, s.version);
-    return { handle, version };
-  } catch (e) {
-    // Someone else started an order with this distributor today and took the number: use the next one.
-    if (!(e instanceof PlanChanged) || s.version) throw e;
-    const { handle, version } = await savePlan(graphql, plan(nextHandle(await listPlans(graphql, distributors), distributor.handle, s.plannedDate)), distributor, null);
-    return { handle, version };
+  const start = Number(s.handle.slice(s.handle.lastIndexOf("-") + 1));
+  if (!Number.isInteger(start) || start < 1) throw new OrderError("Reload the page and try again.");
+  for (let n = start; ; n++) {
+    try {
+      const { handle, version } = await savePlan(graphql, plan(planHandle(distributor.handle, s.plannedDate, n)), distributor, s.version);
+      return { handle, version };
+    } catch (e) {
+      // Someone else started an order with this distributor today and took the number: try the next one.
+      // An earlier save of this very order is found on the way, so a repeat makes no second one.
+      if (!(e instanceof PlanChanged) || s.version || n > start + 50) throw e;
+    }
   }
 }
 
@@ -273,7 +292,8 @@ export interface PurchaseOrder {
   version: string;
   status: PlanStatus;
   plannedDate: string;
-  sentAt?: string;
+  /** When it was sent, or for a draft, when it was sent before. */
+  sentDay?: string;
   notes?: string;
   storeName: string;
   distributor: string;
@@ -288,20 +308,22 @@ export async function loadPurchaseOrder(shop: string, admin: AdminGraphql, handl
   const plan = await loadPlan(graphql, handle, distributors);
   if (!plan) throw new OrderError("That order no longer exists.");
   const ordered = plan.lines.filter((l) => l.approvedQty > 0);
-  const [{ name, today }, location, offers, arrived] = await Promise.all([
+  const [{ name, today, dayOf }, location, offers, arrived] = await Promise.all([
     store(graphql),
     receivingLocation(graphql, receivingConfig.location()),
     loadAllOffers(graphql, distributors),
     arrivedOn(shop, graphql, plan, distributors),
   ]);
   const items = new Map((await orderableItems(graphql, location.id, ordered.map((l) => l.itemId))).map((i) => [i.itemId, i]));
-  const numbers = new Map(offers.filter((o) => o.distributorHandle === plan.distributorHandle && o.vendorItemId).map((o) => [o.itemId, o.vendorItemId!]));
+  // The number on the offer the line was priced from, else on the distributor's current offer.
+  const theirs = offers.filter((o) => o.distributorHandle === plan.distributorHandle && o.vendorItemId);
+  const numberFor = (l: PlanLine) => (theirs.find((o) => o.id === l.offerRef && o.status === "active") ?? offerRows(theirs.filter((o) => o.itemId === l.itemId), today)[0]?.offer)?.vendorItemId;
   return {
     handle,
     version: plan.version,
     status: plan.status,
     plannedDate: plan.plannedDate,
-    ...(plan.sentAt ? { sentAt: plan.sentAt } : {}),
+    ...(plan.sentAt ? { sentDay: dayOf(plan.sentAt) } : {}),
     ...(plan.notes ? { notes: plan.notes } : {}),
     storeName: name,
     distributor: distributors.find((d) => d.handle === plan.distributorHandle)?.name ?? "Unknown distributor",
@@ -311,7 +333,7 @@ export async function loadPurchaseOrder(shop: string, admin: AdminGraphql, handl
         const i = items.get(l.itemId);
         return {
           itemId: l.itemId,
-          itemNumber: numbers.get(l.itemId) ?? i?.sku ?? i?.barcode ?? "",
+          itemNumber: numberFor(l) ?? i?.sku ?? i?.barcode ?? "",
           title: i?.title ?? `Product ${l.itemId} (deleted)`,
           color: i?.color ?? "",
           size: i?.size ?? "",
@@ -328,12 +350,16 @@ export async function loadPurchaseOrder(shop: string, admin: AdminGraphql, handl
 async function arrivedOn(shop: string, graphql: AdminGraphql, plan: StoredPlan, distributors: DistributorEntry[]): Promise<Map<string, number> | null> {
   if (plan.status === "received") return new Map(plan.lines.flatMap((l) => (l.receivedQty !== undefined ? [[l.itemId, l.receivedQty] as const] : [])));
   if (plan.status !== "sent") return null;
-  const { plans, arrivals } = await deliveries(shop, graphql, await listPlans(graphql, distributors), distributors);
+  const { plans, arrivals } = await deliveries(shop, graphql, await listPlans(graphql, distributors), distributors, plan.handle);
   return arrivedFor(plan, plans, arrivals);
 }
 
-/** Moves a saved order to another status. `version` is the one the page showed. */
-export async function changeStatus(shop: string, admin: AdminGraphql, ask: { handle: string; version: string; to: PlanStatus }): Promise<void> {
+/**
+ * Moves a saved order to another status. `version` is the one the page
+ * showed. An order set back to draft remembers when it was sent, and
+ * `keepSentDate` puts that date back, so invoices opened since still count.
+ */
+export async function changeStatus(shop: string, admin: AdminGraphql, ask: { handle: string; version: string; to: PlanStatus; keepSentDate?: boolean }): Promise<void> {
   const graphql = patient(admin);
   const distributors = await listDistributors(graphql);
   const plan = await loadPlan(graphql, ask.handle, distributors);
@@ -346,10 +372,9 @@ export async function changeStatus(shop: string, admin: AdminGraphql, ask: { han
   if (!distributor) throw new OrderError("This order's distributor no longer exists.");
   let next: OrderPlan;
   if (ask.to === "received") {
-    const { plans, arrivals } = await deliveries(shop, graphql, await listPlans(graphql, distributors), distributors);
+    const { plans, arrivals } = await deliveries(shop, graphql, await listPlans(graphql, distributors), distributors, plan.handle);
     next = markReceived(plan, plans, arrivals);
   } else if (plan.status === "received") next = reopenReceived(plan);
-  else if (ask.to === "draft") next = { ...plan, status: "draft", sentAt: undefined };
-  else next = { ...plan, status: ask.to, ...(ask.to === "sent" ? { sentAt: new Date().toISOString() } : {}) };
+  else next = { ...plan, status: ask.to, ...(ask.to === "sent" && !(ask.keepSentDate && plan.sentAt) ? { sentAt: new Date().toISOString() } : {}) };
   await savePlan(graphql, next, distributor, plan.version);
 }

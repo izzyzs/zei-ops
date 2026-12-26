@@ -302,7 +302,7 @@ const ITEMS = `#graphql
       ... on ProductVariant {
         legacyResourceId title sku barcode price
         selectedOptions { name value }
-        product { title }
+        product { title status }
         inventoryItem {
           tracked
           unitCost { amount }
@@ -325,6 +325,8 @@ export interface OrderableItem {
   costPerItem: string | null;
   /** Null when Shopify doesn't track this product's stock at the location. */
   onHand: number | null;
+  /** Set when the product is archived or a draft in Shopify, so it can't be sold. */
+  inactive?: "archived" | "draft";
 }
 
 /** What the screen needs to know about each product. One that no longer exists is left out. */
@@ -348,6 +350,7 @@ export async function orderableItems(graphql: AdminGraphql, locationId: string, 
         price: n.price ?? null,
         costPerItem: n.inventoryItem?.unitCost?.amount ?? null,
         onHand: n.inventoryItem?.tracked && level ? (level.quantities[0]?.quantity ?? 0) : null,
+        ...(n.product?.status === "ARCHIVED" ? { inactive: "archived" as const } : n.product?.status === "DRAFT" ? { inactive: "draft" as const } : {}),
       });
     }
   }
@@ -381,10 +384,13 @@ export async function arrivedSince(graphql: AdminGraphql, distributors: Distribu
     after = page.pageInfo.endCursor;
   }
   const out: ArrivedUnits[] = [];
-  for (const r of receipts) {
-    for (const lot of await receivingRecords(graphql, r.distributor, options).lotsForReceipt(r.handle)) {
-      if (lot.quantityReceived > 0) out.push({ distributorHandle: r.distributor.handle, itemId: lot.itemId, units: lot.quantityReceived, openedAt: r.openedAt });
-    }
+  // Several at a time: a few months of invoices one by one would keep the page waiting.
+  for (let i = 0; i < receipts.length; i += 8) {
+    const batch = receipts.slice(i, i + 8);
+    const lots = await Promise.all(batch.map((r) => receivingRecords(graphql, r.distributor, options).lotsForReceipt(r.handle)));
+    batch.forEach((r, n) => {
+      for (const lot of lots[n]!) if (lot.quantityReceived > 0) out.push({ distributorHandle: r.distributor.handle, itemId: lot.itemId, units: lot.quantityReceived, openedAt: r.openedAt });
+    });
   }
   return out;
 }
@@ -394,6 +400,19 @@ const REFERRERS = `#graphql
     node(id: $id) {
       ... on Metaobject {
         referencedBy(first: 50, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { referencer { ... on Metaobject { id type } } }
+        }
+      }
+    }
+  }`;
+
+const MANY_REFERRERS = `#graphql
+  query ManyRequestReferrers($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Metaobject {
+        id
+        referencedBy(first: 20) {
           pageInfo { hasNextPage endCursor }
           nodes { referencer { ... on Metaobject { id type } } }
         }
@@ -415,12 +434,13 @@ const LINE_PLANS = `#graphql
 /** The lines that link to any of these requests and are on a plan marked received. */
 export async function receivedLinesFor(graphql: AdminGraphql, requestIds: string[]): Promise<PlanLine[]> {
   const lineIds = new Set<string>();
-  for (const id of requestIds) {
-    for (let after: string | null = null; ; ) {
-      const refs: any = (await graphql(REFERRERS, { id, after })).node?.referencedBy;
-      for (const n of refs?.nodes ?? []) if (n.referencer?.type === "order_plan_line") lineIds.add(n.referencer.id);
-      if (!refs?.pageInfo.hasNextPage) break;
-      after = refs.pageInfo.endCursor;
+  const keep = (refs: any) => {
+    for (const n of refs?.nodes ?? []) if (n.referencer?.type === "order_plan_line") lineIds.add(n.referencer.id);
+    return refs?.pageInfo.hasNextPage ? (refs.pageInfo.endCursor as string) : null;
+  };
+  for (let i = 0; i < requestIds.length; i += 25) {
+    for (const n of (await graphql(MANY_REFERRERS, { ids: requestIds.slice(i, i + 25) })).nodes as any[]) {
+      for (let after = keep(n?.referencedBy); after; ) after = keep((await graphql(REFERRERS, { id: n.id, after })).node?.referencedBy);
     }
   }
   const out: PlanLine[] = [];

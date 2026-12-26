@@ -23,6 +23,9 @@ export interface BuyItem {
   offer?: { ref: string; unitCost: string; priceDate: string; old: boolean; vendorItemId?: string; moq?: number };
   costPerItem: string | null;
   packSize: number;
+  /** Nobody has given a pack size yet, so 1 is a guess. */
+  packUnknown?: boolean;
+  inactive?: "archived" | "draft";
   vendorOnly: boolean;
   cheaper?: { name: string; unitCost: string };
 }
@@ -45,6 +48,8 @@ export interface Edit {
   must?: boolean;
   /** Needed now, but not on the order when it was saved. */
   fresh?: boolean;
+  /** What the distributor's price was when the order was saved, when it has changed since. */
+  was?: string;
 }
 export type Edits = Record<string, Edit>;
 
@@ -179,7 +184,7 @@ function priceFields(i: BuyItem, e: Edit): Pick<PlanLine, "unitCost" | "dozenPri
 export function planLines(order: Order): PlanLine[] {
   const rows = Object.values(order.sections).flat();
   return rows
-    .filter((r) => r.line.approved > 0 || r.line.needed > 0 || Object.entries(r.edit).some(([k, v]) => k !== "fresh" && v !== undefined && v !== false))
+    .filter((r) => r.line.approved > 0 || r.line.needed > 0 || Object.entries(r.edit).some(([k, v]) => k !== "fresh" && k !== "was" && v !== undefined && v !== false))
     .map((r) => ({
       itemId: r.item.itemId,
       suggestedQty: r.line.needed,
@@ -210,7 +215,11 @@ export function editsFromPlan(data: BuyData, lines: PlanLine[], inputs: BuyInput
     if (l.mustHave) e.must = true;
     if (l.packSize && l.packSize !== item.packSize) e.pack = l.packSize;
     if (l.dozenPrice) Object.assign(e, { cost: l.dozenPrice, perDozen: true });
-    else if (l.unitCost && toMicros(l.unitCost) !== toMicros(sumMoney([knownCost(item) ?? "0"]))) e.cost = l.unitCost;
+    else if (l.unitCost && toMicros(l.unitCost) !== toMicros(sumMoney([knownCost(item) ?? "0"]))) {
+      // A price that came from their offer follows the offer; one a person typed, or Cost per item, is kept.
+      if (l.offerRef && item.offer) e.was = l.unitCost;
+      else e.cost = l.unitCost;
+    }
     edits[l.itemId] = e;
   }
   const now = buildOrder(data, edits, { ...inputs, budget: "" });

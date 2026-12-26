@@ -1,11 +1,12 @@
 import { useState } from "react";
-import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useFetcher, useLoaderData, useNavigate } from "react-router";
+import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useLoaderData, useNavigate, useRevalidator } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { planLineAmount, sumMoney, type PlanStatus } from "@zei-ops/core";
-import { changeStatus, loadPurchaseOrder } from "../buildOrder.server";
+import { loadPurchaseOrder } from "../buildOrder.server";
+import { askOrders } from "../orderApi";
 import { authenticate } from "../shopify.server";
-import { adminGraphql, assertWritableStore, staffName } from "../zei.server";
+import { adminGraphql, staffName } from "../zei.server";
 
 /** One saved order as a purchase order: print it, download it as Excel, and say when it was sent, arrived or was called off. */
 
@@ -14,19 +15,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   try {
     const po = await loadPurchaseOrder(session.shop, adminGraphql(admin), new URL(request.url).searchParams.get("plan") ?? "");
     return { ok: true as const, po, staff: staffName(session) };
-  } catch (e) {
-    if (e instanceof Response) throw e;
-    return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
-  }
-};
-
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
-  const ask = (await request.json()) as { handle: string; version: string; to: PlanStatus };
-  try {
-    assertWritableStore(session.shop);
-    await changeStatus(session.shop, adminGraphql(admin), ask);
-    return { ok: true as const };
   } catch (e) {
     if (e instanceof Response) throw e;
     return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
@@ -59,7 +47,8 @@ const SAYS: Record<PlanStatus, string> = {
 
 export default function PurchaseOrderPage() {
   const data = useLoaderData<typeof loader>();
-  const step = useFetcher<typeof action>();
+  const revalidator = useRevalidator();
+  const [stepping, setStepping] = useState(false);
   const navigate = useNavigate();
   const [name, setName] = useState(data.ok ? data.staff : "");
   const [id, setId] = useState("");
@@ -76,11 +65,26 @@ export default function PurchaseOrderPage() {
     );
   }
   const { po } = data;
-  const busy = step.state !== "idle";
+  const busy = stepping || revalidator.state !== "idle";
+  // Set back to draft by mistake: the old date can come back, so invoices opened since still count.
+  const again = po.status === "draft" && po.sentDay ? po.sentDay : null;
   const amounts = po.lines.map((l) => planLineAmount({ approvedQty: l.quantity, unitCost: l.unitCost, dozenPrice: l.dozenPrice }));
   const total = sumMoney(amounts.flatMap((a) => (a ? [a] : [])));
   const unknown = amounts.filter((a) => !a).length;
   const showArrived = po.status === "sent" || po.status === "received";
+
+  async function step(to: PlanStatus, keepSentDate = false) {
+    setStepping(true);
+    setProblem(null);
+    try {
+      await askOrders({ intent: "status", handle: po.handle, version: po.version, to, keepSentDate });
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStepping(false);
+      revalidator.revalidate();
+    }
+  }
 
   async function download() {
     setMaking(true);
@@ -112,14 +116,19 @@ export default function PurchaseOrderPage() {
                 All orders
               </s-button>
               {po.status === "draft" ? <s-button onClick={() => navigate(`/app/order?plan=${encodeURIComponent(po.handle)}`)}>Edit</s-button> : null}
+              {again ? (
+                <s-button disabled={busy} onClick={() => void step("sent", true)}>
+                  Sent on {day(again)}, as before
+                </s-button>
+              ) : null}
               {STEPS[po.status].map((s) => (
-                <s-button key={s.to} variant={s.main ? "primary" : "secondary"} disabled={busy} onClick={() => step.submit({ handle: po.handle, version: po.version, to: s.to } as never, { method: "post", encType: "application/json" })}>
-                  {s.label}
+                <s-button key={s.to} variant={s.main ? "primary" : "secondary"} disabled={busy} onClick={() => void step(s.to)}>
+                  {again && s.to === "sent" ? "Mark as sent today" : s.label}
                 </s-button>
               ))}
             </div>
             <s-paragraph>{SAYS[po.status]}</s-paragraph>
-            {step.data && !step.data.ok && !busy ? <s-banner tone="critical">{step.data.error}</s-banner> : null}
+            {problem ? <s-banner tone="critical">{problem}</s-banner> : null}
             <div className="steps" style={{ marginTop: 12 }}>
               <input aria-label="Employee name" placeholder="Employee name" value={name} onChange={(e) => setName(e.target.value)} />
               <input aria-label="I.D." placeholder="I.D." value={id} onChange={(e) => setId(e.target.value)} />
@@ -128,7 +137,6 @@ export default function PurchaseOrderPage() {
                 Download Excel
               </s-button>
             </div>
-            {problem ? <s-banner tone="critical">{problem}</s-banner> : null}
           </div>
           <h2 style={{ textAlign: "center", margin: "8px 0" }}>PURCHASE ORDER LIST</h2>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 32px", marginBottom: 8 }}>

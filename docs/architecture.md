@@ -558,6 +558,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 - Products whose Shopify Vendor is the distributor, at their Cost per item, plus every product the distributor has an active offer for, at the offer's cost. The offer's cost wins when both exist.
 - The last 12 months of sales choose which of these are considered. A product with an open confirmed request is always listed, whatever its sales.
 - An item that has no stock and no sales in the recent window, but sold earlier in the year, goes on a separate **"Bring back?"** list with no quantity filled in, unless a customer has an open confirmed request for it. Then it stays on the main list.
+- A product that is archived or a draft in Shopify is left out, unless a customer asked for it or it is already on the order. Then it is marked.
 - The buyer can add any other product by scan or search.
 - Offers are the main source. Past invoices are loaded as offers before a distributor's first order (see Invoice import), so Vendor and Cost per item only fill in what the invoices don't cover.
 - Once the distributor has active offers, a product known only by its Vendor goes on a **"Check they sell it"** list with no quantity filled in, unless it is requested or the buyer marks it must-have. Vendor alone often names a brand another distributor sells.
@@ -578,11 +579,11 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **Shelf count:** each line has an optional box for what is really on the shelf. It replaces on hand in this plan's calculation only. It never changes Shopify stock; that is still done on Adjust stock or at receiving.
 
-**On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first (a plan past its 30 days comes after the others). What is left stops counting when the plan is marked received or cancelled, or 30 days after it was sent.
+**On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first (a plan past its 30 days comes after the others). What is left stops counting when the plan is marked received or cancelled, or 30 days after it was sent. An order set back to draft remembers its sent date, so it can be marked sent as of that day again. A sent plan nobody closed is not followed at all after 120 days.
 
 **Requests:** a plan line keeps links to the customer requests it covers. Build order never writes to the request itself (P4). A linked request isn't counted again while its units are on order or once they have arrived. If the plan is cancelled or expires, or is marked received without the item, the request counts again. Once the units arrive they are ordinary stock: nothing holds them back for the customer in the next plan. This is accepted, because nobody marks a request as picked up, so a hold would never end.
 
-**Pack size and dozen price:** the pack size comes from the offer, else from the item's latest plan line, else 1, and can be typed on the line. A price can be typed per dozen or per unit; it is stored per unit.
+**Pack size and dozen price:** the pack size comes from the offer, else from the item's latest line on an order placed with this distributor (about the last year of them), else 1, and can be typed on the line. A price can be typed per dozen or per unit; it is stored per unit.
 
 **Budget:** money is given out pack by pack, never above what an item needs, and the total never goes over the budget (P3). Enough for every customer request comes first, then must-haves, then steady sellers (5 or more units per 30 days), fastest first. The rest goes to whichever next pack is expected to earn the most gross profit per dollar, from cost, selling price and daily sales. (This replaces "out of stock first, then lowest cover", which put every out-of-stock item in a tie.) Each item keeps its needed quantity separate from its approved quantity, so the cut is visible. Money left after that goes to needed items with no expected profit, such as one with no selling price. Items with no cost take no budget.
 
@@ -598,7 +599,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 - **Build order** (`/app/orders`): start an order with a distributor, and every saved order with its status. It shows which days the sales cover and can read them again.
 - **The list** (`/app/order`): inputs, a total that stays in view, a box to scan a product to find or add it, search by name, and the lists above. Each line has the quantity with − and + by the pack; price (per unit or dozen), pack size, shelf count and must-have open under it, with a link to Product costs. A quantity someone typed stays until "Undo my quantity" or "Recalculate all quantities". Unsaved work is kept on the device.
-- **Reopening a draft** keeps every saved quantity. An item that is needed now but wasn't on the draft comes in at 0, marked with what it needs.
+- **Reopening a draft** keeps every saved quantity. If the distributor's price changed since, the line uses the new price and says what it was. An item that is needed now but wasn't on the draft comes in at 0, marked with what it needs.
 - **Purchase order** (`/app/purchase-order`): the lines with a quantity, to print or download as an Excel file laid out like the store's own purchase order form. Marked sent, received or cancelled here, and each step can be undone. Marking it sent sends nothing; the file goes to the rep by hand.
 
 **Left out of the first version:** order schedules and reminders, and anything that needs AI invoice reading.

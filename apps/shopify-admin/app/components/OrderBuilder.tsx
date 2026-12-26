@@ -18,8 +18,8 @@ export interface OrderBuilderProps {
   onSave(order: SaveOrder): void;
   onWindow(recentDays: number): void;
   onOpenOrder(handle: string): void;
-  /** Finds products by a scanned or typed code, or by the id of a picked one. */
-  lookUp(ask: { code?: string; itemId?: string }): Promise<BuyItem[]>;
+  /** Finds products by a scanned or typed code, or by their ids. */
+  lookUp(ask: { code?: string; itemIds?: string[] }): Promise<BuyItem[]>;
   /** Shopify's product picker; null when closed without a pick. */
   pick(): Promise<string | null>;
 }
@@ -76,11 +76,15 @@ const CSS = `
 }`;
 
 /** A box for a whole number. Empty means "not set". */
-function NumberBox({ value, onChange, label, min = 0, placeholder }: { value: number | undefined; onChange(v: number | undefined): void; label: string; min?: number; placeholder?: string }) {
+function NumberBox({ value, onChange, label, min = 0, placeholder, empty }: { value: number | undefined; /** What an empty box is reported as by the caller. */ empty?: number; onChange(v: number | undefined): void; label: string; min?: number; placeholder?: string }) {
   const [text, setText] = useState(value === undefined ? "" : String(value));
   const [typing, setTyping] = useState(false);
+  // What this box last reported. A value from anywhere else (the + button, on a
+  // tablet that leaves the box focused) shows at once, even while typing.
+  const told = useRef(value);
   useEffect(() => {
-    if (!typing) setText(value === undefined ? "" : String(value));
+    if (!typing || value !== told.current) setText(value === undefined ? "" : String(value));
+    told.current = value;
   }, [value, typing]);
   const ok = text.trim() === "" || (/^\d{1,6}$/.test(text.trim()) && Number(text) >= min);
   return (
@@ -99,8 +103,10 @@ function NumberBox({ value, onChange, label, min = 0, placeholder }: { value: nu
       onChange={(e) => {
         const t = e.target.value;
         setText(t);
-        if (t.trim() === "") onChange(undefined);
-        else if (/^\d{1,6}$/.test(t.trim()) && Number(t) >= min) onChange(Number(t));
+        const n = t.trim() === "" ? undefined : /^\d{1,6}$/.test(t.trim()) && Number(t) >= min ? Number(t) : null;
+        if (n === null) return;
+        told.current = n ?? empty;
+        onChange(n);
       }}
     />
   );
@@ -138,6 +144,8 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
           {line.belowMoq ? <Flag kind="warn">Below MOQ ({item.offer?.moq})</Flag> : null}
           {line.approved > 0 && line.approved % step ? <Flag kind="warn">Not a full pack of {step}</Flag> : null}
           {!row.cost ? <Flag kind="warn">No cost: not in the total</Flag> : null}
+          {edit.was ? <Flag kind="warn">Their price was {money(edit.was)} when this was saved</Flag> : null}
+          {item.inactive ? <Flag kind="warn">{item.inactive === "archived" ? "Archived in Shopify" : "Draft in Shopify"}</Flag> : null}
           {item.cheaper ? <Flag kind="warn">{money(item.cheaper.unitCost)} at {item.cheaper.name}</Flag> : null}
           {item.offer?.old && !edit.cost ? <Flag kind="warn">Price from {day(item.offer.priceDate)}, over 90 days old</Flag> : null}
           {line.negativeStock ? <Flag kind="warn">Shopify shows {item.onHand}; counted as 0</Flag> : null}
@@ -154,7 +162,7 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
           <button type="button" aria-label={`Less ${item.title}`} disabled={!line.approved} onClick={() => set({ qty: Math.max(0, line.approved - (line.approved % step || step)) })}>
             −
           </button>
-          <NumberBox label={`Quantity of ${item.title}`} value={line.approved} onChange={(qty) => set({ qty: qty ?? 0 })} />
+          <NumberBox label={`Quantity of ${item.title}`} value={line.approved} empty={0} onChange={(qty) => set({ qty: qty ?? 0 })} />
           <button type="button" aria-label={`More ${item.title}`} onClick={() => set({ qty: line.approved + (step - (line.approved % step)) })}>
             +
           </button>
@@ -211,7 +219,7 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
 
 /** Unsaved work kept on this device, by order. */
 function useStash(key: string) {
-  const read = (): { edits: Edits; inputs: BuyInputs; notes: string; added: BuyItem[] } | null => {
+  const read = (): { edits: Edits; inputs: BuyInputs; notes: string; added: string[] } | null => {
     try {
       const t = window.localStorage.getItem(key);
       return t ? JSON.parse(t) : null;
@@ -231,11 +239,14 @@ function useStash(key: string) {
 }
 
 export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpenOrder, lookUp, pick }: OrderBuilderProps) {
-  const [added, setAdded] = useState<BuyItem[]>([]);
+  // Products the buyer added, and what was read about them for the current sales window.
+  const [addedIds, setAddedIds] = useState<string[]>([]);
+  const [read, setRead] = useState<{ days: number; items: BuyItem[] }>({ days: view.recentDays, items: [] });
+  const [readFailed, setReadFailed] = useState(false);
   const data: BuyData = useMemo(() => {
     const have = new Set(view.items.map((i) => i.itemId));
-    return { items: [...view.items, ...added.filter((i) => !have.has(i.itemId))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}) };
-  }, [view, added]);
+    return { items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}) };
+  }, [view, read]);
   const start = useMemo((): { edits: Edits; inputs: BuyInputs; notes: string } => {
     const inputs = { days: view.saved?.daysToNextOrder ?? view.distributor.orderIntervalDays ?? 14, recentDays: view.recentDays, budget: view.saved?.budget ?? "" };
     return { inputs, notes: view.saved?.notes ?? "", edits: view.saved ? editsFromPlan(view, view.saved.lines, inputs) : {} };
@@ -267,7 +278,8 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   useEffect(() => {
     const kept = stash.read();
     if (!kept) return;
-    setAdded(kept.added ?? []);
+    setAddedIds(kept.added ?? []);
+    if (kept.inputs.recentDays !== view.recentDays) onWindow(kept.inputs.recentDays);
     setEdits(kept.edits);
     setDays(kept.inputs.days);
     setBudget(kept.inputs.budget);
@@ -277,9 +289,34 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (dirty) stash.write({ edits, inputs, notes, added });
+    if (dirty) stash.write({ edits, inputs, notes, added: addedIds });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, edits, inputs, notes, added, version]);
+  }, [dirty, edits, inputs, notes, addedIds, version]);
+
+  // What a restored or re-windowed order still needs to read about the added products.
+  const missing = useMemo(() => {
+    const have = new Set([...view.items, ...(read.days === view.recentDays ? read.items : [])].map((i) => i.itemId));
+    return addedIds.filter((id) => !have.has(id));
+  }, [view, read, addedIds]);
+  useEffect(() => {
+    if (!missing.length || readFailed) return;
+    let gone = false;
+    const days = view.recentDays;
+    lookUp({ itemIds: missing }).then(
+      (items) => {
+        if (gone) return;
+        setRead((r) => ({ days, items: [...(r.days === days ? r.items.filter((x) => !items.some((i) => i.itemId === x.itemId)) : []), ...items] }));
+        // One that no longer exists in Shopify can't be ordered.
+        const found = new Set(items.map((i) => i.itemId));
+        setAddedIds((ids) => ids.filter((id) => found.has(id) || !missing.includes(id)));
+      },
+      () => !gone && setReadFailed(true),
+    );
+    return () => {
+      gone = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missing, readFailed]);
   const sent = useRef<unknown[]>([]);
   useEffect(() => {
     if (!saved) return;
@@ -289,6 +326,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     stash.write(null);
     // Something typed while the save was on its way is still unsaved, and is kept under the new version.
     if ([edits, inputs, notes].every((v, i) => v === sent.current[i])) setDirty(false);
+    setEdits((all) => (Object.values(all).some((e) => e.was) ? Object.fromEntries(Object.entries(all).map(([id, { was: _w, ...e }]) => [id, e])) : all));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved]);
 
@@ -307,14 +345,17 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     setDays(start.inputs.days);
     setBudget(start.inputs.budget);
     setNotes(start.notes);
-    setAdded([]);
+    setAddedIds([]);
     setDirty(false);
     setRestored(false);
   }
 
   function show(item: BuyItem) {
     setChoices([]);
-    if (!data.items.some((i) => i.itemId === item.itemId)) setAdded((a) => [...a, item]);
+    if (!data.items.some((i) => i.itemId === item.itemId)) {
+      setRead((r) => ({ days: view.recentDays, items: [...(r.days === view.recentDays ? r.items.filter((i) => i.itemId !== item.itemId) : []), item] }));
+      setAddedIds((ids) => (ids.includes(item.itemId) ? ids : [...ids, item.itemId]));
+    }
     const row = Object.values(order.sections).flat().find((r) => r.item.itemId === item.itemId);
     // Not on the order yet: put it there at 0, for the buyer to set.
     if (!row || (row.line.status !== "order" && row.edit.qty === undefined)) change(item.itemId, { qty: 0 });
@@ -324,8 +365,8 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     window.setTimeout(() => document.getElementById(`item-${item.itemId}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 60);
   }
 
-  async function find(ask: { code?: string; itemId?: string }) {
-    const here = data.items.filter((i) => (ask.itemId ? i.itemId === ask.itemId : [i.barcode, i.sku, i.offer?.vendorItemId].includes(ask.code)));
+  async function find(ask: { code?: string; itemIds?: string[] }) {
+    const here = data.items.filter((i) => (ask.itemIds ? ask.itemIds.includes(i.itemId) : [i.barcode, i.sku, i.offer?.vendorItemId].includes(ask.code)));
     if (here.length === 1) return show(here[0]!);
     if (here.length > 1) return setChoices(here);
     setFinding(true);
@@ -346,6 +387,8 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   function onScan(e: FormEvent) {
     e.preventDefault();
     const c = code.trim();
+    // One at a time: the next code stays in the box until this one is found.
+    if (finding) return;
     setCode("");
     if (c) void find({ code: c });
   }
@@ -353,6 +396,8 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   const badPrice = Object.values(edits).some((e) => e.cost && !isPrice(e.cost));
   const badBudget = budget.trim() !== "" && !isPrice(budget);
   const lines = useMemo(() => planLines(order), [order]);
+  const priceMoved = Object.values(edits).some((e) => e.was);
+  const unsaved = dirty || priceMoved || !version;
   const tooMany = lines.length > 1024;
   function save() {
     sent.current = [edits, inputs, notes];
@@ -395,7 +440,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
       <div className="inputs">
         <label>
           Days until the next order
-          <NumberBox label="Days until the next order" min={0} value={days} onChange={(d) => (setDays(d ?? 0), setDirty(true))} />
+          <NumberBox label="Days until the next order" min={0} value={days} empty={0} onChange={(d) => (setDays(d ?? 0), setDirty(true))} />
         </label>
         <label>
           Budget (optional)
@@ -403,7 +448,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
         </label>
         <label>
           Recent sales, days
-          <WindowBox value={view.recentDays} busy={busy} onWindow={onWindow} />
+          <WindowBox value={view.recentDays} busy={busy} onWindow={(d) => (setDirty(true), setReadFailed(false), onWindow(d))} />
         </label>
         {set ? (
           <button type="button" onClick={() => (setEdits(recalculate(edits)), setDirty(true))}>
@@ -425,17 +470,23 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
         {order.shortOfMinimum ? <span>{money(order.shortOfMinimum)} under their {money(view.orderMinimum)} minimum</span> : null}
         {order.withoutCost ? <span>{count(order.withoutCost, "item")} without a cost, not in the total</span> : null}
         <span className="end">
-          {version && !dirty ? (
+          {!unsaved ? (
             <button type="button" onClick={() => onOpenOrder(handle)}>
               Purchase order
             </button>
           ) : null}
-          <button type="button" className="main" disabled={busy || badPrice || badBudget || tooMany || (!dirty && !!version)} onClick={save}>
-            {busy ? "Working…" : !dirty && version ? "Saved" : "Save draft"}
+          <button type="button" className="main" disabled={busy || badPrice || badBudget || tooMany || missing.length > 0 || !unsaved} onClick={save}>
+            {busy ? "Working…" : unsaved ? "Save draft" : "Saved"}
           </button>
         </span>
       </div>
       {error ? <div className="note bad">{error}</div> : null}
+      {missing.length ? (
+        <div className="note">
+          {readFailed ? "The products you added couldn't be read, so the list isn't complete. " : "Reading the products you added…"}
+          {readFailed ? <button type="button" className="link" onClick={() => setReadFailed(false)}>Try again</button> : null}
+        </div>
+      ) : null}
       {badPrice || badBudget ? <div className="note bad">Type prices like 12.50. The boxes in red need fixing before you can save.</div> : null}
       {tooMany ? <div className="note bad">An order can hold 1,024 products and this one has {lines.length}. Set a budget or a shorter time.</div> : null}
 
@@ -446,7 +497,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
           disabled={finding}
           onClick={async () => {
             const itemId = await pick();
-            if (itemId) void find({ itemId });
+            if (itemId) void find({ itemIds: [itemId] });
           }}
         >
           {finding ? "Looking…" : "Search by name"}
