@@ -2,7 +2,7 @@
  * Build order's rules (architecture.md, "Build order"): what to buy from one
  * distributor, and how much. Fixed rules, no AI: the same inputs always give
  * the same list. It only suggests; a person decides every line. It never
- * changes stock, and MOQ only flags (O5).
+ * changes stock, and MOQ only flags (P1).
  */
 
 import { toMicros } from "./money";
@@ -59,6 +59,11 @@ export interface OrderItem {
   packSize?: number | null;
   moq?: number | null;
   mustHave?: boolean;
+  /**
+   * The product carries this distributor as its Shopify Vendor, but nothing
+   * shows it was ever bought from them, while other products have offers.
+   */
+  vendorOnly?: boolean;
 }
 
 /**
@@ -66,9 +71,10 @@ export interface OrderItem {
  * - enough: the stock covers the period.
  * - your_call: out of stock, but one pack would last too long. No quantity filled in; the buyer decides.
  * - slow: left out, because it barely sells or a pack would last too long.
+ * - vendor_only: known only by its Vendor, so the distributor may not sell it. No quantity filled in.
  * - bring_back: no stock and no recent sales, but it sold earlier in the year. No quantity filled in.
  */
-export type OrderStatus = "order" | "enough" | "your_call" | "slow" | "bring_back";
+export type OrderStatus = "order" | "enough" | "your_call" | "slow" | "vendor_only" | "bring_back";
 
 export interface OrderLine {
   itemId: string;
@@ -76,10 +82,10 @@ export interface OrderLine {
   dailySales: number;
   available: number;
   packSize: number;
-  /** What the rules say is needed, before the budget. */
+  /** What the rules say is needed: the plan line's suggested quantity. The budget never changes it (P3). */
   needed: number;
-  /** What fits the budget; equal to `needed` without one, or when the cost is unknown. */
-  suggested: number;
+  /** Where the approved quantity starts: `needed`, cut to the budget when there is one. A person can change it. */
+  approved: number;
   steady: boolean;
   belowMoq: boolean;
   /** No cost: left out of the total and the budget. */
@@ -122,13 +128,14 @@ function lineFor(i: OrderItem, inputs: OrderInputs, rules: OrderRules): OrderLin
     available,
     packSize,
     needed: 0,
-    suggested: 0,
+    approved: 0,
     steady: recentPace * 30 >= rules.steadyPerMonth - EPS,
     belowMoq: false,
     noCost: i.unitCost === null,
     negativeStock: i.shelfCount == null && (i.onHand ?? 0) < 0,
   };
   const wanted = requested > 0 || !!i.mustHave;
+  if (!wanted && i.vendorOnly) return { ...line, status: "vendor_only" };
   if (!wanted && out && recent === 0) return { ...line, status: year > 0 ? "bring_back" : "slow" };
   const raw = Math.max(0, dailySales * (inputs.daysToNextOrder + rules.bufferDays) - available + requested);
   if (raw <= EPS) return line;
@@ -139,7 +146,7 @@ function lineFor(i: OrderItem, inputs: OrderInputs, rules: OrderRules): OrderLin
     if (!packs) return { ...line, status: out ? "your_call" : "slow" };
   }
   const needed = packs * packSize;
-  return { ...line, status: "order", needed, suggested: needed };
+  return { ...line, status: "order", needed, approved: needed };
 }
 
 /** The units expected to sell out of `stock` when demand averages `mean` (Poisson). */
@@ -182,7 +189,7 @@ export function suggestOrder(items: OrderItem[], inputs: OrderInputs, rules: Ord
   }
   const lines = items.map((i) => lineFor(i, inputs, rules));
   if (inputs.budget !== null && inputs.budget !== undefined) fitBudget(items, lines, inputs, rules);
-  return lines.map((l, n) => ({ ...l, belowMoq: isBelowMoq(l.suggested, items[n]!.moq) }));
+  return lines.map((l, n) => ({ ...l, belowMoq: isBelowMoq(l.approved, items[n]!.moq) }));
 }
 
 function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, rules: OrderRules): void {
@@ -191,14 +198,14 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
   const open = items.flatMap((item, n) => {
     const line = lines[n]!;
     if (!line.needed || item.unitCost === null) return [];
-    line.suggested = 0;
+    line.approved = 0;
     const cost = toMicros(item.unitCost);
     const mean = line.dailySales * days + (item.requested ?? 0);
     const margin = item.price === null ? 0 : Number(toMicros(item.price) - cost);
     /** Expected gross profit per dollar of the next pack. */
     const gain = () => {
       if (cost <= 0n) return Infinity;
-      const stock = line.available + line.suggested;
+      const stock = line.available + line.approved;
       return ((expectedSold(mean, stock + line.packSize) - expectedSold(mean, stock)) * margin) / (Number(cost) * line.packSize);
     };
     return [{ item, line, pack: cost * BigInt(line.packSize), mean, gain }];
@@ -206,8 +213,8 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
   type Open = (typeof open)[number];
   const byId = (a: Open, b: Open) => (a.item.itemId < b.item.itemId ? -1 : 1);
   const buy = (o: Open): boolean => {
-    if (o.line.suggested >= o.line.needed || o.pack > left) return false;
-    o.line.suggested += o.line.packSize;
+    if (o.line.approved >= o.line.needed || o.pack > left) return false;
+    o.line.approved += o.line.packSize;
     left -= o.pack;
     return true;
   };
@@ -215,11 +222,11 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
   for (const o of byGain(open.filter((x) => (x.item.requested ?? 0) > 0))) while (buy(o));
   for (const o of byGain(open.filter((x) => x.item.mustHave))) while (buy(o));
   for (const o of open.filter((x) => x.line.steady).sort((a, b) => b.line.dailySales - a.line.dailySales || byId(a, b)))
-    while (runOutChance(o.mean, o.line.available + o.line.suggested) > rules.steadyRunOutChance && buy(o));
+    while (runOutChance(o.mean, o.line.available + o.line.approved) > rules.steadyRunOutChance && buy(o));
   for (;;) {
     let best: { o: Open; g: number } | null = null;
     for (const o of open) {
-      if (o.line.suggested >= o.line.needed || o.pack > left) continue;
+      if (o.line.approved >= o.line.needed || o.pack > left) continue;
       const g = o.gain();
       if (g > 0 && (!best || g > best.g || (g === best.g && byId(o, best.o) < 0))) best = { o, g };
     }

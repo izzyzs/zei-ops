@@ -535,7 +535,7 @@ The page only reads. It never changes offers, lots, stock or Cost per item. Buil
 
 ## Build order screen
 
-Not built yet. The scope below was agreed on Dec 26, 2026.
+The scope below was agreed on Dec 26, 2026. The rules are built (`packages/core/src/orderPlan.ts`, Dec 26); saving plans and the screen come next.
 
 The screen works on phones, tablets and laptops. It stays inside Admin, so on a phone it opens through the Shopify app or Admin in the browser. It works on one distributor at a time. It suggests quantities and people decide. Nothing is sent to the distributor and no stock changes. The suggestions come from fixed rules, with no AI: the same inputs always give the same list.
 
@@ -555,6 +555,8 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 - An item that has no stock and no sales in the recent window, but sold earlier in the year, goes on a separate **"Bring back?"** list with no quantity filled in, unless a customer has an open confirmed request for it. Then it stays on the main list.
 - The buyer can add any other product by scan or search.
 - Offers are the main source. Past invoices are loaded as offers before a distributor's first order (see Invoice import), so Vendor and Cost per item only fill in what the invoices don't cover.
+- Once the distributor has active offers, a product known only by its Vendor goes on a **"Check they sell it"** list with no quantity filled in, unless it is requested or the buyer marks it must-have. Vendor alone often names a brand another distributor sells.
+- **Left out** (listed apart, no quantity): an item that sold under 1 unit per 30 days recently and under 8 in 12 months, and an item whose smallest pack would make the stock last over 120 days. If the shelf is empty, that second kind shows as **"Your call"** instead.
 - An item with no cost is marked. The buyer can type one for this order. Until then its line is left out of the order total and the budget.
 
 **Per item, the screen calculates**
@@ -564,7 +566,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 | Daily sales | Units sold in the recent window ÷ its days. For an item that is out of stock now, the higher of that and its 12-month daily average, so a stockout doesn't hide demand |
 | Available | On hand + on order, minus the on-order units held for linked customer requests. A negative on-hand counts as 0 and is marked |
 | On order | Units on this item's sent plans that haven't arrived, with the date they were ordered |
-| Needed quantity | Daily sales × (days until the next order + a 7-day buffer) − available, plus open confirmed requests, never below 0, rounded up to the pack size |
+| Needed quantity | Daily sales × (days until the next order + a 7-day buffer) − available, plus open confirmed requests, never below 0, rounded up to the pack size. If the packs would make the stock last over 120 days, fewer packs. Requested and must-have items skip that limit and the "barely sells" rule |
 | Days the stock will last | (Available + the quantity being ordered) ÷ daily sales, after rounding to packs, so a pack that is too big is visible |
 | Cheaper elsewhere | Flag if another active offer for the same variant is at least 5% cheaper, with that distributor's name and cost. Hidden for products with only one offer |
 | Price age | Flag if the offer's `price_date` is older than 90 days |
@@ -577,7 +579,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **Pack size and dozen price:** the pack size comes from the offer, else from the item's latest plan line, else 1, and can be typed on the line. A price can be typed per dozen or per unit; it is stored per unit.
 
-**Budget:** when the needed quantities cost more than the budget, items the buyer marked as must-have and requested items come first. The rest of the money goes where the expected gross profit per dollar is highest, from cost, selling price and daily sales. (This replaces "out of stock first, then lowest cover", which put every out-of-stock item in a tie.) Each item keeps its needed quantity separate from its approved quantity, so the cut is visible.
+**Budget:** money is given out pack by pack, never above what an item needs, and the total never goes over the budget (P3). Requested items come first, then must-haves. Then steady sellers (5 or more units per 30 days), fastest first, until the chance of running out before the next order is 25% or less. The rest goes to whichever next pack is expected to earn the most gross profit per dollar, from cost, selling price and daily sales. (This replaces "out of stock first, then lowest cover", which put every out-of-stock item in a tie.) Each item keeps its needed quantity separate from its approved quantity, so the cut is visible. Items with no cost take no budget.
 
 **Order minimum:** the screen shows the approved total against `order_minimum` and how far short it is.
 
