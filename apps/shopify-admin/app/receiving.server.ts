@@ -54,6 +54,7 @@ export type ReceivingAction =
       id: string;
       itemId: string;
       vendorItemId?: string;
+      offerHandle?: string;
       kind: "count" | "correction";
       quantity: number;
       corrects?: string;
@@ -195,6 +196,7 @@ async function runReceivingAction(ctx: Context, a: ReceivingAction) {
         receiptHandle: ctx.receiptHandle,
         itemId: a.itemId,
         vendorItemId: a.vendorItemId,
+        offerHandle: a.offerHandle,
         countHandle: countHandle(a.id),
         kind: a.kind,
         quantity: a.quantity,

@@ -17,7 +17,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 
 - Shopify app made with Shopify CLI (React Router template, Node 22.12+), embedded in Shopify Admin.
 - Shopify Admin GraphQL API, version 2026-10.
-- Invoice extraction: AI reading is the main reader and will run in the app's own server (not merged yet); the model is set in deployment config, with Haiku as the recommended default (decided Dec 14). If it fails, the app offers Retry or entering the sheet by hand; there is no automatic fallback reader. The Python template reader uses only free tools (PyMuPDF/pdfplumber for PDFs with text, OpenCV for straightening and finding table rules, and the Tesseract command line for scans). It is optional and not deployed: it runs locally as an accuracy check, and its output (.json) can be loaded on the Import invoice screen (hidden from the menu since Dec 18; it still opens at `/app/import`).
+- Invoice extraction: AI reading is the main reader and runs in the app's own server (built Dec 22); the model is set in deployment config, with Haiku as the recommended default (decided Dec 14). If it fails, the app offers Try again or entering the sheet by hand; there is no automatic fallback reader. The Python template reader uses only free tools (PyMuPDF/pdfplumber for PDFs with text, OpenCV for straightening and finding table rules, and the Tesseract command line for scans). It is optional and not deployed: it runs locally as an accuracy check, and its output (.json) can be loaded on the Import invoice screen (hidden from the menu since Dec 18; it still opens at `/app/import`).
 - Hosting: one Fly.io app (the Node app) that stops when idle, plus Postgres for Shopify sessions, the cost ledger, and the request form's catalog search copy and staff list.
 
 ## Code boundaries
@@ -26,8 +26,9 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 - `packages/adapter-shopify`: the only place that uses Shopify field keys, GIDs and Admin API calls.
 - `packages/ledger-postgres`: the cost ledger's database code. No Shopify and no store config in it.
 - `packages/request-form`: the request form's database code and sign-in (link, staff list, phone cookie, catalog search copy). No Shopify and no store config in it.
+- `packages/invoice-reader`: AI invoice reading in the app server (the `Extractor` interface, the Claude reader, the reader config loader). No Shopify and no store config in it.
 - `apps/shopify-admin`: the embedded Admin screens, the request form's page and the job routes.
-- `services/invoice-extract`: the Python invoice extractor. It runs on its own, locally, and is not deployed. All extraction goes through the `Extractor` interface and the `ExtractionResult` JSON Schema; implementations (`VisionModelExtractor`, the main reader, and the optional `TemplateExtractor`) are chosen by config. Nothing outside the service may depend on a specific implementation.
+- `services/invoice-extract`: the Python invoice extractor. It runs on its own, locally, and is not deployed. All extraction goes through the `Extractor` interface and the `ExtractionResult` JSON Schema; implementations (`VisionModelExtractor`, the main reader, in both languages with one prompt, and the optional `TemplateExtractor`) are chosen by config. Nothing outside the service may depend on a specific implementation.
 
 ## Rules
 

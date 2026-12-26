@@ -19,6 +19,7 @@ primary_region = "iad"
   # ZEI_OPS_LOCATION = "<location name>"
   # Quick add's sales channels: names, or "*,-Online Store" for all but one.
   # ZEI_OPS_PUBLICATIONS = "Online Store,Point of Sale"
+  # ZEI_OPS_EXTRACT_CONFIG = "deployment/extract.yaml"
 
 [http_service]
   internal_port = 3000

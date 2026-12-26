@@ -530,6 +530,7 @@ function ProductPanel({ product, lotByItem, countsByLot, onSend, onCancel, keys 
       id: newId(),
       itemId: product.itemId,
       vendorItemId: product.offer?.vendorItemId,
+      offerHandle: product.offer?.handle,
       kind: "count",
       quantity: n,
       cost: c,

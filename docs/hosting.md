@@ -12,6 +12,7 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 
 - Its `fly.toml` (app name, region, non-secret env).
 - A deploy workflow: check out this repo at a chosen ref and run `flyctl deploy --remote-only --config <its fly.toml> --dockerfile Dockerfile`, with a Fly deploy token as a secret.
+- Its reader config (`extract.yaml`, the format in `services/invoice-extract/invoice_extract/config.py`, plus any notes files it names). The deploy workflow copies them into `apps/shopify-admin/deployment/` (git-ignored here) before building, and the deployment sets `ZEI_OPS_EXTRACT_CONFIG=deployment/extract.yaml`. For local runs, set it to the file's path. Unset: AI reading is off and the Import invoice page offers entry by hand.
 - A backups workflow, nightly after the check: `POST /jobs/backup` (the app runs `pg_dump` in custom format and uploads it to the bucket as `db/<date>/<time>.dump`, returning its key, size and SHA-256), then `POST /jobs/export` (every app metaobject as JSON plus a manifest with counts and the last nightly check), committed to a private git repo.
 - A schedule workflow that calls the job routes with the job secret: `POST /jobs/pull` hourly, `POST /jobs/nightly` once a night after the store closes and `POST /jobs/catalog` once a night (the request form's catalog refresh, which can take many minutes), each with `Authorization: Bearer <ZEI_OPS_JOB_SECRET>` and the body `{"shop": "<store>.myshopify.com"}`. A call wakes the stopped app. A job that takes longer than 15 seconds starts its answer with spaces and keeps sending them until it is done, so the host neither closes the quiet connection nor stops the machine; if it then fails, the answer ends with the error and is broken off, so `curl` exits with an error. Call the routes with `--retry-all-errors`, since plain `--retry` doesn't retry a broken-off answer, except `/jobs/nightly`: a second check would report no mismatch over the ones the first had found and booked.
 
@@ -22,6 +23,7 @@ One Fly.io app runs `apps/shopify-admin` and stops when idle. One Postgres datab
 | `DATABASE_URL` | Set by `fly mpg attach`. If it is a pooled (PgBouncer) address, add `?pgbouncer=true` |
 | `DIRECT_DATABASE_URL` | The database's direct (not pooled) address, for migrations on start and the nightly dump. Defaults to `DATABASE_URL`; set it whenever `DATABASE_URL` is pooled |
 | `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET` | The hosted app's Shopify client ID and secret |
+| `ANTHROPIC_API_KEY` | For AI invoice reading. Set a monthly spend limit on its workspace in the Claude Console |
 | `ZEI_OPS_JOB_SECRET` | Shared with the schedule workflow; the job routes refuse every call without it |
 | `ZEI_OPS_HEALTHCHECK_URL` | Dead-man's-switch ping URL (Healthchecks.io style). The nightly check reports success, or `/fail` with a summary. Unset: no report |
 | `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` (and optional `BACKUP_S3_REGION`, default `auto`) | The S3-compatible bucket for database dumps, with a write key. Give the bucket a lifecycle rule that deletes old dumps |

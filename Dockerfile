@@ -12,6 +12,7 @@ COPY packages/core/package.json packages/core/
 COPY packages/adapter-shopify/package.json packages/adapter-shopify/
 COPY packages/ledger-postgres/package.json packages/ledger-postgres/
 COPY packages/request-form/package.json packages/request-form/
+COPY packages/invoice-reader/package.json packages/invoice-reader/
 RUN npm ci --no-audit --no-fund
 COPY apps/shopify-admin apps/shopify-admin
 COPY packages packages

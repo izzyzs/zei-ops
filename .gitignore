@@ -181,3 +181,5 @@ e2e/.env
 e2e/.created/
 
 b.html
+# A deployment puts its reader config here before building (docs/hosting.md)
+apps/shopify-admin/deployment/

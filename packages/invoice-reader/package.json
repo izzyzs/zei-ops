@@ -1,0 +1,12 @@
+{
+  "name": "@zei-ops/invoice-reader",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@zei-ops/core": "0.0.0",
+    "yaml": "^2.9.1"
+  }
+}

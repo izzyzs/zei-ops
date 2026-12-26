@@ -94,7 +94,7 @@ export function offerFromFields(id: string, handle: string, fields: { key: strin
     handle,
     itemId: numericId(f.get("variant") ?? ""),
     distributorHandle: distributors.get(f.get("distributor") ?? "") ?? "",
-    vendorItemId: f.get("vendor_item_id") ?? undefined,
+    vendorItemId: f.get("vendor_item_id") || undefined,
     unitCost: { amount: String(cost.amount), currencyCode: "USD" },
     packSize: f.get("pack_size") ? Number(f.get("pack_size")) : undefined,
     moq: f.get("moq") ? Number(f.get("moq")) : undefined,
@@ -133,7 +133,8 @@ export function offerFields(o: SupplierOffer, distributor: DistributorRecord) {
     { key: "price_date", value: o.priceDate },
     { key: "status", value: o.status },
   ];
-  if (o.vendorItemId) fields.push({ key: "vendor_item_id", value: o.vendorItemId });
+  // Empty clears a code that moved to another product's offer.
+  fields.push({ key: "vendor_item_id", value: o.vendorItemId ?? "" });
   if (o.packSize) fields.push({ key: "pack_size", value: String(o.packSize) });
   if (o.moq) fields.push({ key: "moq", value: String(o.moq) });
   return fields;
