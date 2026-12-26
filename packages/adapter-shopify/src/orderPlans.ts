@@ -1,0 +1,384 @@
+/**
+ * Build order on Shopify: the `order_plan` and `order_plan_line` records, and
+ * what the screen reads to fill its list (prices, stock, what arrived). The
+ * only place that knows the plans' field keys. Every write is an upsert by
+ * handle, and Build order writes nothing but these two record types (P4).
+ */
+
+import { fromMicros, MAX_PLAN_LINES, planLineHandle, toMicros, type ArrivedUnits, type OrderPlan, type PlanLine, type PlanStatus } from "@zei-ops/core";
+import { variantGid, type DistributorRecord } from "./offers";
+import type { AdminGraphql } from "./setup/runSetup";
+
+const numericId = (gid: string) => gid.slice(gid.lastIndexOf("/") + 1);
+const errors = (list: { message: string }[]) => list.map((e) => e.message).join("; ");
+/** A money field keeps cents. */
+const money = (amount: string) => JSON.stringify({ amount: fromMicros(toMicros(amount), 2), currency_code: "USD" });
+const readMoney = (value: string | undefined) => (value ? Number(JSON.parse(value).amount).toFixed(2) : undefined);
+
+type Field = { key: string; value: string };
+type FieldNode = { key: string; value: string | null };
+
+export function planLineFields(l: PlanLine): Field[] {
+  const text = (key: string, value: string | number | boolean | undefined): Field => ({ key, value: value === undefined ? "" : String(value) });
+  // Empty clears what an earlier save of the same draft had.
+  return [
+    { key: "variant", value: variantGid(l.itemId) },
+    text("offer", l.offerRef),
+    text("suggested_qty", l.suggestedQty),
+    text("approved_qty", l.approvedQty),
+    { key: "unit_cost", value: l.unitCost ? money(l.unitCost) : "" },
+    { key: "dozen_price", value: l.dozenPrice ? money(l.dozenPrice) : "" },
+    text("below_moq", l.belowMoq),
+    text("pack_size", l.packSize),
+    text("must_have", l.mustHave ?? false),
+    text("shelf_count", l.shelfCount),
+    { key: "requests", value: l.requestRefs.length ? JSON.stringify(l.requestRefs) : "" },
+    text("received_qty", l.receivedQty),
+  ];
+}
+
+export function planLineFromFields(fields: FieldNode[]): PlanLine {
+  const f = new Map(fields.map((x) => [x.key, x.value ?? undefined]));
+  const int = (key: string) => (f.get(key) ? Number(f.get(key)) : undefined);
+  const line: PlanLine = {
+    itemId: numericId(f.get("variant") ?? ""),
+    suggestedQty: int("suggested_qty") ?? 0,
+    approvedQty: int("approved_qty") ?? 0,
+    belowMoq: f.get("below_moq") === "true",
+    requestRefs: f.get("requests") ? (JSON.parse(f.get("requests")!) as string[]) : [],
+  };
+  if (f.get("offer")) line.offerRef = f.get("offer");
+  if (f.get("unit_cost")) line.unitCost = readMoney(f.get("unit_cost"));
+  if (f.get("dozen_price")) line.dozenPrice = readMoney(f.get("dozen_price"));
+  if (int("pack_size")) line.packSize = int("pack_size");
+  if (f.get("must_have") === "true") line.mustHave = true;
+  if (int("shelf_count") !== undefined) line.shelfCount = int("shelf_count");
+  if (int("received_qty") !== undefined) line.receivedQty = int("received_qty");
+  return line;
+}
+
+export function planFields(p: Omit<OrderPlan, "lines">, distributor: DistributorRecord, lineIds: string[]): Field[] {
+  if (p.distributorHandle !== distributor.handle) throw new Error(`Plan ${p.handle} is not for ${distributor.handle}`);
+  return [
+    { key: "label", value: `${distributor.name} · ${p.plannedDate} · ${p.status}` },
+    { key: "distributor", value: distributor.id },
+    { key: "status", value: p.status },
+    { key: "planned_date", value: p.plannedDate },
+    { key: "days_to_next_order", value: String(p.daysToNextOrder) },
+    { key: "recent_days", value: p.recentDays ? String(p.recentDays) : "" },
+    { key: "sent_at", value: p.sentAt ?? "" },
+    { key: "budget", value: p.budget ? money(p.budget) : "" },
+    { key: "lines", value: JSON.stringify(lineIds) },
+    { key: "notes", value: p.notes ?? "" },
+  ];
+}
+
+/** A plan without its lines, as the list of plans shows it. */
+export interface PlanSummary extends Omit<OrderPlan, "lines"> {
+  id: string;
+  /** Changes with every save, so a page can tell that someone else saved in between. */
+  version: string;
+  lineIds: string[];
+}
+
+export interface StoredPlan extends OrderPlan {
+  id: string;
+  version: string;
+}
+
+function summaryOf(n: any, distributors: Map<string, string>): PlanSummary {
+  const f = new Map((n.fields as FieldNode[]).map((x) => [x.key, x.value ?? undefined]));
+  const out: PlanSummary = {
+    id: n.id,
+    handle: n.handle,
+    version: n.updatedAt,
+    distributorHandle: distributors.get(f.get("distributor") ?? "") ?? "",
+    status: (f.get("status") ?? "draft") as PlanStatus,
+    plannedDate: f.get("planned_date") ?? "",
+    daysToNextOrder: Number(f.get("days_to_next_order") ?? 0),
+    lineIds: f.get("lines") ? (JSON.parse(f.get("lines")!) as string[]) : [],
+  };
+  if (f.get("recent_days")) out.recentDays = Number(f.get("recent_days"));
+  if (f.get("sent_at")) out.sentAt = new Date(f.get("sent_at")!).toISOString();
+  if (f.get("budget")) out.budget = readMoney(f.get("budget"));
+  if (f.get("notes")) out.notes = f.get("notes");
+  return out;
+}
+
+const PLAN = `id handle updatedAt fields { key value }`;
+
+const LIST = `#graphql
+  query OrderPlans($after: String) {
+    metaobjects(type: "order_plan", first: 50, after: $after, sortKey: "updated_at", reverse: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ${PLAN} }
+    }
+  }`;
+
+const byGid = (distributors: DistributorRecord[]) => new Map(distributors.map((d) => [d.id, d.handle]));
+
+/** Saved plans, most recently changed first. */
+export async function listPlans(graphql: AdminGraphql, distributors: DistributorRecord[], limit = 1000): Promise<PlanSummary[]> {
+  const out: PlanSummary[] = [];
+  for (let after: string | null = null; out.length < limit; ) {
+    const page: any = (await graphql(LIST, { after })).metaobjects;
+    out.push(...page.nodes.map((n: any) => summaryOf(n, byGid(distributors))));
+    if (!page.pageInfo.hasNextPage) break;
+    after = page.pageInfo.endCursor;
+  }
+  return out.slice(0, limit);
+}
+
+const LINES = `#graphql
+  query OrderPlanLines($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on Metaobject { id fields { key value } } }
+  }`;
+
+/** Lines by item, in the order given, with their record ids. One deleted in Admin is left out. */
+async function linesById(graphql: AdminGraphql, ids: string[]): Promise<Map<string, { id: string; line: PlanLine }>> {
+  const out = new Map<string, { id: string; line: PlanLine }>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const nodes: any[] = (await graphql(LINES, { ids: ids.slice(i, i + 100) })).nodes;
+    for (const n of nodes) {
+      if (!n?.id) continue;
+      const line = planLineFromFields(n.fields);
+      out.set(line.itemId, { id: n.id, line });
+    }
+  }
+  return out;
+}
+
+export async function withLines(graphql: AdminGraphql, plan: PlanSummary): Promise<StoredPlan> {
+  const { lineIds, ...rest } = plan;
+  return { ...rest, lines: [...(await linesById(graphql, lineIds)).values()].map((x) => x.line) };
+}
+
+const BY_HANDLE = `#graphql
+  query OrderPlanByHandle($handle: String!) {
+    metaobjectByHandle(handle: { type: "order_plan", handle: $handle }) { ${PLAN} }
+  }`;
+
+async function summaryByHandle(graphql: AdminGraphql, handle: string, distributors: DistributorRecord[]): Promise<PlanSummary | null> {
+  const n = (await graphql(BY_HANDLE, { handle })).metaobjectByHandle;
+  return n ? summaryOf(n, byGid(distributors)) : null;
+}
+
+export async function loadPlan(graphql: AdminGraphql, handle: string, distributors: DistributorRecord[]): Promise<StoredPlan | null> {
+  const s = await summaryByHandle(graphql, handle, distributors);
+  return s ? withLines(graphql, s) : null;
+}
+
+const UPSERT_PLAN = `#graphql
+  mutation UpsertOrderPlan($handle: String!, $fields: [MetaobjectFieldInput!]!) {
+    metaobjectUpsert(handle: { type: "order_plan", handle: $handle }, metaobject: { fields: $fields }) {
+      metaobject { id updatedAt }
+      userErrors { field message }
+    }
+  }`;
+
+/** Upserts lines 20 to a call and returns their ids by item. An empty value is sent only to clear one the line already has. */
+async function upsertLines(graphql: AdminGraphql, plan: string, lines: PlanLine[], before: Map<string, { line: PlanLine }>): Promise<Map<string, string>> {
+  const ids = new Map<string, string>();
+  for (let i = 0; i < lines.length; i += 20) {
+    const batch = lines.slice(i, i + 20);
+    const mutation = `#graphql
+      mutation UpsertOrderPlanLines(${batch.map((_, n) => `$h${n}: String!, $f${n}: [MetaobjectFieldInput!]!`).join(", ")}) {
+        ${batch
+          .map((_, n) => `m${n}: metaobjectUpsert(handle: { type: "order_plan_line", handle: $h${n} }, metaobject: { fields: $f${n} }) { metaobject { id } userErrors { field message } }`)
+          .join("\n        ")}
+      }`;
+    const fieldsOf = (l: PlanLine) => {
+      const had = new Set(before.has(l.itemId) ? planLineFields(before.get(l.itemId)!.line).flatMap((f) => (f.value ? [f.key] : [])) : []);
+      return planLineFields(l).filter((f) => f.value || had.has(f.key));
+    };
+    const vars = Object.fromEntries(batch.flatMap((l, n) => [[`h${n}`, planLineHandle(plan, l.itemId)], [`f${n}`, fieldsOf(l)]]));
+    const res = await graphql(mutation, vars);
+    batch.forEach((l, n) => {
+      const r = res[`m${n}`];
+      if (r.userErrors.length) throw new Error(`Order line for product ${l.itemId} not saved: ${errors(r.userErrors)}`);
+      ids.set(l.itemId, r.metaobject.id);
+    });
+  }
+  return ids;
+}
+
+/** Lines taken off a draft. The plan no longer lists them, so one that can't be deleted does no harm. */
+async function deleteLines(graphql: AdminGraphql, ids: string[]): Promise<void> {
+  for (let i = 0; i < ids.length; i += 20) {
+    const batch = ids.slice(i, i + 20);
+    const mutation = `#graphql
+      mutation DeleteOrderPlanLines(${batch.map((_, n) => `$i${n}: ID!`).join(", ")}) {
+        ${batch.map((_, n) => `m${n}: metaobjectDelete(id: $i${n}) { deletedId userErrors { field message } }`).join("\n        ")}
+      }`;
+    await graphql(mutation, Object.fromEntries(batch.map((id, n) => [`i${n}`, id]))).catch((e) => console.error("Order lines not deleted", e));
+  }
+}
+
+/** Someone else saved the plan after this page read it. */
+export class PlanChanged extends Error {
+  constructor() {
+    super("This order was changed somewhere else since you opened it. Open it again to see the latest, then make your change.");
+    this.name = "PlanChanged";
+  }
+}
+
+const same = (a: PlanLine, b: PlanLine) => JSON.stringify(planLineFields(a)) === JSON.stringify(planLineFields(b));
+
+/**
+ * Saves a plan: the lines first, then the plan that lists them, so a save cut
+ * off half way leaves the last complete plan in place and a retry finishes
+ * it. `version` is what the page last read, or null for a plan it is saving
+ * for the first time. A first save whose answer got lost finds its own plan
+ * already there; saving it again changes nothing.
+ */
+export async function savePlan(graphql: AdminGraphql, plan: OrderPlan, distributor: DistributorRecord, version: string | null): Promise<StoredPlan> {
+  if (plan.lines.length > MAX_PLAN_LINES) throw new Error(`An order can hold ${MAX_PLAN_LINES} products. This one has ${plan.lines.length}.`);
+  if (new Set(plan.lines.map((l) => l.itemId)).size !== plan.lines.length) throw new Error("A product is on this order twice.");
+  const found = await summaryByHandle(graphql, plan.handle, [distributor]);
+  if (version ? !found || found.version !== version : found) {
+    const stored = found && (await withLines(graphql, found));
+    if (stored && isSame(stored, plan, distributor)) return stored;
+    throw new PlanChanged();
+  }
+  const before = found ? await linesById(graphql, found.lineIds) : new Map<string, { id: string; line: PlanLine }>();
+  const changed = plan.lines.filter((l) => !before.has(l.itemId) || !same(before.get(l.itemId)!.line, l));
+  const ids = new Map([...before].map(([itemId, b]) => [itemId, b.id]));
+  for (const [itemId, id] of await upsertLines(graphql, plan.handle, changed, before)) ids.set(itemId, id);
+  const all = planFields(plan, distributor, plan.lines.map((l) => ids.get(l.itemId)!));
+  // On a new plan, empty fields are left out; on a saved one they clear the old value.
+  const fields = found ? all : all.filter((f) => f.value);
+  const r: any = (await graphql(UPSERT_PLAN, { handle: plan.handle, fields })).metaobjectUpsert;
+  if (r.userErrors.length) throw new Error(`Order not saved: ${errors(r.userErrors)}`);
+  const kept = new Set(plan.lines.map((l) => l.itemId));
+  await deleteLines(graphql, [...before].flatMap(([itemId, b]) => (kept.has(itemId) ? [] : [b.id])));
+  return { ...plan, id: r.metaobject.id, version: r.metaobject.updatedAt };
+}
+
+const isSame = (a: OrderPlan, b: OrderPlan, d: DistributorRecord) =>
+  a.lines.length === b.lines.length &&
+  a.lines.every((l, i) => l.itemId === b.lines[i]!.itemId && same(l, b.lines[i]!)) &&
+  JSON.stringify(planFields(a, d, [])) === JSON.stringify(planFields(b, d, []));
+
+// ---------------------------------------------------------------- what the list needs
+
+const ITEMS = `#graphql
+  query BuildOrderItems($ids: [ID!]!, $location: ID!) {
+    nodes(ids: $ids) {
+      ... on ProductVariant {
+        legacyResourceId title sku barcode price
+        product { title }
+        inventoryItem {
+          tracked
+          unitCost { amount }
+          inventoryLevel(locationId: $location) { quantities(names: ["on_hand"]) { quantity } }
+        }
+      }
+    }
+  }`;
+
+export interface OrderableItem {
+  itemId: string;
+  title: string;
+  sku?: string;
+  barcode?: string;
+  price: string | null;
+  /** Shopify's "Cost per item". */
+  costPerItem: string | null;
+  /** Null when Shopify doesn't track this product's stock at the location. */
+  onHand: number | null;
+}
+
+/** What the screen needs to know about each product. One that no longer exists is left out. */
+export async function orderableItems(graphql: AdminGraphql, locationId: string, itemIds: string[]): Promise<OrderableItem[]> {
+  const out: OrderableItem[] = [];
+  const unique = [...new Set(itemIds)];
+  for (let i = 0; i < unique.length; i += 100) {
+    const nodes: any[] = (await graphql(ITEMS, { ids: unique.slice(i, i + 100).map(variantGid), location: locationId })).nodes;
+    for (const n of nodes) {
+      if (!n?.legacyResourceId) continue;
+      const level = n.inventoryItem?.inventoryLevel;
+      out.push({
+        itemId: String(n.legacyResourceId),
+        title: [n.product?.title, n.title && n.title !== "Default Title" ? n.title : null].filter(Boolean).join(" · "),
+        ...(n.sku ? { sku: n.sku } : {}),
+        ...(n.barcode ? { barcode: n.barcode } : {}),
+        price: n.price ?? null,
+        costPerItem: n.inventoryItem?.unitCost?.amount ?? null,
+        onHand: n.inventoryItem?.tracked && level ? (level.quantities[0]?.quantity ?? 0) : null,
+      });
+    }
+  }
+  return out;
+}
+
+const RECEIPTS = `#graphql
+  query ReceiptsSince($after: String) {
+    metaobjects(type: "receipt", first: 100, after: $after, sortKey: "updated_at", reverse: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id updatedAt distributor: field(key: "distributor") { value } startedAt: field(key: "started_at") { value } }
+    }
+  }`;
+
+const RECEIPT_LOTS = `#graphql
+  query ReceiptUnits($query: String!, $after: String) {
+    metaobjects(type: "receiving_lot", first: 200, after: $after, query: $query) {
+      pageInfo { hasNextPage endCursor }
+      nodes { variant: field(key: "variant") { value } quantity: field(key: "quantity_received") { value } receipt: field(key: "receipt") { value } }
+    }
+  }`;
+
+/** Units received from these distributors on invoices opened after `since`. */
+export async function arrivedSince(graphql: AdminGraphql, distributors: DistributorRecord[], since: string): Promise<ArrivedUnits[]> {
+  if (!distributors.length) return [];
+  const handles = byGid(distributors);
+  const from = Date.parse(since);
+  const receipts: { id: string; distributorHandle: string; openedAt: string }[] = [];
+  // Newest change first, and an invoice opened after `since` also changed after it.
+  for (let after: string | null = null, more = true; more; ) {
+    const page: any = (await graphql(RECEIPTS, { after })).metaobjects;
+    for (const n of page.nodes) {
+      if (Date.parse(n.updatedAt) < from) more = false;
+      const distributorHandle = handles.get(n.distributor?.value ?? "");
+      const openedAt = n.startedAt?.value;
+      if (distributorHandle && openedAt && Date.parse(openedAt) >= from) receipts.push({ id: n.id, distributorHandle, openedAt });
+    }
+    if (!page.pageInfo.hasNextPage) break;
+    after = page.pageInfo.endCursor;
+  }
+  const out: ArrivedUnits[] = [];
+  for (const r of receipts) {
+    for (let after: string | null = null; ; ) {
+      const page: any = (await graphql(RECEIPT_LOTS, { query: `fields.receipt:"${r.id}"`, after })).metaobjects;
+      for (const n of page.nodes) {
+        const units = Number(n.quantity?.value ?? 0);
+        // Checked here too, in case the store's receipt field isn't filterable yet.
+        if (n.receipt?.value === r.id && n.variant?.value && units > 0) out.push({ distributorHandle: r.distributorHandle, itemId: numericId(n.variant.value), units, openedAt: r.openedAt });
+      }
+      if (!page.pageInfo.hasNextPage) break;
+      after = page.pageInfo.endCursor;
+    }
+  }
+  return out;
+}
+
+const REQUEST_LINES = `#graphql
+  query RequestPlanLines($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Metaobject {
+        id
+        referencedBy(first: 10) { nodes { referencer { ... on Metaobject { type received: field(key: "received_qty") { value } } } } }
+      }
+    }
+  }`;
+
+/** Of these requests, the ones a plan line covered whose units had arrived when the plan was marked received. */
+export async function requestsAlreadyMet(graphql: AdminGraphql, requestIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < requestIds.length; i += 20) {
+    const nodes: any[] = (await graphql(REQUEST_LINES, { ids: requestIds.slice(i, i + 20) })).nodes;
+    for (const n of nodes) {
+      if (n?.referencedBy?.nodes.some((x: any) => x.referencer?.type === "order_plan_line" && Number(x.referencer.received?.value ?? 0) > 0)) out.add(n.id);
+    }
+  }
+  return out;
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sumMoney, toMicros, lineValue } from "./money";
-import { coverDays, suggestOrder, type OrderInputs, type OrderItem, type OrderLine } from "./orderPlan";
+import { addOns, coverDays, suggestOrder, type OrderInputs, type OrderItem, type OrderLine } from "./orderPlan";
 
 const inputs: OrderInputs = { daysToNextOrder: 23, recentDays: 60 }; // 30 days with the buffer
 const item = (over: Partial<OrderItem> = {}): OrderItem => ({
@@ -227,5 +227,36 @@ describe("invariants", () => {
       expect(spent(items, cut) <= toMicros(budget)).toBe(true);
       expect(cut.map((l) => l.needed)).toEqual(suggestOrder(items, inputs).map((l) => l.needed));
     }
+  });
+});
+
+describe("quantities a person set", () => {
+  it("stay as set, keep the needed quantity visible, and are flagged under MOQ", () => {
+    expect(one({ fixedQty: 5, packSize: 12, moq: 24 })).toMatchObject({ needed: 36, approved: 5, belowMoq: true });
+    expect(one({ fixedQty: 0 })).toMatchObject({ needed: 30, approved: 0 });
+    expect(one({ fixedQty: 6, vendorOnly: true })).toMatchObject({ status: "vendor_only", needed: 0, approved: 6 });
+  });
+
+  it("are paid for first, and only they can take the total over the budget", () => {
+    const next = random(11);
+    for (let run = 0; run < 200; run++) {
+      const items = randomItems(next, 25).map((i) => (next() < 0.2 ? { ...i, fixedQty: Math.floor(next() * 30) } : i));
+      const budget = (next() * 800).toFixed(2);
+      const lines = suggestOrder(items, { ...inputs, budget });
+      const fixed = spent(items, lines.map((l, n) => ({ ...l, approved: items[n]!.fixedQty ?? 0 })));
+      const total = spent(items, lines);
+      expect(total <= toMicros(budget) || total === fixed).toBe(true);
+      lines.forEach((l, n) => items[n]!.fixedQty != null && expect(l.approved).toBe(items[n]!.fixedQty));
+    }
+  });
+});
+
+describe("addOns", () => {
+  it("lists unordered sellers with under 30 days of cover, lowest first", () => {
+    const lines = suggestOrder(
+      [item({ itemId: "a", onHand: 29 }), item({ itemId: "b", onHand: 25, fixedQty: 0 }), item({ itemId: "c", onHand: 31 }), item({ itemId: "d", onHand: 5 }), item({ itemId: "e", onHand: 5, vendorOnly: true })],
+      { ...inputs, daysToNextOrder: 7 },
+    );
+    expect(addOns(lines).map((l) => l.itemId)).toEqual(["b", "a"]);
   });
 });

@@ -104,19 +104,22 @@ export function offerFromFields(id: string, handle: string, fields: { key: strin
   };
 }
 
-/** Every offer from one distributor, keyed by handle. */
-export async function loadOffers(graphql: AdminGraphql, distributor: DistributorRecord): Promise<Map<string, StoredOffer>> {
-  const byGid = new Map([[distributor.id, distributor.handle]]);
-  const out = new Map<string, StoredOffer>();
+/** Every offer in the store, from every distributor given. */
+export async function loadAllOffers(graphql: AdminGraphql, distributors: DistributorRecord[]): Promise<StoredOffer[]> {
+  const byGid = new Map(distributors.map((d) => [d.id, d.handle]));
+  const out: StoredOffer[] = [];
   for (let after: string | null = null; ; ) {
     const page: any = (await graphql(OFFERS, { after })).metaobjects;
-    for (const n of page.nodes) {
-      if (!n.handle.startsWith(`${distributor.handle}--`)) continue;
-      out.set(n.handle, offerFromFields(n.id, n.handle, n.fields, byGid));
-    }
+    for (const n of page.nodes) out.push(offerFromFields(n.id, n.handle, n.fields, byGid));
     if (!page.pageInfo.hasNextPage) return out;
     after = page.pageInfo.endCursor;
   }
+}
+
+/** Every offer from one distributor, keyed by handle. */
+export async function loadOffers(graphql: AdminGraphql, distributor: DistributorRecord): Promise<Map<string, StoredOffer>> {
+  const offers = await loadAllOffers(graphql, [distributor]);
+  return new Map(offers.filter((o) => o.handle.startsWith(`${distributor.handle}--`)).map((o) => [o.handle, o]));
 }
 
 export function offerFields(o: SupplierOffer, distributor: DistributorRecord) {

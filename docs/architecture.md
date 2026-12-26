@@ -191,7 +191,8 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 | `status` | single_line_text_field | Yes | Choices: draft, sent, received, cancelled |
 | `planned_date` | date | Yes | |
 | `days_to_next_order` | number_integer | Yes | Input used for the suggestions |
-| `sent_at` | date_time | No | When the plan was marked sent. Its units count as on order from then (added when Build order is built) |
+| `sent_at` | date_time | No | When the plan was marked sent. Its units count as on order from then |
+| `recent_days` | number_integer | No | Min 1. The recent sales window the suggestions used |
 | `budget` | money | No | |
 | `lines` | list.metaobject_reference → order_plan_line | Yes | Up to 1,024 lines |
 | `notes` | multi_line_text_field | No | |
@@ -201,15 +202,17 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
 | `variant` | variant_reference | Yes | |
-| `offer` | metaobject_reference → supplier_offer | No | Empty when the item is listed by its Vendor or added by the buyer. (Still required in the setup script until Build order is built) |
+| `offer` | metaobject_reference → supplier_offer | No | Empty when the item is listed by its Vendor or added by the buyer. |
 | `suggested_qty` | number_integer | Yes | What the screen calculated |
 | `approved_qty` | number_integer | Yes | What management decided; can be 0 |
-| `unit_cost` | money | No | Cost at the time of the plan: what the buyer typed, else the offer's, else Cost per item. Empty when unknown. (Still required in the setup script until Build order is built) |
+| `unit_cost` | money | No | Cost at the time of the plan: what the buyer typed, else the offer's, else Cost per item. Empty when unknown. |
+| `dozen_price` | money | No | Set when the price was typed per dozen, so the purchase order shows it as typed. `unit_cost` then holds a twelfth of it, to the cent |
 | `below_moq` | boolean | Yes | True if the approved quantity is above 0 but under the offer's MOQ |
-| `pack_size` | number_integer | No | Min 1. Pack size used on this line (added when Build order is built) |
-| `must_have` | boolean | No | The buyer's must-have mark, used by the budget rule (added when Build order is built) |
-| `shelf_count` | number_integer | No | Min 0. What the buyer counted on the shelf, for this plan only (added when Build order is built) |
-| `requests` | list.metaobject_reference → customer_request | No | The requests this line covers (added when Build order is built) |
+| `pack_size` | number_integer | No | Min 1. Pack size used on this line |
+| `must_have` | boolean | No | The buyer's must-have mark, used by the budget rule |
+| `shelf_count` | number_integer | No | Min 0. What the buyer counted on the shelf, for this plan only |
+| `requests` | list.metaobject_reference → customer_request | No | The requests this line covers |
+| `received_qty` | number_integer | No | Min 0. Units that had arrived when the plan was marked received. 0 means the item didn't come, so its requests count again |
 
 Order plans never pre-fill receipts. Receiving always starts from the invoice that actually arrived.
 
@@ -535,7 +538,7 @@ The page only reads. It never changes offers, lots, stock or Cost per item. Buil
 
 ## Build order screen
 
-The scope below was agreed on Dec 26, 2026. The rules are built (`packages/core/src/orderPlan.ts`, Dec 26); saving plans and the screen come next.
+The scope below was agreed on Dec 26, 2026. The rules (`packages/core/src/orderPlan.ts`), saved plans, units on order (`savedPlans.ts`) and the sales history are built (Dec 26); the screen comes next.
 
 The screen works on phones, tablets and laptops. It stays inside Admin, so on a phone it opens through the Shopify app or Admin in the browser. It works on one distributor at a time. It suggests quantities and people decide. Nothing is sent to the distributor and no stock changes. The suggestions come from fixed rules, with no AI: the same inputs always give the same list.
 
@@ -573,7 +576,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **Shelf count:** each line has an optional box for what is really on the shelf. It replaces on hand in this plan's calculation only. It never changes Shopify stock; that is still done on Adjust stock or at receiving.
 
-**On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first. What is left stops counting when the plan is marked received or cancelled, or after a set number of days (chosen when this is built).
+**On order:** marking a plan sent puts its units on order. They go down as the item is received from that distributor on receipts opened in the app after the plan was marked sent, oldest plan first. What is left stops counting when the plan is marked received or cancelled, or 30 days after it was sent.
 
 **Requests:** a plan line keeps links to the customer requests it covers. Build order never writes to the request itself (P4). A linked request isn't counted again while its units are on order or once they have arrived. If the plan is cancelled or expires, or is marked received without the item, the request counts again. Once the units arrive they are ordinary stock: nothing holds them back for the customer in the next plan. This is accepted, because nobody marks a request as picked up, so a hold would never end.
 
@@ -592,5 +595,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 **Left out of the first version:** order schedules and reminders, and anything that needs AI invoice reading.
 
 **Sales history:** `read_orders` covers only the last 60 days, so the 12 months need the `read_all_orders` scope. Shopify's documentation says an app made in a merchant's own Dev Dashboard organization, for its own stores, needs no approval for it. That hasn't been tried yet. If it fails, sales totals are loaded once from a saved export and kept up from there.
+
+**How sales are kept:** the app keeps units sold per product per day for the last 12 months in its database (`item_sales`), so the screen doesn't read a year of orders each time it opens. A nightly job (`/jobs/sales`) rebuilds the copy from Shopify with a bulk query. Orders are dated by `processedAt`, which imported orders carry as their real date; cancelled and test orders are left out, and refunded units don't count. The numbers end with the last full day. The screen shows that day and how far back the orders go.
 
 The 7-day buffer, the 5% and the 90-day thresholds are defaults that each deployment can override in config.

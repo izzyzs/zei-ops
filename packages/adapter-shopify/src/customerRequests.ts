@@ -134,18 +134,22 @@ const OPEN = `#graphql
   query OpenCustomerRequests($after: String) {
     metaobjects(type: "customer_request", first: 250, after: $after, query: "fields.status:open") {
       pageInfo { hasNextPage endCursor }
-      nodes { handle fields { key value } }
+      nodes { id handle fields { key value } }
     }
   }`;
 
-/** Open requests, for the nightly close (Q2) and, later, Build order. */
-export async function openRequests(graphql: AdminGraphql): Promise<CustomerRequest[]> {
-  const out: CustomerRequest[] = [];
+export interface StoredRequest extends CustomerRequest {
+  id: string;
+}
+
+/** Open requests, for the nightly close (Q2) and Build order. */
+export async function openRequests(graphql: AdminGraphql): Promise<StoredRequest[]> {
+  const out: StoredRequest[] = [];
   for (let after: string | null = null; ; ) {
     const page: any = (await graphql(OPEN, { after })).metaobjects;
     for (const n of page.nodes) {
       const r = requestFromFields(n.handle, n.fields);
-      if (r) out.push(r);
+      if (r) out.push({ ...r, id: n.id });
     }
     if (!page.pageInfo.hasNextPage) break;
     after = page.pageInfo.endCursor;
