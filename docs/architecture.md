@@ -285,7 +285,7 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 
 Invoice import makes supplier offers from invoices (function A). Function B, receipts read from invoices, was dropped from the first release on Dec 16 when receiving was simplified; it belongs to the long-term invoice-first receiving design. Function A can also fill in costs from old invoices for products that have none.
 
-**Past invoices become offers** (agreed Dec 26, 2026). Recent invoices are loaded through function A, so each distributor's latest known cost exists as an offer before its first order in Build order. Only offers are written: no lots and no stock (O3). Only the newest price is kept for each distributor and product (O2).
+**Past invoices become offers** (agreed Dec 26, 2026). Recent invoices are loaded through function A, so each distributor's latest known cost exists as an offer before its first order in Build order. Only offers are written: no lots and no stock (O3). An offer keeps only its newest price (O2). **To fix before loading:** receiving a product with no item number makes an offer named after the product, and the import only looks for one named after the item number. The import would then add a second, possibly older, offer for the same distributor and product. It must first look for any offer the product already has from that distributor and update that one.
 
 | Function | What it creates | Phase |
 | --- | --- | --- |
@@ -521,7 +521,7 @@ Not built yet. Agreed on Dec 26, 2026.
 
 One page in the app menu, **Product costs**. It answers "what does each distributor charge for this, and what did we pay for the units we have?" Scan a barcode or search, and the page shows for that product:
 
-- **Offers:** each distributor's current offer, with its cost, price date, price source, item number, pack size and MOQ, cheapest first. There is one offer per distributor (O1) and it holds the newest price (O2). Discontinued offers are listed last and marked. A price older than 90 days is marked.
+- **Offers:** each distributor's current offer, with its cost, price date, price source, item number, pack size and MOQ, cheapest first. An offer holds its newest price (O2). If a product has more than one offer from the same distributor (O1 allows one per item number), the page shows the one with the newest price date and lists the others under it. Discontinued offers are listed last and marked. A price older than 90 days is marked.
 - **Lots:** each lot, newest first, with its date, distributor, invoice number, units received, units left and unit cost. Units left come from the cost ledger. Estimated costs (`cost_basis` other than invoice or shopify_cost) are marked. Lots that are used up can be hidden.
 - Shopify's on-hand count, Cost per item and selling price, for reference.
 
