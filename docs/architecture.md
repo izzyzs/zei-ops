@@ -285,6 +285,8 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 
 Invoice import makes supplier offers from invoices (function A). Function B, receipts read from invoices, was dropped from the first release on Dec 16 when receiving was simplified; it belongs to the long-term invoice-first receiving design. Function A can also fill in costs from old invoices for products that have none.
 
+**Past invoices become offers** (agreed Dec 26, 2026). Recent invoices are loaded through function A, so each distributor's latest known cost exists as an offer before its first order in Build order. Only offers are written: no lots and no stock (O3). An offer keeps only its newest price (O2). **To fix before loading:** receiving a product with no item number makes an offer named after the product, and the import only looks for one named after the item number. The import would then add a second, possibly older, offer for the same distributor and product. It must first look for any offer the product already has from that distributor and update that one.
+
 | Function | What it creates | Phase |
 | --- | --- | --- |
 | **A. Offers from invoices** | Supplier offers (cost, vendor item ID, date) for every line it can match | 1 |
@@ -513,6 +515,18 @@ The form needs the `write_files` access scope for photos, and the `products/crea
 - **Sign-in.** Pick a name, enter a PIN of 4 to 8 digits (stored as a salted scrypt hash). Five wrong PINs in a row lock that name for 15 minutes; each try is counted before the PIN is compared, so tries sent at once can't pass the limit. The phone is remembered for 120 days by a cookie signed with a key derived from the app's API secret; it carries the staff id, the link version, the name's sign-in version and the expiry. Switching a name off or giving it a new PIN raises that name's version, and a new QR code raises the link's, so those phones are signed out at once and stay out until someone enters the PIN again.
 - **Catalog copy.** One row per variant: name, variant name, brand, barcode, SKU and a small image, with no cost, price or stock. Products webhooks update one product at a time; each night (the `/jobs/catalog` job) and on Refresh, a bulk export of every variant refreshes the copy and removes rows for products that are gone. An empty export never empties a copy that had rows. Search needs every typed word to appear; an exact barcode or SKU match comes first.
 
+## Product costs page
+
+Not built yet. Agreed on Dec 26, 2026.
+
+One page in the app menu, **Product costs**. It answers "what does each distributor charge for this, and what did we pay for the units we have?" Scan a barcode or search, and the page shows for that product:
+
+- **Offers:** each distributor's current offer, with its cost, price date, price source, item number, pack size and MOQ, cheapest first. An offer holds its newest price (O2). If a product has more than one offer from the same distributor (O1 allows one per item number), the page shows the one with the newest price date and lists the others under it. Discontinued offers are listed last and marked. A price older than 90 days is marked.
+- **Lots:** each lot, newest first, with its date, distributor, invoice number, units received, units left and unit cost. Units left come from the cost ledger. Estimated costs (`cost_basis` other than invoice or shopify_cost) are marked. Lots that are used up can be hidden.
+- Shopify's on-hand count, Cost per item and selling price, for reference.
+
+The page only reads. It never changes offers, lots, stock or Cost per item. Build order can open the same view from any line.
+
 ## Build order screen
 
 Not built yet. The scope below was agreed on Dec 26, 2026.
@@ -534,6 +548,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 - The last 12 months of sales choose which of these are considered. A product with an open confirmed request is always listed, whatever its sales.
 - An item that has no stock and no sales in the recent window, but sold earlier in the year, goes on a separate **"Bring back?"** list with no quantity filled in, unless a customer has an open confirmed request for it. Then it stays on the main list.
 - The buyer can add any other product by scan or search.
+- Offers are the main source. Past invoices are loaded as offers before a distributor's first order (see Invoice import), so Vendor and Cost per item only fill in what the invoices don't cover.
 - An item with no cost is marked. The buyer can type one for this order. Until then its line is left out of the order total and the budget.
 
 **Per item, the screen calculates**
