@@ -46,7 +46,7 @@ hand before.
 | File | Hand test | Checked in Shopify |
 | --- | --- | --- |
 | `receive-open-invoice` | 1 | one open receipt, by the robot; opening it again makes no second one |
-| `receive-count` | 2.1–2.2 | on-hand +6, then +10 in total; one lot of 10; two posted counts; offer cost |
+| `receive-count` | 2.1–2.2 | on-hand +6, then +10 in total; one lot of 10; two posted counts; offer cost; the Product costs page shows the offer and the lot with 10 left |
 | `receive-shelf-fix` | 3, 4 | on-hand set to the shelf count then +delivery; no shelf box the 2nd time; Fix lowers on-hand by the difference, keeps the original count |
 | `receive-quick-add` | 5 | product with one variant, barcode = SKU, tracked, vendor, picked + created tags, stock = count, a lot |
 | `receive-close` | 6, 7 | freight and discount spread by line value; Cost per item = the lot's cost; edits after close logged; Reopen and close again |

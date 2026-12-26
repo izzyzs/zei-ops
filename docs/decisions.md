@@ -2,9 +2,15 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: opening stock built in layers from past invoices
+
+- **At go-live, a product's opening stock becomes one lot per past delivery, working back from the newest invoice until the units on the shelf are covered.** Units the invoices can't explain go in one older lot, marked as an estimate. This replaces the single opening lot per product. Why: the oldest units sell first, so what is on the shelf came from the latest deliveries, and one cost for all of it (or none) makes margins wrong.
+- **Not built yet. It changes invariant R7** ("at most one opening lot per variant"). The rule and its test change in the pull request that builds it: a product's opening lots add up to on-hand at the snapshot, no inventory changes, and a re-run creates nothing new.
+- **Order of work:** the Product costs page, AI invoice reading with past invoices loaded as offers, layered opening stock, then Build order.
+
 ## 2026-12-26: Product costs page, and past invoices as offers
 
-Neither is built yet.
+The page is built; loading past invoices is next.
 
 - **A Product costs page is added to the first release.** It shows, for one product, each distributor's latest offer and every lot with its cost and units left. It only reads. Why: the data is saved already, but in Shopify Admin each offer has to be opened to see its cost, and units left aren't shown there.
 - **Past invoices are loaded as supplier offers,** so Build order runs on offers, with Vendor and Cost per item only filling gaps. Why: without this, offers would start empty and fill only as deliveries arrive.
