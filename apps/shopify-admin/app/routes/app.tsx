@@ -20,6 +20,7 @@ export default function App() {
       <s-app-nav>
         <s-link href="/app">Home</s-link>
         <s-link href="/app/receive">Receive stock</s-link>
+        <s-link href="/app/orders">Build order</s-link>
         <s-link href="/app/adjust">Adjust stock</s-link>
         <s-link href="/app/costs">Product costs</s-link>
         <s-link href="/app/margins">Margins</s-link>

@@ -2,6 +2,14 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: Build order's pages
+
+- **The list recalculates in the browser as the buyer types,** with the same rules in `core`. Why: on a tablet in an aisle, waiting for the server after each tap would make it unusable.
+- **An order changes status on its purchase order page,** not on the list. Why: the person sees exactly what was ordered at the moment they say it was sent.
+- **Reopening a draft never changes a saved quantity.** What is needed now but wasn't saved comes in at 0, marked. Why: people decided those numbers; new needs should be seen, not slipped in.
+- **The Excel purchase order is written by the app without a library,** in the layout of the store's paper form. The employee's name and I.D. are typed when exporting and are not saved.
+- **Unsaved work is kept on the device.** Why: a tablet's browser can drop the page while someone checks a shelf.
+
 ## 2026-12-26: saved order plans and the sales history
 
 - **Units arrive on a plan from any invoice of that distributor opened after the plan was sent,** oldest plan first. A plan marked received keeps the units that had arrived by then on its lines (`received_qty`). Why: receiving always starts from the invoice (order plans never pre-fill it), so matching has to happen behind the scenes, and a stored count says later whether a linked request was met.

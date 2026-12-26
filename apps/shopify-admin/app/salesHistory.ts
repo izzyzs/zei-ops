@@ -66,6 +66,17 @@ export function salesHistory(sql: Sql, shop: string) {
       return out;
     },
 
+    /** Which of these products carry this Vendor, from the app's catalog copy. */
+    async withVendor(itemIds: string[], vendor: string): Promise<Set<string>> {
+      if (!itemIds.length) return new Set();
+      const unique = [...new Set(itemIds)];
+      const rows = await sql.all<{ item_id: string }>(
+        `SELECT item_id FROM catalog_item WHERE shop = ? AND vendor = ? AND item_id IN (${unique.map(() => "?").join(", ")})`,
+        [shop, vendor, ...unique],
+      );
+      return new Set(rows.map((r) => r.item_id));
+    },
+
     /** Sales of every product that carries this Vendor, from the app's catalog copy. */
     async forVendor(vendor: string): Promise<Map<string, DailySales>> {
       return read(
