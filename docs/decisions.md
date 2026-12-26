@@ -2,6 +2,19 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: Build order's scope
+
+Agreed before building. Nothing is built yet; the record definitions change with the build.
+
+- **A year of sales picks the items, and recent sales set the quantity.** An out-of-stock item uses the higher of its recent pace and its yearly average. Items that stopped selling and have no stock go on a separate "Bring back?" list with no quantity. Why: 60 days alone misses items that have been out of stock for longer, and a year alone would reorder items that died.
+- **The app will ask for `read_all_orders` when Build order is built.** Why: `read_orders` covers only 60 days. A saved sales export is the fallback.
+- **The list starts from products whose Vendor is the distributor, at Cost per item, plus the distributor's offers.** The offer and the cost become optional on a plan line; the buyer can type a cost and add any product. Why: few products have an offer until invoices have been received or imported.
+- **Units on sent plans are subtracted,** go down as deliveries arrive, and stop counting after a while. Why: otherwise the next order buys them twice, and a plan never closed would hide a shortage for good.
+- **A plan line links to the customer requests it covers, and the request isn't written.** It counts again if the item doesn't come. Why: requests would otherwise be ordered twice, and P4 stays as it is.
+- **A tight budget goes to must-haves and requested items first, then to the best expected gross profit per dollar.** Why: "out of stock first, then lowest cover" put every out-of-stock item in a tie.
+- **Pack size, dozen price, how long the stock will last, and a shelf count for the plan only** are on each line. Why: distributors sell in packs, and Shopify's count is not always right. The shelf count never changes stock.
+- **Order schedules and AI invoice reading stay out of the first version.** The cheaper-elsewhere flag stays, shown once a product has a second offer.
+
 ## 2026-12-26: a pull request updates the docs it makes stale
 
 - **A PR that changes what is built or decided also updates `docs/`, the diagrams and `CLAUDE.md` in the same PR.** Why: docs updated later, in batches, fell behind without anyone noticing.
