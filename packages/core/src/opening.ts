@@ -21,9 +21,9 @@ export const OPENING_RECEIVED_BY = "Opening stock";
 /** The lot for units no past delivery explains: all of them when the product has no deliveries on record. */
 export const openingLotHandle = (itemId: string) => `opening-${itemId}`;
 
-/** The lot for what is left of one past delivery. */
+/** The lot for what is left of one past delivery. Slugs never hold a double dash, so two deliveries can't share a handle. */
 export const openingLayerHandle = (d: Pick<PastDelivery, "itemId" | "distributorHandle" | "invoiceNumber">) =>
-  `${openingLotHandle(d.itemId)}-${d.distributorHandle}-${pastInvoiceKey(d.invoiceNumber)}`;
+  `${openingLotHandle(d.itemId)}-${d.distributorHandle}--${pastInvoiceKey(d.invoiceNumber)}`;
 
 /** The product an opening lot is for, or null when the handle isn't an opening lot's. */
 export const openingItemId = (handle: string): string | null => /^opening-(\d+)(?:-|$)/.exec(handle)?.[1] ?? null;
@@ -109,17 +109,19 @@ interface Layer {
 const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 
 /**
- * One product's opening stock, newest first. The oldest units sell first, so
- * what is on hand came from the latest deliveries. Whatever they don't cover
- * is older: it goes in one lot dated the day before the oldest delivery used,
- * at that delivery's cost as an estimate. With no deliveries on record it is
- * all one lot at the go-live date, costed as in `openingCost`.
+ * Lots for `units` of one product, newest first. The oldest units sell
+ * first, so what is on hand came from the latest deliveries. Whatever they
+ * don't cover is older: it goes in one lot dated the day before the oldest
+ * delivery used, at that delivery's cost as an estimate. With no deliveries
+ * on record it is all one lot at the go-live date, costed as in
+ * `openingCost`. `written` holds the product's lots a stopped run left: their
+ * deliveries are used up, and they are never changed.
  */
-function layersFor(row: OpeningSnapshotRow, onHand: number, goLiveDate: string): Layer[] {
+function layersFor(row: OpeningSnapshotRow, units: number, goLiveDate: string, written: ReadonlyMap<string, ExistingOpeningLot>): Layer[] {
   const out: Layer[] = [];
-  let left = onHand;
+  let left = units;
   const newestFirst = (row.deliveries ?? [])
-    .filter((d) => d.units > 0 && d.invoiceDate <= goLiveDate)
+    .filter((d) => d.units > 0 && d.invoiceDate <= goLiveDate && !written.has(openingLayerHandle(d)))
     .sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate) || openingLayerHandle(a).localeCompare(openingLayerHandle(b)));
   for (const d of newestFirst) {
     if (left <= 0) break;
@@ -128,11 +130,20 @@ function layersFor(row: OpeningSnapshotRow, onHand: number, goLiveDate: string):
     left -= quantity;
   }
   if (left > 0) {
-    const oldest = out.at(-1);
+    const base = openingLotHandle(row.itemId);
+    const older = written.get(base);
+    if (older) {
+      // The older lot is written already and stock grew since: the extra units go in one beside it, at the same cost.
+      let n = 2;
+      while (written.has(`${base}--${n}`)) n++;
+      out.push({ handle: `${base}--${n}`, quantity: left, cost: older.unitCost, basis: older.costBasis, date: older.dateReceived ?? goLiveDate });
+      return out;
+    }
+    const used = [...out, ...[...written.values()].filter((l) => l.costBasis === "invoice").map((l) => ({ cost: l.unitCost, date: l.dateReceived ?? goLiveDate }))].sort((a, b) => a.date.localeCompare(b.date));
     // Free goods say nothing about what older units cost.
-    const known = usableCost([...out].reverse().find((l) => usableCost(l.cost))?.cost);
+    const known = usableCost(used.find((l) => usableCost(l.cost))?.cost);
     const { cost, basis } = known ? { cost: known, basis: "offer" as const } : openingCost(row);
-    out.push({ handle: openingLotHandle(row.itemId), quantity: left, cost, basis, date: oldest ? dayBefore(oldest.date) : goLiveDate });
+    out.push({ handle: base, quantity: left, cost, basis, date: used[0] ? dayBefore(used[0].date) : goLiveDate });
   }
   return out;
 }
@@ -142,7 +153,11 @@ function layersFor(row: OpeningSnapshotRow, onHand: number, goLiveDate: string):
  * by handle: they are not planned again and only get a resume event (R7).
  * `opened` names the products whose balance the ledger has started: they get
  * nothing new. A product with some lots written but no balance is one a run
- * stopped in the middle of, so its missing units are planned. A product
+ * stopped in the middle of, so its missing units are planned. `counted` is
+ * what the ledger already counts of products not opened yet, read before the
+ * snapshot: units left in received lots, less units sold since the sales
+ * pull started. Opening lots cover the rest, so nothing is counted twice and
+ * a sale made between two runs isn't lost. A product
  * listed twice with the same values is planned once; listed twice
  * with different values, the snapshot is refused.
  */
@@ -152,6 +167,7 @@ export function planOpening(
   at: string,
   existing: ReadonlyMap<string, ExistingOpeningLot> = new Map(),
   opened: ReadonlySet<string> = new Set(),
+  counted: ReadonlyMap<string, number> = new Map(),
 ): OpeningPlan {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(goLiveDate)) throw new Error(`Go-live date must be YYYY-MM-DD: ${goLiveDate}`);
   const summary: OpeningPlan["summary"] = {
@@ -186,12 +202,14 @@ export function planOpening(
       summary.skippedUntracked++;
       continue;
     }
-    if (!Number.isInteger(row.onHand) || row.onHand <= 0) {
-      summary.skippedNoStock++;
-      continue;
-    }
-    summary.withStock++;
     const written = writtenByItem.get(row.itemId) ?? [];
+    const inStock = Number.isInteger(row.onHand) && row.onHand > 0;
+    if (inStock) summary.withStock++;
+    else {
+      summary.skippedNoStock++;
+      // Sold out since a run stopped part way: its lots still have to be completed.
+      if (!written.length || opened.has(row.itemId)) continue;
+    }
     for (const [handle, lot] of written) {
       resumeEvents.push({
         kind: "opening",
@@ -205,18 +223,14 @@ export function planOpening(
         at,
       });
     }
-    let missing = row.onHand - written.reduce((n, [, l]) => n + l.quantityReceived, 0);
-    if (written.length && (opened.has(row.itemId) || missing <= 0)) {
+    const missing = row.onHand - (counted.get(row.itemId) ?? 0) - written.reduce((n, [, l]) => n + l.quantityReceived, 0);
+    if (opened.has(row.itemId) || missing <= 0) {
       summary.alreadyOpened++;
       continue;
     }
     let layered = false;
-    for (const layer of layersFor(row, row.onHand, goLiveDate)) {
-      if (existing.has(layer.handle)) continue;
-      const quantity = Math.min(layer.quantity, missing);
-      if (quantity <= 0) break;
-      missing -= quantity;
-      const { handle, cost, basis, date, delivery } = layer;
+    for (const layer of layersFor(row, missing, goLiveDate, new Map(written))) {
+      const { handle, quantity, cost, basis, date, delivery } = layer;
       const lot: ReceivingLot = {
         handle,
         itemId: row.itemId,

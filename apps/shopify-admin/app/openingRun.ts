@@ -15,7 +15,7 @@
  * No Prisma or Remix here, so the whole run can be tested with fakes.
  */
 
-import { costPerItem, fifoOrder, openingItemId, planOpening, recordEvent, type ExistingOpeningLot, type LedgerRepository, type OpeningPlan, type PastDelivery } from "@zei-ops/core";
+import { costPerItem, fifoOrder, OPENING_STOCK_DISTRIBUTOR, openingItemId, planOpening, recordEvent, type ExistingOpeningLot, type LedgerRepository, type OpeningPlan, type PastDelivery } from "@zei-ops/core";
 import {
   bulkDone,
   bulkFailed,
@@ -92,7 +92,9 @@ export interface OpeningData {
   deliveries?: Record<string, PastDelivery[]>;
   /** Products with opening lots whose ledger balance has started. */
   opened?: string[];
-  /** The distributors past deliveries came from, by handle, read when writing starts. */
+  /** What the ledger counted of products not opened yet, read just before the snapshot (`planOpening`'s `counted`). */
+  counted?: Record<string, number>;
+  /** The distributors planned lots came from, by handle, read before the review. */
   distributors?: Record<string, DistributorRecord>;
   /** Opening lot id by handle: those already in the store, then those written by this run. */
   lotIds: Record<string, string>;
@@ -159,13 +161,13 @@ export function newRun(id: string, shop: string, goLiveDate: string, at: string)
 /** The plan, rebuilt from the frozen snapshot each time: same inputs, same plan. */
 export function planFor(run: OpeningRun, data: OpeningData): OpeningPlan {
   const rows = data.snapshot.map((v) => ({ ...v, newestOfferCost: data.offerCosts[v.itemId] ?? null, deliveries: data.deliveries?.[v.itemId] }));
-  return planOpening(rows, run.goLiveDate, run.snapshotAt ?? run.createdAt, new Map(Object.entries(data.existing)), new Set(data.opened));
+  return planOpening(rows, run.goLiveDate, run.snapshotAt ?? run.createdAt, new Map(Object.entries(data.existing)), new Set(data.opened), new Map(Object.entries(data.counted ?? {})));
 }
 
 /** The planned lots of products whose lots were all written. One lot refused leaves its product for the next run, or its balance would start short. */
-function completeItems(plan: OpeningPlan, data: OpeningData): { items: OpeningPlan["items"]; resumeEvents: OpeningPlan["resumeEvents"] } {
+function completeItems(plan: OpeningPlan, data: OpeningData): { items: OpeningPlan["items"]; resumeEvents: OpeningPlan["resumeEvents"]; short: Set<string> } {
   const short = new Set(plan.items.filter((i) => !data.lotIds[i.lot.handle]).map((i) => i.lot.itemId));
-  return { items: plan.items.filter((i) => !short.has(i.lot.itemId)), resumeEvents: plan.resumeEvents.filter((e) => !short.has(e.itemId)) };
+  return { items: plan.items.filter((i) => !short.has(i.lot.itemId)), resumeEvents: plan.resumeEvents.filter((e) => !short.has(e.itemId)), short };
 }
 
 const NEXT: Partial<Record<OpeningPhase, OpeningPhase>> = {
@@ -205,15 +207,15 @@ export function retryRun(run: OpeningRun): OpeningRun {
 function writeLines(phase: OpeningPhase, run: OpeningRun, data: OpeningData): object[] {
   const plan = planFor(run, data);
   if (phase === "write-lots") return lotUpsertLines(plan.items, run.distributor!, data.distributors);
-  const written = completeItems(plan, data).items;
   if (phase === "lists") {
     const fresh = data.snapshot.map((v) => ({ ...v, lotIds: data.lists[v.itemId] ?? v.lotIds }));
     const dates = new Map<string, string | undefined>([...Object.entries(data.existing).map(([h, l]) => [h, l.dateReceived] as const), ...plan.items.map((i) => [i.lot.handle, i.lot.dateReceived] as const)]);
     return variantListLines(fresh, new Map(Object.entries(data.lotIds)), dates);
   }
   if (phase === "costs") {
+    const { items, short } = completeItems(plan, data);
     const keep = new Set(data.costExisting ?? []);
-    return costLines(written, data.snapshot, new Map(Object.entries(data.existing).filter(([h]) => keep.has(h))));
+    return costLines(items, data.snapshot, new Map(Object.entries(data.existing).filter(([h]) => keep.has(h) && !short.has(openingItemId(h)!))));
   }
   return [];
 }
@@ -226,15 +228,20 @@ const QUERIES: Partial<Record<OpeningPhase, (deps: OpeningDeps) => Promise<strin
   "lists-read": async () => LISTS_QUERY,
 };
 
-/** Of these products, the ones whose opening balance the ledger has started. */
-async function startedInLedger(itemIds: string[], ledger: LedgerRepository): Promise<string[]> {
-  const out: string[] = [];
-  for (let i = 0; i < itemIds.length; i += 20) {
-    const batch = itemIds.slice(i, i + 20);
-    const books = await Promise.all(batch.map((id) => ledger.load(id)));
-    out.push(...batch.filter((_, n) => books[n]?.lots.some((l) => l.opening)));
+/** What the ledger holds before the snapshot: the products already opened, and what it counts of the others. */
+async function ledgerBefore(ledger: LedgerRepository): Promise<{ opened: string[]; counted: Record<string, number> }> {
+  const opened: string[] = [];
+  const counted: Record<string, number> = {};
+  for (const book of await ledger.loadAll()) {
+    if (book.lots.some((l) => l.opening)) {
+      opened.push(book.itemId);
+      continue;
+    }
+    // Units found by the nightly check are stock the opening lots are about to explain, so they don't count here.
+    const units = book.lots.reduce((n, l) => n + l.left, 0) + Math.min(book.unlotted, 0);
+    if (units) counted[book.itemId] = units;
   }
-  return out;
+  return { opened, counted };
 }
 
 /**
@@ -251,18 +258,17 @@ async function stillOnOpeningCost(data: OpeningData, ledger: LedgerRepository): 
     const itemId = openingItemId(handle);
     if (itemId) byItem.set(itemId, [...(byItem.get(itemId) ?? []), handle]);
   }
-  const items = [...byItem];
-  for (let i = 0; i < items.length; i += 20) {
-    const batch = items.slice(i, i + 20);
-    const books = await Promise.all(batch.map(([id]) => ledger.load(id)));
-    batch.forEach(([, handles], n) => {
-      const book = books[n];
-      if (!book?.lots.some((l) => l.opening)) return void out.push(...handles);
-      // L6: the cost the ledger says Shopify should show; write only if it is an opening lot's and not yet written.
-      const want = costPerItem(book);
-      const oldest = fifoOrder(book.lots).find((l) => l.left > 0)?.lotHandle;
-      if (want.write && oldest && handles.includes(oldest) && want.cost === data.existing[oldest]!.unitCost) out.push(oldest);
-    });
+  const books = new Map((await ledger.loadAll()).map((b) => [b.itemId, b]));
+  for (const [itemId, handles] of byItem) {
+    const book = books.get(itemId);
+    if (!book?.lots.some((l) => l.opening)) {
+      out.push(...handles);
+      continue;
+    }
+    // L6: the cost the ledger says Shopify should show; write only if it is an opening lot's and not yet written.
+    const want = costPerItem(book);
+    const oldest = fifoOrder(book.lots).find((l) => l.left > 0)?.lotHandle;
+    if (want.write && oldest && handles.includes(oldest) && want.cost === data.existing[oldest]!.unitCost) out.push(oldest);
   }
   return out;
 }
@@ -291,6 +297,10 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
         // Sales from this moment on reach the ledger through the pull.
         const pull = await deps.startPull(at);
         r = { ...r, snapshotAt: at, pullStartedAt: pull.startedAt };
+        // Read before Shopify's counts: a sale recorded after this is still in neither, or in both.
+        const before = await ledgerBefore(deps.ledger);
+        const job = await startBulkQuery(deps.graphql, await query(deps));
+        return { run: { ...r, job }, data: { ...data, ...before }, dataChanged: true };
       }
       return same({ ...r, job: await startBulkQuery(deps.graphql, await query(deps)) });
     }
@@ -303,11 +313,19 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
     if (phase === "offers") next = { ...data, offerCosts: Object.fromEntries(newestOfferCosts(lines)) };
     if (phase === "lots") {
       const existing = Object.fromEntries(existingOpeningLots(lines));
-      const stocked = new Set(data.snapshot.filter((v) => (v.onHand ?? 0) > 0).map((v) => v.itemId));
+      const halfWritten = new Set(Object.keys(existing).map((h) => openingItemId(h)));
+      const stocked = new Set(data.snapshot.filter((v) => (v.onHand ?? 0) > 0 || halfWritten.has(v.itemId)).map((v) => v.itemId));
       const deliveries: Record<string, PastDelivery[]> = {};
       for (const d of (await deps.pastDeliveries?.()) ?? []) if (stocked.has(d.itemId)) (deliveries[d.itemId] ??= []).push(d);
-      const opened = await startedInLedger([...new Set(Object.keys(existing).map((h) => openingItemId(h)!))], deps.ledger);
-      next = { ...data, existing, deliveries, opened, lotIds: Object.fromEntries(Object.entries(existing).map(([h, l]) => [h, l.id])) };
+      next = { ...data, existing, deliveries, lotIds: Object.fromEntries(Object.entries(existing).map(([h, l]) => [h, l.id])) };
+      // Checked before the go-ahead, while the run can still be stopped.
+      const needed = new Set(planFor(run, next).items.map((i) => i.lot.distributorHandle).filter((h) => h !== OPENING_STOCK_DISTRIBUTOR));
+      if (needed.size) {
+        const distributors = Object.fromEntries((await loadDistributors(deps.graphql)).filter((d) => needed.has(d.handle)).map((d) => [d.handle, d]));
+        const gone = [...needed].filter((h) => !distributors[h]);
+        if (gone.length) throw new Error(`Past invoices name distributors that aren't in the store: ${gone.join(", ")}. Add them on the Distributors page, then retry.`);
+        next = { ...next, distributors };
+      }
     }
     if (phase === "lists-read") next = { ...data, lists: Object.fromEntries(parseLists(lines)) };
     let r = moveOn(run, at);
@@ -320,11 +338,6 @@ async function step(run: OpeningRun, data: OpeningData, deps: OpeningDeps, at: s
   if (mutation) {
     let r = run;
     if (phase === "write-lots" && !r.distributor) r = { ...r, distributor: await ensureOpeningDistributor(deps.graphql) };
-    if (phase === "write-lots" && !data.distributors) {
-      const needed = Object.values(data.deliveries ?? {}).some((d) => d.length);
-      const distributors = needed ? Object.fromEntries((await loadDistributors(deps.graphql)).map((d) => [d.handle, d])) : {};
-      return { run: r, data: { ...data, distributors }, dataChanged: true };
-    }
     if (phase === "costs" && !data.costExisting) return { run: r, data: { ...data, costExisting: await stillOnOpeningCost(data, deps.ledger) }, dataChanged: true };
     const chunks = chunk(writeLines(phase, r, data), deps.chunkSize ?? 10_000);
     if (!r.job) {

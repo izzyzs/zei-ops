@@ -53,6 +53,7 @@ describe("the ledger on SQL gives the same results as core's in-memory ledger", 
       for (const item of await db.knownItems()) {
         expect(await db.load(item), `seed ${seed} item ${item}`).toEqual(await mem.load(item));
       }
+      expect(await db.loadAll()).toEqual((await mem.loadAll()).sort((a, b) => a.itemId.localeCompare(b.itemId)));
       const all = (await db.salesMoves("0000", "9999")).map((m) => m.key).sort();
       expect(all).toEqual(mem.moves.filter((m) => ["sale", "return", "refund"].includes(m.kind)).map((m) => m.key).sort());
 
