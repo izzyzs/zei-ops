@@ -80,6 +80,7 @@ describe("VisionModelExtractor", () => {
     ["an empty file", { data: bytes(""), filename: "a.pdf" }, fake(), /empty/, 0],
     ["a Word file", { data: bytes("PK.."), filename: "a.docx" }, fake(), /isn't a PDF/, 0],
     ["a huge file", { data: Object.assign(new Uint8Array(20 * 1024 * 1024 + 1), pdf.data), filename: "a.pdf" }, fake(), /20 MB/, 0],
+    ["a huge image", { data: Object.assign(new Uint8Array(7_500_001), [0x89, 0x50, 0x4e, 0x47]), filename: "a.png" }, fake(), /7\.5 MB/, 0],
     ["a cut-off answer", pdf, fake(READING, "max_tokens"), /too long/, 0.003],
     ["a refusal", pdf, fake(READING, "refusal"), /declined/, 0.003],
     ["a schema failure", pdf, fake("", "schema_enforcement_failed"), /stopped before/, 0.003],

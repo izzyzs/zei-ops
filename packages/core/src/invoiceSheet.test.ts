@@ -74,6 +74,11 @@ describe("correcting a reading", () => {
     expect(plan.writes[0]!.unitCost.amount).toBe("0.85");
   });
 
+  it("O5: a line nobody changed keeps the reader's doubt", () => {
+    const r = result(sheetFrom(reading));
+    expect(r.lines[0]!.confidence).toBe(0.6);
+  });
+
   it("a pack misread from the description is fixed by clearing the pack size", () => {
     const sheet = sheetFrom(reading);
     sheet.rows[0]!.packSize = "";

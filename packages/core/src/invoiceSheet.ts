@@ -18,7 +18,13 @@ export interface SheetRow {
   price: string;
   /** Empty: quantity × price. */
   amount: string;
+  /** For a line a reader read: its fields then, and how sure it was. An unchanged line keeps its doubt (O5). */
+  asRead?: { fields: string; confidence: number };
 }
+
+export type SheetField = Exclude<keyof SheetRow, "asRead">;
+const FIELDS: SheetField[] = ["code", "barcode", "description", "quantity", "packSize", "price", "amount"];
+const fieldsOf = (r: SheetRow) => JSON.stringify(FIELDS.map((f) => r[f].trim()));
 
 export interface InvoiceSheet {
   invoiceNumber: string;
@@ -53,20 +59,23 @@ export function sheetFrom(invoice: InvoiceResult): InvoiceSheet {
     freight: h.freight ?? "",
     adjustments: invoice.adjustments.length ? sumMoney(invoice.adjustments.map((a) => a.amount ?? "0")) : "",
     total: h.invoice_total ?? "",
-    rows: invoice.lines.map((l) => ({
-      code: l.vendor_item_id ?? "",
-      barcode: l.barcode ?? "",
-      description: l.description ?? "",
-      quantity: l.quantity == null ? "" : String(l.quantity),
-      packSize: l.pack_size && l.pack_size > 1 ? String(l.pack_size) : "",
-      price: l.unit_cost ?? "",
-      amount: l.line_total ?? "",
-    })),
+    rows: invoice.lines.map((l) => {
+      const row: SheetRow = {
+        code: l.vendor_item_id ?? "",
+        barcode: l.barcode ?? "",
+        description: l.description ?? "",
+        quantity: l.quantity == null ? "" : String(l.quantity),
+        packSize: l.pack_size && l.pack_size > 1 ? String(l.pack_size) : "",
+        price: l.unit_cost ?? "",
+        amount: l.line_total ?? "",
+      };
+      return { ...row, asRead: { fields: fieldsOf(row), confidence: l.confidence } };
+    }),
   };
 }
 
 const HAND: ExtractionSource = { page: 1, bbox: [0, 0, 1, 1] };
-const isBlank = (r: SheetRow) => Object.values(r).every((v) => !v.trim());
+const isBlank = (r: SheetRow) => FIELDS.every((f) => !r[f].trim());
 
 /** An amount as typed ("$1,234.5") in the schema's form ("1234.50"), or null when it isn't one. */
 function typedMoney(value: string, places?: number): string | null {
@@ -121,7 +130,7 @@ export function sheetToResult(sheet: InvoiceSheet, distributorName: string): { r
         pack_size: count(r.packSize, `${where} pack size`, 1) ?? 1,
         unit_cost: price,
         line_total: typed ?? (quantity != null && price != null ? lineValue(quantity, price) : null),
-        confidence: 1,
+        confidence: r.asRead?.fields === fieldsOf(r) ? r.asRead.confidence : 1,
         source: HAND,
       },
     ];

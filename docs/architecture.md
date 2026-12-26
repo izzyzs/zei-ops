@@ -301,7 +301,7 @@ No import creates lots. Lots come only from receiving and from the one-time open
 **Function A, step by step**
 
 1. **Read the invoice.** AI reading is the main reader (decided Dec 14): the app sends the invoice to a Claude model (Haiku by default, set in deployment config) and gets back the sheet format below.
-   - The read runs in the background in the app server (`packages/invoice-reader`), its status and result are saved in the app's database (`InvoiceRead`, kept 30 days; the file is not kept), and the page asks how it is going every two seconds. Files are PDF, PNG or JPEG, up to 20 MB.
+   - The read runs in the background in the app server (`packages/invoice-reader`), its status and result are saved in the app's database (`InvoiceRead`, kept 30 days; the file is not kept), and the page asks how it is going every two seconds. Files are PDF (up to 20 MB), PNG or JPEG (up to 7.5 MB).
    - If AI reading fails, the screen shows the error and offers Try again or entering the sheet by hand. There is no automatic fallback reader for now.
    - **Correct the lines** opens the same by-hand sheet filled in with what was read, so a misread price or pack size can be fixed before matching.
    - Optionally, a deployment can run the Python template reader locally and load its `.json` output. It uses only free tools: PyMuPDF or pdfplumber for PDFs with text, OpenCV and Tesseract for scans, and a small template per distributor that maps that distributor's columns to the sheet. It reads only distributors someone has written a template for.

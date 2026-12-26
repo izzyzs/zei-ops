@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { emptyRow, sheetToResult, type ExtractionResult, type InvoiceSheet, type SheetRow } from "@zei-ops/core";
+import { emptyRow, sheetToResult, type ExtractionResult, type InvoiceSheet, type SheetField } from "@zei-ops/core";
 
 /**
  * The invoice sheet by hand: typed from the paper when AI reading fails, or a
@@ -7,7 +7,7 @@ import { emptyRow, sheetToResult, type ExtractionResult, type InvoiceSheet, type
  * to the same line review as a reading.
  */
 
-const COLUMNS: { key: keyof SheetRow; label: string; width: number; numeric?: boolean; hint?: string }[] = [
+const COLUMNS: { key: SheetField; label: string; width: number; numeric?: boolean; hint?: string }[] = [
   { key: "code", label: "Item code", width: 110 },
   { key: "barcode", label: "Barcode", width: 130 },
   { key: "description", label: "Description", width: 260 },
@@ -38,7 +38,7 @@ export function SheetEditor({ initial, distributorName, busy, onDone, onCancel }
   const [sheet, setSheet] = useState(initial);
   const [problems, setProblems] = useState<string[]>([]);
 
-  const setRow = (index: number, key: keyof SheetRow, value: string) =>
+  const setRow = (index: number, key: SheetField, value: string) =>
     setSheet((s) => ({ ...s, rows: s.rows.map((r, i) => (i === index ? { ...r, [key]: value } : r)) }));
 
   function done() {

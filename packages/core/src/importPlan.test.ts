@@ -108,6 +108,30 @@ describe("planImport", () => {
     expect(p.writes[0]).toMatchObject({ handle: "acme-wholesale--aw101", vendorItemId: "AW101" });
   });
 
+  it("O1: two codes for one product on one invoice both keep their price, and a repeated line is seen", () => {
+    const inv = invoice();
+    inv.lines.push({ ...inv.lines[0]!, vendor_item_id: "AW102", unit_cost: "1.40" }, { ...inv.lines[0]! });
+    const p = plan({ invoice: inv, decisions: [...all, { lineIndex: 3, itemId: "101" }, { lineIndex: 4, itemId: "101" }], existing: asMap([received()]) });
+    expect(p.outcomes).toEqual(["write", "write", "write", "write", "duplicate"]);
+    expect(p.writes.filter((w) => w.itemId === "101").map((w) => [w.handle, w.vendorItemId])).toEqual([
+      ["acme-wholesale--v101", "AW101"],
+      ["acme-wholesale--aw102", "AW102"],
+    ]);
+  });
+
+  it("O1: a code picked for another product is taken off the first product's offer", () => {
+    const first = received({ vendorItemId: "AW101" });
+    const p = plan({ existing: asMap([first]), decisions: [{ lineIndex: 0, itemId: "999" }, ...all.slice(1)] });
+    expect(p.writes.filter((w) => w.vendorItemId === "AW101").map((w) => w.itemId)).toEqual(["999"]);
+    expect(p.writes.find((w) => w.itemId === "101")).toEqual({ ...first, vendorItemId: undefined });
+  });
+
+  it("O5: a charge whose amount couldn't be read doesn't stop the review", () => {
+    const inv = invoice({ adjustments: [{ description: "Handling", amount: null }], checks: { total_matches: false } });
+    expect(reviewInvoice(inv, D, [], [])).toHaveLength(3);
+    expect(plan({ invoice: inv }).writes).toEqual([]);
+  });
+
   it("O1: a different item code for the same product stays a separate offer", () => {
     const p = plan({ existing: asMap([received({ handle: "acme-wholesale--aw100", vendorItemId: "AW100" })]) });
     expect(p.writes[0]).toMatchObject({ handle: "acme-wholesale--aw101", vendorItemId: "AW101" });

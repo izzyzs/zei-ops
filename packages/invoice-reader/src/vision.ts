@@ -146,6 +146,8 @@ export function fileType(data: Uint8Array): "application/pdf" | ImageType | null
 
 /** The API takes 32 MB a request, and a file grows by a third on the way. */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** The API takes 10 MB an image, counted after that growth. */
+export const MAX_IMAGE_BYTES = 7_500_000;
 const TIME_LIMIT_MS = 6 * 60_000;
 
 function content(document: InvoiceDocument): Anthropic.ContentBlockParam {
@@ -153,6 +155,7 @@ function content(document: InvoiceDocument): Anthropic.ContentBlockParam {
   if (document.data.length > MAX_FILE_BYTES) throw new ReadError("The file is over 20 MB. Scan it at a lower resolution or split it.");
   const type = fileType(document.data);
   if (!type) throw new ReadError("This isn't a PDF, PNG or JPEG file.");
+  if (type !== "application/pdf" && document.data.length > MAX_IMAGE_BYTES) throw new ReadError("The image is over 7.5 MB. Save it as a PDF or at a lower resolution.");
   const { buffer, byteOffset, byteLength } = document.data;
   const data = Buffer.from(buffer, byteOffset, byteLength).toString("base64");
   return type === "application/pdf"

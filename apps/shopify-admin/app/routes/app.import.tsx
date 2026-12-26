@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ActionFunctionArgs, ClientActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import {
@@ -92,6 +92,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 };
 
+/** A progress check that didn't get through (a dropped connection, a restarting host) is tried again, not shown as a broken page. */
+export const clientAction = async ({ request, serverAction }: ClientActionFunctionArgs) => {
+  const form = request.headers.get("content-type")?.startsWith("multipart/") ? null : await request.clone().formData();
+  try {
+    return await serverAction<typeof action>();
+  } catch (e) {
+    if (form?.get("intent") !== "progress" || e instanceof Response) throw e;
+    return { intent: "progress", readId: String(form.get("readId")), unreachable: true };
+  }
+};
+
+/** About a minute of failed progress checks. */
+const MAX_MISSES = 30;
+
 const OUTCOME_LABEL: Record<LineOutcome, string> = {
   write: "saved",
   unchanged: "already up to date",
@@ -115,6 +129,7 @@ export default function ImportInvoice() {
   const [file, setFile] = useState<File | null>(null);
   const [fileText, setFileText] = useState("");
   const [readId, setReadId] = useState<string | null>(null);
+  const misses = useRef(0);
   const [readError, setReadError] = useState<string | null>(null);
   /** The invoice the last save was for, so its result doesn't show on the next one. */
   const [savedText, setSavedText] = useState("");
@@ -133,6 +148,7 @@ export default function ImportInvoice() {
     if (!data) return;
     const initial: Record<number, string> = {};
     for (const r of data.rows ?? []) if (r.preselect) initial[r.lineIndex] = r.preselect;
+    setSheet(null);
     setChoice(initial);
     setExtra({});
     setTotalsConfirmed(false);
@@ -154,15 +170,14 @@ export default function ImportInvoice() {
   const reading = read.state !== "idle" || !!readId;
   const distributorName = distributors.find((d) => d.handle === distributor)?.name ?? "";
 
-  function startReview(invoiceText: string) {
+  function startReview(invoiceText: string, from = distributor) {
     setFileText(invoiceText);
-    review.submit({ intent: "review", distributor, invoice: invoiceText }, { method: "post" });
+    review.submit({ intent: "review", distributor: from, invoice: invoiceText }, { method: "post" });
   }
 
   async function start() {
     if (!file) return;
     setReadError(null);
-    setSheet(null);
     setFileText("");
     if (isExtracted) return startReview(await file.text());
     const form = new FormData();
@@ -183,6 +198,13 @@ export default function ImportInvoice() {
   useEffect(() => {
     if (!readId || progress.state !== "idle") return;
     const d = progress.data;
+    misses.current = d && "unreachable" in d ? misses.current + 1 : 0;
+    if (misses.current > MAX_MISSES) {
+      misses.current = 0;
+      setReadId(null);
+      setReadError("Lost the connection to the app while reading.");
+      return;
+    }
     const answer = d && "progress" in d && d.readId === readId ? d.progress : null;
     if (answer?.status === "done") {
       setReadId(null);
@@ -225,9 +247,10 @@ export default function ImportInvoice() {
         <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
           <label>
             Distributor{" "}
-            <select value={distributor} disabled={reading || !!sheet} onChange={(e) => {
+            <select value={distributor} disabled={reading || !!sheet || review.state !== "idle"} onChange={(e) => {
                 setDistributor(e.target.value);
-                setFileText("");
+                // The same invoice, matched for the other distributor.
+                if (fileText) startReview(fileText, e.target.value);
               }}>
               {distributors.map((d) => (
                 <option key={d.handle} value={d.handle}>
@@ -244,9 +267,10 @@ export default function ImportInvoice() {
             onChange={(e) => {
               setFile(e.target.files?.[0] ?? null);
               setReadError(null);
+              setFileText("");
             }}
           />
-          <s-button variant="primary" onClick={start} disabled={!file || !distributor || reading || review.state !== "idle"}>
+          <s-button variant="primary" onClick={start} disabled={!file || !distributor || reading || !!sheet || review.state !== "idle"}>
             {reading ? "Reading…" : review.state !== "idle" ? "Matching…" : readError ? "Try again" : isExtracted ? "Review lines" : "Read invoice"}
           </s-button>
           <s-button onClick={() => setSheet(emptySheet())} disabled={!distributor || reading || !!sheet}>
@@ -256,7 +280,10 @@ export default function ImportInvoice() {
         {reading ? <s-paragraph>Reading the invoice. A page takes about 5 seconds, a long invoice a minute or more. Keep this page open.</s-paragraph> : null}
         {readError ? <s-banner tone="critical">{readError} You can try again or enter the invoice by hand.</s-banner> : null}
         {review.data && "error" in review.data && review.data.error ? (
-          <s-banner tone="critical">{review.data.error}</s-banner>
+          <s-banner tone="critical">
+            {review.data.error}
+            {fileText && !sheet && review.state === "idle" ? <s-button onClick={() => startReview(fileText)}>Match the lines again</s-button> : null}
+          </s-banner>
         ) : null}
       </s-section>
 
@@ -267,10 +294,8 @@ export default function ImportInvoice() {
             initial={sheet}
             distributorName={distributorName}
             busy={review.state !== "idle"}
-            onDone={(result) => {
-              setSheet(null);
-              startReview(JSON.stringify(result));
-            }}
+            // The sheet stays open until its lines are matched, so a failed match loses nothing.
+            onDone={(result) => startReview(JSON.stringify(result))}
             onCancel={() => setSheet(null)}
           />
         </s-section>
