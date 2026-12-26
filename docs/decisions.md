@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-26: a pull request updates the docs it makes stale
+
+- **A PR that changes what is built or decided also updates `docs/`, the diagrams and `CLAUDE.md` in the same PR.** Why: docs updated later, in batches, fell behind without anyone noticing.
+
 ## 2026-12-24: opening stock whose first delivery is free counts as $0
 
 - **A pending opening lot takes $0 when the product's first delivery is free goods,** as built. This settles the open question from Dec 22: units from before go-live then show no cost, and that is accepted. It only touches products that had stock but no known cost at go-live.

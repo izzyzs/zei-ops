@@ -17,7 +17,7 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 
 - Shopify app made with Shopify CLI (React Router template, Node 22.12+), embedded in Shopify Admin.
 - Shopify Admin GraphQL API, version 2026-10.
-- Invoice extraction: AI reading is the main reader and will run in the app's own server (not built yet); the model is set in deployment config, with Haiku as the recommended default (decided Dec 14). If it fails, the app offers Retry or entering the sheet by hand; there is no automatic fallback reader. The Python template reader uses only free tools (PyMuPDF/pdfplumber for PDFs with text, OpenCV for straightening and finding table rules, and the Tesseract command line for scans). It is optional and not deployed: it runs locally as an accuracy check, and its output (.json) can be loaded on the Import invoice screen (hidden from the menu since Dec 18; it still opens at `/app/import`).
+- Invoice extraction: AI reading is the main reader and will run in the app's own server (paused, not merged yet); the model is set in deployment config, with Haiku as the recommended default (decided Dec 14). If it fails, the app offers Retry or entering the sheet by hand; there is no automatic fallback reader. The Python template reader uses only free tools (PyMuPDF/pdfplumber for PDFs with text, OpenCV for straightening and finding table rules, and the Tesseract command line for scans). It is optional and not deployed: it runs locally as an accuracy check, and its output (.json) can be loaded on the Import invoice screen (hidden from the menu since Dec 18; it still opens at `/app/import`).
 - Hosting: one Fly.io app (the Node app) that stops when idle, plus Postgres for Shopify sessions, the cost ledger, and the request form's catalog search copy and staff list.
 
 ## Code boundaries
@@ -49,3 +49,4 @@ If the code and the docs disagree, stop and ask. Don't quietly pick one.
 
 - Keep changes small and reviewable, one build step per PR.
 - At the end of a session, add any new decisions to `docs/decisions.md` with the date and the reason.
+- A PR that changes what is built or decided also updates the docs it makes stale (`docs/`, the diagrams, this file) in the same PR.
