@@ -1,6 +1,6 @@
 # Architecture
 
-zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins**, **Distributors**, **Request form** setup, **Build order** and **Bills to pay**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Product costs**, **Margins**, **Distributors**, **Request form** setup, **Build order** and **Bills to pay**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
 
 Phase 1 includes receiving into an invoice opened by hand (since Dec 16; nothing is read from the invoice to pre-fill it) and FIFO margins. Order plans never pre-fill receipts: receiving always starts from the invoice that actually arrived.
 
@@ -9,14 +9,15 @@ Phase 1 includes receiving into an invoice opened by hand (since Dec 16; nothing
 ```
 Admin users with Products access (Shopify Admin on desktop)
    └─> zei-ops app (embedded in Admin)
-         ├─ Import invoice ──writes──> supplier offers only, after review (hidden since Dec 18: not in the menu)
-         │     (AI reading in the app server since Dec 22; the Python reader stays as an accuracy check)
+         ├─ Import invoice ──writes──> supplier offers, and what was delivered (app database), after review (hidden since Dec 18: not in the menu)
+         │     (AI reading in the app server since Dec 26; the Python reader stays as an accuracy check)
          ├─ Receive stock  ──writes──> lots, stock (received + shelf-count corrections), offer prices, new products (Quick add), ledger
          ├─ Adjust stock   ──writes──> stock (damaged, lost/stolen, recount) and ledger, ledger first
          ├─ Product costs  ──reads───> offers, lots, units left (ledger)
          ├─ Margins        ──reads───> Shopify revenue + ledger cost
          ├─ Distributors   ──writes──> distributor records only
-         └─ Build order    ──reads───> offers, stock, sales, requests; writes order plans
+         ├─ Build order    ──reads───> offers, stock, sales, requests, unpaid bills; writes order plans
+         └─ Bills to pay   ──writes──> the "paid" mark on receipts only
 All staff (phones) ──> Request form (its own page and sign-in, outside Admin)
    ──writes──> customer_request and its photo only; shows no saved requests back
 Shopify store: products/stock · orders (POS sales) · metaobjects
@@ -304,7 +305,7 @@ It is one page in the app, used on the receiving desktop with a USB barcode scan
 
 Invoice import makes supplier offers from invoices (function A). Function B, receipts read from invoices, was dropped from the first release on Dec 16 when receiving was simplified; it belongs to the long-term invoice-first receiving design. Function A can also fill in costs from old invoices for products that have none.
 
-**Past invoices become offers** (agreed Dec 26, 2026). Recent invoices are loaded through function A, so each distributor's latest known cost exists as an offer before its first order in Build order. Only offers are written: no lots and no stock (O3). An offer keeps only its newest price (O2). **To fix before loading:** receiving a product with no item number makes an offer named after the product, and the import only looks for one named after the item number. The import would then add a second, possibly older, offer for the same distributor and product. It must first look for any offer the product already has from that distributor and update that one.
+**Past invoices become offers** (agreed Dec 26, 2026). Recent invoices are loaded through function A, so each distributor's latest known cost exists as an offer before its first order in Build order. Only offers are written: no lots and no stock (O3). An offer keeps only its newest price (O2). An imported price goes to the offer the distributor already has for the product, also when that offer was saved at receiving without an item number: it gets the number and keeps its handle. An offer with a different item number stays separate (Dec 26).
 
 | Function | What it creates | Phase |
 | --- | --- | --- |
@@ -363,7 +364,7 @@ A `FallbackExtractor` (run one extractor, and a second if its checks fail) is se
 distributor,invoice_number,invoice_date,vendor_item_id,barcode,description,quantity,pack_size,unit_cost
 ```
 
-Each line needs a `barcode` or a `vendor_item_id`, or, for a distributor that prints neither, a `description`. Quantity is kept on the sheet for function B later; function A ignores it.
+Each line needs a `barcode` or a `vendor_item_id`, or, for a distributor that prints neither, a `description`. Function A keeps the quantity as a past delivery, for opening stock; it never changes stock.
 
 ## Cost ledger and margins
 
@@ -422,7 +423,7 @@ Units that don't fit in any lot are held with no cost and flagged on the Margins
 - Sales costed from estimated lots (`cost_basis` offer or first_delivery) are flagged.
 - Units and value in the damaged/stolen catch-all, by product, so edits made outside the app are visible.
 - When the nightly check last ran and how many mismatches it found. If it hasn't run, the page says so.
-- **Starts at go-live**. The page shows FIFO margins from go-live on and says so. Margins for sales before go-live are read in Shopify's own profit report, which uses the "Cost per item" saved on each sale. The app imports no sales from before go-live, so it doesn't need `read_all_orders`.
+- **Starts at go-live**. The page shows FIFO margins from go-live on and says so. Margins for sales before go-live are read in Shopify's own profit report, which uses the "Cost per item" saved on each sale. The ledger imports no sales from before go-live, so it doesn't need `read_all_orders`; Build order does, for a year of sales.
 - **Lot cost edited after some of it sold**: the ledger re-costs those sales. When the pull sees a lot's unit cost change, it updates the cost on every ledger entry that used that lot, in one database update, and records a cost-change entry (lot, old cost, new cost, when). If that lot is the oldest with units left, Cost per item is updated too. Shopify's own report keeps the old cost for those sales, so the two differ there. This also keeps a rebuild from go-live (L5) giving the same costs.
 
 ## Backups and go-live checks
