@@ -64,6 +64,8 @@ export const METAOBJECTS: MetaobjectDef[] = [
         choices: ["weekly", "every 2 weeks", "monthly", "every 2 months", "rep visit", "as needed"],
       },
       { key: "order_interval_days", name: "Order interval (days)", type: "number_integer", min: 1 },
+      { key: "days_to_pay", name: "Days to pay", type: "number_integer", min: 0, description: "From the invoice date until it is due. 0 when paid upfront or on delivery" },
+      { key: "no_payback_target", name: "No payback target", type: "boolean", description: "Orders that fill gaps between larger ones" },
       { key: "website", name: "Website", type: "url" },
       { key: "notes", name: "Notes", type: "multi_line_text_field" },
     ],

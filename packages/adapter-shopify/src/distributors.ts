@@ -47,6 +47,8 @@ function entry(n: Node): DistributorEntry {
   }
   if (f.get("ordering_pattern")) out.orderingPattern = f.get("ordering_pattern") as OrderingPattern;
   if (f.get("order_interval_days")) out.orderIntervalDays = Number(f.get("order_interval_days"));
+  if (f.get("days_to_pay")) out.daysToPay = Number(f.get("days_to_pay"));
+  if (f.get("no_payback_target") === "true") out.noPaybackTarget = true;
   if (f.get("website")) out.website = f.get("website");
   if (f.get("notes")) out.notes = f.get("notes");
   return out;
@@ -69,6 +71,8 @@ function values(d: DistributorDetails): Record<string, string> {
     order_minimum: d.orderMinimum ? JSON.stringify({ amount: d.orderMinimum, currency_code: "USD" }) : "",
     ordering_pattern: d.orderingPattern ?? "",
     order_interval_days: d.orderIntervalDays ? String(d.orderIntervalDays) : "",
+    days_to_pay: d.daysToPay === undefined ? "" : String(d.daysToPay),
+    no_payback_target: d.noPaybackTarget ? "true" : "",
     website: d.website ?? "",
     notes: d.notes ?? "",
   };
@@ -85,7 +89,8 @@ export function distributorFields(d: DistributorDetails, before?: DistributorDet
   const prev = before ? values(before) : undefined;
   return Object.entries(next)
     .filter(([key, value]) => (prev ? prev[key] !== value : value !== ""))
-    .map(([key, value]) => ({ key, value }));
+    // Shopify clears a field sent empty, but a true-or-false field has to be sent as one of the two.
+    .map(([key, value]) => ({ key, value: key === "no_payback_target" && !value ? "false" : value }));
 }
 
 const BY_HANDLE = `#graphql

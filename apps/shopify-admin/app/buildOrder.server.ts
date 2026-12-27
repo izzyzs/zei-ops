@@ -173,6 +173,8 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
   return {
     distributor: { handle: distributor.handle, name: distributor.name, ...(distributor.orderIntervalDays ? { orderIntervalDays: distributor.orderIntervalDays } : {}) },
     ...(distributor.orderMinimum ? { orderMinimum: distributor.orderMinimum } : {}),
+    ...(distributor.daysToPay !== undefined ? { daysToPay: distributor.daysToPay } : {}),
+    ...(distributor.noPaybackTarget ? { noPaybackTarget: true } : {}),
     handle: saved?.handle ?? nextHandle(plans, distributor.handle, today),
     saved: saved && { version: saved.version, lines: saved.lines, daysToNextOrder: saved.daysToNextOrder, plannedDate: saved.plannedDate, ...(saved.budget ? { budget: saved.budget } : {}), ...(saved.notes ? { notes: saved.notes } : {}) },
     recentDays,

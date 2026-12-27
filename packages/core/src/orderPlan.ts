@@ -17,6 +17,8 @@ export interface OrderRules {
   barelyPerYear: number;
   /** A steady seller sells at least this many units per 30 recent days. */
   steadyPerMonth: number;
+  /** With a budget, steady sellers get this many days of stock before profit decides. */
+  steadyDays: number;
 }
 
 export const DEFAULT_ORDER_RULES: OrderRules = {
@@ -25,6 +27,7 @@ export const DEFAULT_ORDER_RULES: OrderRules = {
   barelyPerMonth: 1,
   barelyPerYear: 8,
   steadyPerMonth: 5,
+  steadyDays: 14,
 };
 
 export interface OrderInputs {
@@ -167,15 +170,27 @@ function expectedSold(mean: number, stock: number): number {
     p *= mean / k;
     atMost += p;
   }
-  return sold;
+  return Math.min(sold, mean);
+}
+
+/**
+ * What the units a line adds are expected to bring in over `days`, in
+ * dollars: the sales the order makes possible, not those the stock already
+ * covers. An item with no sales to go by brings in nothing, and neither does
+ * one with no selling price.
+ */
+export function expectedBack(line: Pick<OrderLine, "available" | "dailySales" | "approved">, item: Pick<OrderItem, "price" | "requested">, days: number): number {
+  if (blank(item.price)) return 0;
+  const mean = line.dailySales * days + (item.requested ?? 0);
+  return (expectedSold(mean, line.available + line.approved) - expectedSold(mean, line.available)) * (Number(toMicros(item.price!)) / 1e6);
 }
 
 /**
  * The suggested order. Without a budget each line gets what it needs. With
  * one, money goes pack by pack, never above what a line needs: first enough
- * for every customer request, then must-haves, then steady sellers (fastest
- * first), then wherever the next pack is expected to earn the most gross
- * profit per dollar. Money left after that goes to the needed items with no
+ * for every customer request, then must-haves, then about two weeks of stock
+ * for steady sellers (fastest first), then wherever the next pack is expected
+ * to earn the most gross profit per dollar. Money left after that goes to the needed items with no
  * expected profit, such as one with no selling price, shortest cover first.
  * Quantities a person set are kept and paid for before any of that, so only
  * they can take the total over the budget.
@@ -226,16 +241,21 @@ function fitBudget(items: OrderItem[], lines: OrderLine[], inputs: OrderInputs, 
   const requested = (o: Open) => o.item.requested ?? 0;
   for (const o of byGain(open.filter((x) => requested(x) > 0))) while (o.line.approved < requested(o) && buy(o));
   for (const o of byGain(open.filter((x) => x.item.mustHave))) while (buy(o));
-  for (const o of open.filter((x) => x.line.steady).sort((a, b) => b.line.dailySales - a.line.dailySales || byId(a, b))) while (buy(o));
+  for (const o of open.filter((x) => x.line.steady).sort((a, b) => b.line.dailySales - a.line.dailySales || byId(a, b))) {
+    const enough = o.line.dailySales * rules.steadyDays + requested(o) - EPS;
+    while (o.line.available + o.line.approved < enough && buy(o));
+  }
+  // An item's gain changes only when a pack of it is bought.
+  const gains = open.map((o) => ({ o, g: o.gain() }));
   for (;;) {
-    let best: { o: Open; g: number } | null = null;
-    for (const o of open) {
-      if (o.line.approved >= o.line.needed || o.pack > left) continue;
-      const g = o.gain();
-      if (g > 0 && (!best || g > best.g || (g === best.g && byId(o, best.o) < 0))) best = { o, g };
+    let best: (typeof gains)[number] | null = null;
+    for (const x of gains) {
+      if (x.o.line.approved >= x.o.line.needed || x.o.pack > left) continue;
+      if (x.g > 0 && (!best || x.g > best.g || (x.g === best.g && byId(x.o, best.o) < 0))) best = x;
     }
     if (!best) break;
     buy(best.o);
+    best.g = best.o.gain();
   }
   const cover = (o: Open) => coverDays(o.line, o.line.approved) ?? Infinity;
   for (const o of open.filter((x) => x.line.approved < x.line.needed).sort((a, b) => cover(a) - cover(b) || byId(a, b))) while (buy(o));

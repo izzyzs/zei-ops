@@ -61,6 +61,29 @@ describe("the order on the screen", () => {
   });
 });
 
+describe("expected payback", () => {
+  const of = (over: Partial<BuyData>, budget = "") => buildOrder(data([item("1")], over), {}, { ...inputs, budget }).payback;
+
+  it("uses the days to pay, and the next order when there are none", () => {
+    expect(of({ daysToPay: 40 })).toMatchObject({ days: 40 });
+    expect(of({ daysToPay: 0 })).toMatchObject({ days: 23 });
+    const p = of({ daysToPay: 40 })!; // 30 units for $60, selling at $5
+    expect(Number(p.back)).toBeGreaterThan(140);
+    expect(p.percent).toBe(Math.round((Number(p.back) / 60) * 100));
+  });
+
+  it("isn't shown without a target, without days to pay, or for an empty order", () => {
+    expect(of({ daysToPay: 0, noPaybackTarget: true })).toBeNull();
+    expect(of({})).toBeNull();
+    expect(of({ daysToPay: 30 }, "1")).toBeNull();
+  });
+
+  it("counts new items as zero", () => {
+    const o = buildOrder(data([item("1", { recentUnits: 0, yearUnits: 0 })], { daysToPay: 30 }), { 1: { qty: 10 } }, inputs);
+    expect(o.payback).toEqual({ days: 30, back: "0.00", percent: 0 });
+  });
+});
+
 describe("saving and reopening", () => {
   const items = [item("1", { packSize: 12 }), item("2"), item("3", { onHand: 100 }), item("4", { vendorOnly: true }), item("5", { onHand: 100 })];
   const edits = { 1: { shelf: 3, must: true, cost: "10", perDozen: true, pack: 6 }, 2: { qty: 0, cost: "2.25" }, 4: { qty: 5 } };

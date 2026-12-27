@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { addDays } from "@zei-ops/core";
 import { buildOrder, editsFromPlan, isPrice, knownCost, planLines, recalculate, type BuyData, type BuyItem, type BuyInputs, type Edit, type Edits, type Row, type Section } from "../buildOrder";
 import type { BuildOrderView, SaveOrder } from "../buildOrder.server";
 
@@ -245,7 +246,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   const [readFailed, setReadFailed] = useState(false);
   const data: BuyData = useMemo(() => {
     const have = new Set(view.items.map((i) => i.itemId));
-    return { items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}) };
+    return { items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}), ...(view.daysToPay !== undefined ? { daysToPay: view.daysToPay } : {}), ...(view.noPaybackTarget ? { noPaybackTarget: true } : {}) };
   }, [view, read]);
   const start = useMemo((): { edits: Edits; inputs: BuyInputs; notes: string } => {
     const inputs = { days: view.saved?.daysToNextOrder ?? view.distributor.orderIntervalDays ?? 14, recentDays: view.recentDays, budget: view.saved?.budget ?? "" };
@@ -475,6 +476,16 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
         {order.budgetLeft !== null ? <span>{money(order.budgetLeft)} of the budget left</span> : null}
         {order.overBudget ? <span style={{ color: "#8e1f0b" }}>{money(order.overBudget)} over the budget</span> : null}
         {order.shortOfMinimum ? <span>{money(order.shortOfMinimum)} under their {money(view.orderMinimum)} minimum</span> : null}
+        {order.payback ? (
+          <span title={`What this order's own sales should bring in by ${view.daysToPay ? "the day its invoice is due" : "the next order"}. A guide only. New items count as zero.`}>
+            Expected back by {day(addDays(view.today, order.payback.days))}: {money(order.payback.back)} of {money(order.total)} (<strong>{order.payback.percent}%</strong>)
+          </span>
+        ) : null}
+        {view.daysToPay === undefined && !view.noPaybackTarget ? (
+          <span className="small">
+            To see what the order should earn back in time, add their days to pay on <s-link href="/app/distributors">Distributors</s-link>.
+          </span>
+        ) : null}
         {order.withoutCost ? <span>{count(order.withoutCost, "item")} without a cost, not in the total</span> : null}
         <span className="end">
           {!unsaved ? (
