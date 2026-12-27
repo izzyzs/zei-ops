@@ -198,16 +198,19 @@ A saved order from Build order. Draft and past orders live in Shopify and can be
 | `sent_at` | date_time | No | When the plan was marked sent. Its units count as on order from then |
 | `recent_days` | number_integer | No | Min 1. The recent sales window the suggestions used |
 | `budget` | money | No | |
+| `new_item_share` | number_integer | No | Whole percent of the budget for new items, or of the total without a budget |
 | `lines` | list.metaobject_reference → order_plan_line | Yes | Up to 1,024 lines |
 | `notes` | multi_line_text_field | No | |
 
 ### `order_plan_line`
 
-Handle: `{plan handle}-v{variant id}-{fingerprint of the values}`. A changed line is saved as a new record and the plan is switched to it last, so a save cut off half way leaves the saved order whole; the replaced record is then deleted.
+Handle: `{plan handle}-v{variant id}-{fingerprint of the values}`. A typed product has `typed-{fingerprint of its name and item number}` for the variant id. A changed line is saved as a new record and the plan is switched to it last, so a save cut off half way leaves the saved order whole; the replaced record is then deleted.
 
 | Key | Type | Required | Validation / notes |
 | --- | --- | --- | --- |
-| `variant` | variant_reference | Yes | |
+| `variant` | variant_reference | No | Empty for a product that isn't in Shopify yet (optional since Dec 27). The app then requires `typed_name` |
+| `typed_name` | single_line_text_field | No | That product's name, as the buyer typed it |
+| `typed_item_number` | single_line_text_field | No | The distributor's item number for it |
 | `offer` | metaobject_reference → supplier_offer | No | Empty when the item is listed by its Vendor or added by the buyer. |
 | `suggested_qty` | number_integer | Yes | What the screen calculated |
 | `approved_qty` | number_integer | Yes | What management decided; can be 0 |
@@ -217,8 +220,9 @@ Handle: `{plan handle}-v{variant id}-{fingerprint of the values}`. A changed lin
 | `pack_size` | number_integer | No | Min 1. Pack size used on this line |
 | `must_have` | boolean | No | The buyer's must-have mark, used by the budget rule |
 | `shelf_count` | number_integer | No | Min 0. What the buyer counted on the shelf, for this plan only |
-| `requests` | list.metaobject_reference → customer_request | No | The requests this line covers |
+| `requests` | list.metaobject_reference → customer_request | No | The requests this line covers. A typed product keeps every request it was made for; only those its quantity covers count as ordered |
 | `received_qty` | number_integer | No | Min 0. Units that had arrived when the plan was marked received. The linked requests those units fill, oldest first, don't count again; the others do |
+| `new_item` | boolean | No | The line used the new-item share |
 
 Order plans never pre-fill receipts. Receiving always starts from the invoice that actually arrived.
 
@@ -521,7 +525,7 @@ The form **never changes stock or products**. Each request is saved as its own `
 | `requested_at` | date_time | Yes | |
 | `status` | single_line_text_field | Yes | Choices: open, ordered, closed |
 
-Build order adds open requests for a variant to its suggested quantity. It lists confirmed not-in-catalog requests for review, counting together those with the same barcode or the same link. It lists unconfirmed requests separately, for information only; they need no action and close on their own.
+Build order adds open requests for a variant to its suggested quantity. It lists confirmed not-in-catalog requests beside the new-item share, where they can be put on the order as typed products, counting together those with the same barcode or the same link. It lists unconfirmed requests separately, for information only; they need no action and close on their own.
 
 The form needs the `write_files` access scope for photos, and the `products/create`, `products/update` and `products/delete` webhooks for the catalog copy.
 
@@ -604,6 +608,10 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 **The goal** (agreed Dec 26, 2026): order products that sell before the invoice is due, while making the most gross profit. So the order as a whole should pay for itself in time, and beyond the two weeks for steady sellers, profit decides.
 
 **Expected payback:** the bar shows how much of the bill the order's own sales should bring in by the due date, such as "Expected back by Jan 10: $1,420 of $2,150 (66%)". The due date is today plus the distributor's `days_to_pay`. With 0 days to pay, it is the day of the next order. Only sales the order adds are counted (expected sales with the ordered units, less those the stock already covers, at the selling price), so an item with no sales history counts as zero, unless a customer asked for it: requested units count as sold. Lines with no cost are in neither number. It is a guide and never blocks an order or changes a quantity. A distributor marked `no_payback_target` shows none, and one with no `days_to_pay` shows a link to fill it in.
+
+**New items:** a new item is one with no sales in the last 12 months that no customer asked for. The buyer sets the share of the budget for them (`new_item_share`; of the order total when there is no budget) before one can be added, and an order with new items can't be saved without it. The screen shows what the share allows, what is used, and what the last order placed with this distributor set and used. Going over is shown in red and doesn't block. No number is suggested. "Bring back?" items on the order are added up beside it, with no limit.
+
+**Products not in Shopify yet:** the buyer can type one on the order with a name, the distributor's item number, a price and a quantity. No product is created. It prints on the purchase order, counts toward the new-item share, and is made with Quick add when it arrives. It has no selling price, so the payback counts nothing for it. Requests for products the store doesn't carry are listed beside the share, each with a button that starts such a line and links the requests to it, or adds them to a line with the same name; that line doesn't use the share. The requests leave the list while the order is on its way and once it is marked received. The app can't match a typed product to what arrived, so a received order takes it as arrived in full.
 
 **Order minimum:** the screen shows the approved total against `order_minimum` and how far short it is.
 

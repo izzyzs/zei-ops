@@ -214,7 +214,10 @@ export const METAOBJECTS: MetaobjectDef[] = [
     name: "Order plan line",
     displayNameKey: "variant",
     fields: [
-      { key: "variant", name: "Variant", type: "variant_reference", required: true },
+      // Optional in Shopify because a product typed on the order has none; the app then requires the typed name.
+      { key: "variant", name: "Variant", type: "variant_reference", description: "Empty for a product that isn't in Shopify yet" },
+      { key: "typed_name", name: "Typed name", type: "single_line_text_field", description: "A product that isn't in Shopify yet, as the buyer typed it" },
+      { key: "typed_item_number", name: "Typed item number", type: "single_line_text_field" },
       { key: "offer", name: "Offer", type: "metaobject_reference", ref: "supplier_offer", description: "Empty when the item was listed by its Vendor or added by the buyer" },
       { key: "suggested_qty", name: "Suggested quantity", type: "number_integer", required: true, min: 0 },
       { key: "approved_qty", name: "Approved quantity", type: "number_integer", required: true, min: 0 },
@@ -226,6 +229,7 @@ export const METAOBJECTS: MetaobjectDef[] = [
       { key: "shelf_count", name: "Shelf count", type: "number_integer", min: 0, description: "Counted on the shelf, for this plan only" },
       { key: "requests", name: "Customer requests", type: "list.metaobject_reference", ref: "customer_request", description: "The requests this line covers" },
       { key: "received_qty", name: "Received quantity", type: "number_integer", min: 0, description: "Units that had arrived when the plan was marked received" },
+      { key: "new_item", name: "New item", type: "boolean", description: "No sales in 12 months and no customer request, so it used the new-item share" },
     ],
   },
   {
@@ -248,6 +252,7 @@ export const METAOBJECTS: MetaobjectDef[] = [
       { key: "recent_days", name: "Recent sales window", type: "number_integer", min: 1, description: "Days of recent sales the suggestions used" },
       { key: "sent_at", name: "Sent at", type: "date_time", description: "Units count as on order from then" },
       { key: "budget", name: "Budget", type: "money" },
+      { key: "new_item_share", name: "New-item share (%)", type: "number_integer", min: 0, description: "Of the budget, or of the order total without one" },
       { key: "lines", name: "Lines", type: "list.metaobject_reference", ref: "order_plan_line", required: true },
       { key: "notes", name: "Notes", type: "multi_line_text_field" },
     ],

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CustomerRequest } from "./requests";
 import {
-  arrivedByLine, canChangeStatus, cheaperElsewhere, coveredRequests, markReceived, notInCatalog, onOrder, perUnit, planLineAmount, reopenReceived, requestsCovered, salesTotals,
+  arrivedByLine, canChangeStatus, cheaperElsewhere, cleanTyped, coveredRequests, isTypedId, markReceived, newItemPercent, notInCatalog, onOrder, perUnit, planLineAmount, reopenReceived, requestsCovered, salesTotals, typedItemId,
   type ArrivedUnits, type OpenRequests, type OrderPlan, type PlanLine,
 } from "./savedPlans";
 import type { SupplierOffer } from "./types";
@@ -104,6 +104,39 @@ describe("not in the catalog", () => {
     ]);
     expect(g.map((x) => [x.barcode ?? x.link ?? x.photos[0], x.requests, x.units])).toEqual([["111", 2, 3], ["https://a.example/x", 2, 2], ["f1", 1, 1], ["f2", 1, 1]]);
     expect(g[0]!.notes).toEqual(["pink one"]);
+    expect(g[0]!.asked.map((a) => a.quantity)).toEqual([2, 1]);
+  });
+});
+
+describe("products typed on the order", () => {
+  const typed = { name: "Shea Curl Cream", itemNumber: "SC-12" };
+  const id = typedItemId(typed);
+  const line = (over: Partial<PlanLine> = {}): PlanLine => ({ itemId: id, typed, suggestedQty: 0, approvedQty: 12, unitCost: "2.00", belowMoq: false, requestRefs: ["a"], ...over });
+  const sent: OrderPlan = { handle: "plan-acme-1", distributorHandle: "acme", status: "sent", plannedDate: "2026-12-01", daysToNextOrder: 14, sentAt: "2026-12-01T12:00:00Z", lines: [line()] };
+  const open = new Map([["a", { quantity: 3, requestedAt: "2026-11-30T00:00:00Z" }]]);
+
+  it("the same name and number is the same product, however it is spaced or cased", () => {
+    expect(typedItemId({ name: " shea  curl CREAM", itemNumber: "sc-12" })).toBe(id);
+    expect(typedItemId({ name: typed.name })).not.toBe(id);
+    expect([isTypedId(id), isTypedId("123")]).toEqual([true, false]);
+    expect(cleanTyped({ name: " Shea\n Curl  Cream ", itemNumber: " " })).toEqual({ name: "Shea Curl Cream" });
+    expect([cleanTyped({ name: "  " }), cleanTyped({ name: "x".repeat(201) })]).toEqual([null, null]);
+  });
+
+  it("covers its request while on order and once received, and not after a cancel or 30 days", () => {
+    const at = (p: OrderPlan, now = "2026-12-10T00:00:00Z") => [...coveredRequests([p], p.status === "received" ? p.lines : [], [], open, new Date(now))];
+    expect(at(sent)).toEqual(["a"]);
+    expect(at({ ...sent, status: "cancelled" })).toEqual([]);
+    expect(at(sent, "2027-01-15T00:00:00Z")).toEqual([]);
+    const received = markReceived(sent, [sent], []);
+    expect(received.lines[0]!.receivedQty).toBe(12);
+    expect(at(received, "2027-01-15T00:00:00Z")).toEqual(["a"]);
+  });
+
+  it("gives the percent of an order that went to new items", () => {
+    expect(newItemPercent({ lines: [line({ newItem: true }), line({ approvedQty: 36 }), line({ unitCost: undefined, newItem: true })] })).toBe(25);
+    expect(newItemPercent({ lines: [line({ newItem: true })], budget: "240.00" })).toBe(10);
+    expect(newItemPercent({ lines: [] })).toBe(0);
   });
 });
 

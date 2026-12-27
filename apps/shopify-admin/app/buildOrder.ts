@@ -1,6 +1,6 @@
 import {
-  addOns, coverDays, DEFAULT_ORDER_RULES, expectedBack, perUnit, planLineAmount, requestsCovered, suggestOrder, sumMoney, toMicros,
-  type OnOrder, type OrderItem, type OrderLine, type PlanLine,
+  addOns, coverDays, DEFAULT_ORDER_RULES, expectedBack, isTypedId, itemKind, perUnit, planLineAmount, requestsCovered, suggestOrder, sumMoney, toMicros, typedItemId,
+  type ItemKind, type OnOrder, type OrderItem, type OrderLine, type PlanLine, type TypedProduct,
 } from "@zei-ops/core";
 
 /**
@@ -28,7 +28,33 @@ export interface BuyItem {
   inactive?: "archived" | "draft";
   vendorOnly: boolean;
   cheaper?: { name: string; unitCost: string };
+  /** The buyer typed it: it isn't in Shopify yet. */
+  typed?: TypedProduct;
 }
+
+/** A product the buyer typed on the order, with the customer requests it is for. */
+export interface TypedLine {
+  product: TypedProduct;
+  requests: BuyRequest[];
+}
+
+export const typedItem = ({ product }: TypedLine): BuyItem => ({
+  itemId: typedItemId(product), title: product.name, typed: product, price: null, onHand: 0, recentUnits: 0, yearUnits: 0, costPerItem: null, packSize: 1, vendorOnly: false,
+});
+
+/** The typed products on a saved order. `asked` is the open requests for products the store doesn't carry. */
+export const typedLines = (lines: PlanLine[], asked: BuyRequest[]): TypedLine[] =>
+  lines.flatMap((l) => (l.typed ? [{ product: l.typed, requests: asked.filter((r) => l.requestRefs.includes(r.ref)) }] : []));
+
+/** `data` with the typed products on its list. */
+export const withTyped = <D extends BuyData>(data: D, typed: TypedLine[]): D => ({
+  ...data,
+  items: [...data.items, ...typed.map(typedItem)],
+  requests: { ...data.requests, ...Object.fromEntries(typed.map((t) => [typedItemId(t.product), t.requests])) },
+});
+
+/** Whether ordering this product uses the new-item share. */
+export const isNewItem = (i: BuyItem, data: Pick<BuyData, "requests">): boolean => itemKind({ onHand: i.onHand, recentUnits: i.recentUnits, yearUnits: i.yearUnits, requested: data.requests[i.itemId]?.length ?? 0 }) === "new";
 
 export interface BuyRequest {
   ref: string;
@@ -57,6 +83,8 @@ export interface BuyInputs {
   days: number;
   recentDays: number;
   budget: string;
+  /** Whole percent for new items; not set until the buyer types one. */
+  newShare?: number;
 }
 
 export interface BuyData {
@@ -90,6 +118,7 @@ export interface Row {
   item: BuyItem;
   edit: Edit;
   line: OrderLine;
+  kind: ItemKind;
   cost: string | null;
   /** The line's cost in cents; null when unknown. */
   amount: string | null;
@@ -116,6 +145,22 @@ export interface Order {
   addOns: Row[];
   /** Left out for a distributor with no payback target or no days to pay, and while nothing with a cost is ordered. */
   payback: Payback | null;
+  /** Ordered items with no sales in 12 months that no customer asked for. */
+  newItems: Spend & {
+    /** Of the budget, or of the total without one, in whole percent. */
+    percent: number;
+    /** Dollars the share allows; null while no share is set. */
+    allowed: string | null;
+    /** Dollars over the share. */
+    over: string | null;
+  };
+  /** Ordered items that had run out and stopped selling. No limit. */
+  bringBack: Spend;
+}
+
+export interface Spend {
+  products: number;
+  amount: string;
 }
 
 const dollars = (micros: bigint) => (Number(micros) / 1e6).toFixed(2);
@@ -153,6 +198,7 @@ export function buildOrder(data: BuyData, edits: Edits, inputs: BuyInputs): Orde
       item,
       edit,
       line,
+      kind: itemKind(asked[n]!),
       cost,
       amount: planLineAmount({ approvedQty: line.approved, ...priceFields(item, edit) }),
       coverNow: coverDays(line, 0),
@@ -176,6 +222,14 @@ export function buildOrder(data: BuyData, edits: Edits, inputs: BuyInputs): Orde
   const left = budget === null ? null : toMicros(budget) - t;
   const byId = new Map(rows.map((r) => [r.item.itemId, r]));
   const room = t < min || (left !== null && left > 0n);
+  const spend = (kind: ItemKind): Spend => {
+    const of = ordered.filter((r) => r.kind === kind);
+    return { products: of.length, amount: sumMoney(of.flatMap((r) => r.amount ?? [])) };
+  };
+  const fresh = spend("new");
+  const freshMicros = toMicros(fresh.amount);
+  const whole = budget === null ? t : toMicros(budget);
+  const allowed = inputs.newShare === undefined ? null : (whole * BigInt(inputs.newShare)) / 100n;
   const payDays = data.daysToPay || inputs.days;
   const back = rows.reduce((sum, r, n) => sum + (r.amount ? expectedBack(r.line, asked[n]!, payDays) : 0), 0);
   return {
@@ -188,6 +242,13 @@ export function buildOrder(data: BuyData, edits: Edits, inputs: BuyInputs): Orde
     shortOfMinimum: t < min ? dollars(min - t) : null,
     overBudget: left !== null && left < 0n ? dollars(-left) : null,
     budgetLeft: left !== null && left >= 0n ? dollars(left) : null,
+    newItems: {
+      ...fresh,
+      percent: whole > 0n ? Math.round((100 * Number(freshMicros)) / Number(whole)) : 0,
+      allowed: allowed === null ? null : dollars(allowed),
+      over: allowed !== null && freshMicros > allowed ? dollars(freshMicros - allowed) : null,
+    },
+    bringBack: spend("bring_back"),
     addOns: room ? addOns(lines).map((l) => byId.get(l.itemId)!).filter((r) => !sections.order.includes(r)) : [],
   };
 }
@@ -206,6 +267,8 @@ export function planLines(order: Order): PlanLine[] {
     .filter((r) => r.line.approved > 0 || r.line.needed > 0 || Object.entries(r.edit).some(([k, v]) => k !== "fresh" && k !== "was" && v !== undefined && v !== false))
     .map((r) => ({
       itemId: r.item.itemId,
+      ...(r.item.typed ? { typed: r.item.typed } : {}),
+      ...(r.kind === "new" && r.line.approved > 0 ? { newItem: true } : {}),
       suggestedQty: r.line.needed,
       approvedQty: r.line.approved,
       ...(r.item.offer && !isPrice(r.edit.cost) ? { offerRef: r.item.offer.ref } : {}),
@@ -214,7 +277,9 @@ export function planLines(order: Order): PlanLine[] {
       packSize: r.line.packSize,
       ...(r.edit.must ? { mustHave: true } : {}),
       ...(r.edit.shelf !== undefined ? { shelfCount: r.edit.shelf } : {}),
-      requestRefs: requestsCovered(r.requests, r.line.approved).map((x) => x.ref),
+      // A typed line keeps every request it was made for, even while its quantity doesn't cover them all:
+      // nothing else says what it is for. Only those its quantity covers count as ordered (coveredRequests).
+      requestRefs: (r.item.typed ? r.requests : requestsCovered(r.requests, r.line.approved)).map((x) => x.ref),
     }));
 }
 
@@ -246,5 +311,9 @@ export function editsFromPlan(data: BuyData, lines: PlanLine[], inputs: BuyInput
   return edits;
 }
 
-/** Lets the rules fill in every quantity again, keeping counts, prices, packs and must-haves. */
-export const recalculate = (edits: Edits): Edits => Object.fromEntries(Object.entries(edits).map(([id, { qty: _q, fresh: _f, ...rest }]) => [id, rest]));
+/** Lets the rules fill in every quantity again, keeping counts, prices, packs and must-haves. A typed product keeps its quantity: the rules know nothing about it. */
+export const recalculate = (edits: Edits): Edits => Object.fromEntries(Object.entries(edits).map(([id, e]) => {
+  if (isTypedId(id)) return [id, e];
+  const { qty: _q, fresh: _f, ...rest } = e;
+  return [id, rest];
+}));

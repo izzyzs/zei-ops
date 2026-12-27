@@ -1,5 +1,5 @@
 import {
-  MAX_PLAN_LINES, arrivedFor, canChangeStatus, cheaperElsewhere, countsForOrdering, coveredRequests, isConfirmed, markReceived, notInCatalog, offerRows, onOrder, planHandle, reopenReceived, salesTotals, todayIn, toMicros,
+  MAX_PLAN_LINES, arrivedFor, canChangeStatus, cheaperElsewhere, cleanTyped, countsForOrdering, coveredRequests, isConfirmed, isTypedId, markReceived, newItemPercent, notInCatalog, offerRows, onOrder, planHandle, reopenReceived, salesTotals, todayIn, toMicros, typedItemId,
   type ArrivedUnits, type DailySales, type NotInCatalog, type OrderPlan, type PlanLine, type PlanStatus,
 } from "@zei-ops/core";
 import {
@@ -69,7 +69,7 @@ export interface BuildOrderView extends BuyData {
   /** The handle this order is saved under. */
   handle: string;
   /** The saved draft, when one is open. */
-  saved: { version: string; lines: PlanLine[]; daysToNextOrder: number; budget?: string; notes?: string; plannedDate: string } | null;
+  saved: { version: string; lines: PlanLine[]; daysToNextOrder: number; budget?: string; newItemShare?: number; notes?: string; plannedDate: string } | null;
   recentDays: number;
   today: string;
   sales: SalesCoverage | null;
@@ -81,6 +81,8 @@ export interface BuildOrderView extends BuyData {
   packs: Record<string, number>;
   /** What the store still owes on earlier deliveries, from every distributor. Null when it couldn't be read. */
   bills: BillsView | null;
+  /** The new-item share of the last order placed with this distributor: what was set, and what was used. */
+  lastNewItems: { set?: number; used: number; plannedDate: string } | null;
 }
 
 function buyItem(o: OrderableItem, sales: DailySales | undefined, ctx: { through: string; recentDays: number; today: string; distributor: string; names: Map<string, string>; offers: StoredOffer[]; hasOffers: boolean; lastPack?: number; bought: boolean }): BuyItem {
@@ -151,14 +153,16 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
 
   // Customer requests a plan doesn't cover yet, and units on their way.
   const wanted = requests.filter((r) => countsForOrdering(r) && r.itemId);
-  const open = new Map(wanted.map((r) => [r.id, { quantity: r.quantity, requestedAt: r.requestedAt }]));
+  // Those for products the store doesn't carry can be on a line typed by the buyer.
+  const counted = requests.filter(countsForOrdering);
+  const open = new Map(counted.map((r) => [r.id, { quantity: r.quantity, requestedAt: r.requestedAt }]));
   const mine = plans.filter((p) => p.distributorHandle === distributor.handle && p.handle !== saved?.handle);
   const offered = new Set(offers.filter((o) => o.distributorHandle === distributor.handle && o.status === "active").map((o) => o.itemId));
   const requestedHere = await sales.withVendor([...new Set(wanted.map((r) => r.itemId!))], distributor.name);
-  const inOrder = new Set(saved?.lines.map((l) => l.itemId));
+  const inOrder = new Set(saved?.lines.map((l) => l.itemId).filter((id) => !isTypedId(id)));
   const [{ plans: live, arrivals }, receivedLines, recentOrders] = await Promise.all([
     deliveries(shop, graphql, plans, distributors),
-    receivedLinesFor(graphql, wanted.map((r) => r.id)),
+    receivedLinesFor(graphql, counted.map((r) => r.id)),
     // About a year of orders placed with this distributor.
     Promise.all(mine.filter((p) => p.status === "sent" || p.status === "received").sort((a, b) => b.plannedDate.localeCompare(a.plannedDate)).slice(0, 26).map((p) => withLines(graphql, p))),
   ]);
@@ -187,6 +191,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
   const found = (await orderableItems(graphql, location.id, [...listed])).filter((o) => !o.inactive || byItem[o.itemId] || inOrder.has(o.itemId));
 
   const names = new Map(distributors.map((d) => [d.handle, d.name]));
+  const last = recentOrders.find((p) => p.lines.some((l) => l.approvedQty > 0));
   const through = coverage?.throughDay ?? today;
   const unconfirmed = requests.filter((r) => !isConfirmed(r));
   return {
@@ -195,7 +200,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     ...(distributor.daysToPay !== undefined ? { daysToPay: distributor.daysToPay } : {}),
     ...(distributor.noPaybackTarget ? { noPaybackTarget: true } : {}),
     handle: saved?.handle ?? nextHandle(plans, distributor.handle, today),
-    saved: saved && { version: saved.version, lines: saved.lines, daysToNextOrder: saved.daysToNextOrder, plannedDate: saved.plannedDate, ...(saved.budget ? { budget: saved.budget } : {}), ...(saved.notes ? { notes: saved.notes } : {}) },
+    saved: saved && { version: saved.version, lines: saved.lines, daysToNextOrder: saved.daysToNextOrder, plannedDate: saved.plannedDate, ...(saved.budget ? { budget: saved.budget } : {}), ...(saved.newItemShare !== undefined ? { newItemShare: saved.newItemShare } : {}), ...(saved.notes ? { notes: saved.notes } : {}) },
     recentDays,
     today,
     sales: coverage,
@@ -207,10 +212,11 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     ),
     onOrder: Object.fromEntries([...onOrder(live, arrivals, open, now)].map(([id, o]) => [id, { ...o, orders: o.orders.map((x) => ({ ...x, sentAt: dayOf(x.sentAt) })) }])),
     requests: byItem,
-    notInCatalog: notInCatalog(requests),
+    notInCatalog: notInCatalog(requests.filter((r) => !covered.has(r.id)), (r) => r.id),
     unconfirmed: unconfirmed.map((r) => ({ text: r.freeText ?? "", quantity: r.quantity, requestedAt: r.requestedAt ? dayOf(r.requestedAt) : "" })),
     packs: Object.fromEntries(lastPack),
     bills,
+    lastNewItems: last && (last.newItemShare !== undefined || last.lines.some((l) => l.newItem)) ? { ...(last.newItemShare !== undefined ? { set: last.newItemShare } : {}), used: newItemPercent(last), plannedDate: last.plannedDate } : null,
   };
 }
 
@@ -244,6 +250,7 @@ export interface SaveOrder {
   days: number;
   recentDays: number;
   budget: string;
+  newItemShare?: number;
   notes: string;
   lines: PlanLine[];
 }
@@ -253,14 +260,15 @@ const price = (v: unknown) => v === undefined || (typeof v === "string" && /^\d{
 const gid = (v: unknown) => typeof v === "string" && /^gid:\/\/shopify\/Metaobject\/\d+$/.test(v);
 
 function checkLine(l: PlanLine): PlanLine {
+  const typed = l.typed && typeof l.typed.name === "string" ? cleanTyped({ name: l.typed.name, itemNumber: String(l.typed.itemNumber ?? "") }) : null;
   const ok =
-    /^\d+$/.test(String(l.itemId)) && whole(l.suggestedQty) && whole(l.approvedQty) && price(l.unitCost) && price(l.dozenPrice) &&
+    (typed ? l.itemId === typedItemId(typed) : /^\d+$/.test(String(l.itemId))) && whole(l.suggestedQty) && whole(l.approvedQty) && price(l.unitCost) && price(l.dozenPrice) &&
     (l.packSize === undefined || (whole(l.packSize) && l.packSize > 0)) && (l.shelfCount === undefined || whole(l.shelfCount)) &&
     (l.offerRef === undefined || gid(l.offerRef)) && Array.isArray(l.requestRefs) && l.requestRefs.every(gid);
   if (!ok) throw new OrderError(`The line for product ${l.itemId} has a value that can't be saved.`);
   const { itemId, suggestedQty, approvedQty, unitCost, dozenPrice, packSize, shelfCount, offerRef, requestRefs } = l;
   return {
-    itemId: String(itemId), suggestedQty, approvedQty, belowMoq: !!l.belowMoq, requestRefs,
+    itemId: String(itemId), ...(typed ? { typed } : {}), ...(l.newItem ? { newItem: true } : {}), suggestedQty, approvedQty, belowMoq: !!l.belowMoq, requestRefs,
     ...(offerRef ? { offerRef } : {}), ...(unitCost ? { unitCost } : {}), ...(dozenPrice ? { dozenPrice } : {}), ...(packSize ? { packSize } : {}),
     ...(l.mustHave ? { mustHave: true } : {}), ...(shelfCount !== undefined ? { shelfCount } : {}),
   };
@@ -275,7 +283,9 @@ export async function saveDraft(admin: AdminGraphql, s: SaveOrder): Promise<{ ha
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s.plannedDate) || !s.handle.startsWith(`plan-${distributor.handle}-${s.plannedDate}-`)) throw new OrderError("Reload the page and try again.");
   if (!whole(s.days) || !whole(s.recentDays) || s.recentDays < 1) throw new OrderError("Days must be whole numbers.");
   if (s.budget.trim() && !/^\d{1,7}(\.\d{1,2})?$/.test(s.budget.trim())) throw new OrderError("Type the budget like 500 or 500.00.");
+  if (s.newItemShare !== undefined && (!whole(s.newItemShare) || s.newItemShare > 100)) throw new OrderError("The share for new items is a whole percent from 0 to 100.");
   if (!Array.isArray(s.lines)) throw new OrderError("Reload the page and try again.");
+  if (s.newItemShare === undefined && s.lines.some((l) => l.newItem)) throw new OrderError("Set the share for new items first.");
   const plan = (handle: string): OrderPlan => ({
     handle,
     distributorHandle: distributor.handle,
@@ -284,6 +294,7 @@ export async function saveDraft(admin: AdminGraphql, s: SaveOrder): Promise<{ ha
     daysToNextOrder: s.days,
     recentDays: s.recentDays,
     ...(s.budget.trim() ? { budget: s.budget.trim() } : {}),
+    ...(s.newItemShare !== undefined ? { newItemShare: s.newItemShare } : {}),
     ...(sentAt ? { sentAt } : {}),
     ...(s.notes.trim() ? { notes: s.notes.trim().slice(0, 5000) } : {}),
     lines: s.lines.map(checkLine),
@@ -335,7 +346,7 @@ export async function loadPurchaseOrder(shop: string, admin: AdminGraphql, handl
     loadAllOffers(graphql, distributors),
     arrivedOn(shop, graphql, plan, distributors),
   ]);
-  const items = new Map((await orderableItems(graphql, location.id, ordered.map((l) => l.itemId))).map((i) => [i.itemId, i]));
+  const items = new Map((await orderableItems(graphql, location.id, ordered.flatMap((l) => (l.typed ? [] : [l.itemId])))).map((i) => [i.itemId, i]));
   // The number on the offer the line was priced from, else on the distributor's current offer.
   const theirs = offers.filter((o) => o.distributorHandle === plan.distributorHandle && o.vendorItemId);
   const numberFor = (l: PlanLine) => (theirs.find((o) => o.id === l.offerRef && o.status === "active") ?? offerRows(theirs.filter((o) => o.itemId === l.itemId), today)[0]?.offer)?.vendorItemId;
@@ -354,14 +365,15 @@ export async function loadPurchaseOrder(shop: string, admin: AdminGraphql, handl
         const i = items.get(l.itemId);
         return {
           itemId: l.itemId,
-          itemNumber: numberFor(l) ?? i?.sku ?? i?.barcode ?? "",
-          title: i?.title ?? `Product ${l.itemId} (deleted)`,
+          itemNumber: l.typed ? (l.typed.itemNumber ?? "") : numberFor(l) ?? i?.sku ?? i?.barcode ?? "",
+          title: l.typed?.name ?? i?.title ?? `Product ${l.itemId} (deleted)`,
           color: i?.color ?? "",
           size: i?.size ?? "",
           quantity: l.approvedQty,
           ...(l.unitCost ? { unitCost: l.unitCost } : {}),
           ...(l.dozenPrice ? { dozenPrice: l.dozenPrice } : {}),
-          arrived: arrived?.get(l.itemId) ?? null,
+          // Nothing says how many of a typed product came.
+          arrived: l.typed ? null : (arrived?.get(l.itemId) ?? null),
         };
       })
       .sort((a, b) => a.title.localeCompare(b.title)),

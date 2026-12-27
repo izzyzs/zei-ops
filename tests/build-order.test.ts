@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildOrder, editsFromPlan, planLines, recalculate, type BuyData, type BuyInputs, type BuyItem } from "../apps/shopify-admin/app/buildOrder";
+import { buildOrder, editsFromPlan, isNewItem, planLines, recalculate, typedItem, typedLines, withTyped, type BuyData, type BuyInputs, type BuyItem, type TypedLine } from "../apps/shopify-admin/app/buildOrder";
 
 import { orderSaver, Refused } from "../apps/shopify-admin/app/orderApi";
 
@@ -81,6 +81,69 @@ describe("expected payback", () => {
   it("counts new items as zero", () => {
     const o = buildOrder(data([item("1", { recentUnits: 0, yearUnits: 0 })], { daysToPay: 30 }), { 1: { qty: 10 } }, inputs);
     expect(o.payback).toEqual({ days: 30, back: "0.00", percent: 0 });
+  });
+});
+
+describe("new items", () => {
+  const never = { recentUnits: 0, yearUnits: 0 };
+  const items = [item("1"), item("new", never), item("gone", { recentUnits: 0, yearUnits: 40 }), item("asked", never)];
+  const d = data(items, { requests: { asked: [{ ref: "a", quantity: 1, requestedAt: "1" }] } });
+  const edits = { new: { qty: 10 }, gone: { qty: 5 }, asked: { qty: 1 } }; // $20, $10 and $2 on top of $60
+
+  it("counts items with no sales in 12 months, and keeps requested and bring-back items apart", () => {
+    const o = buildOrder(d, edits, { ...inputs, newShare: 20 });
+    expect(o.newItems).toEqual({ products: 1, amount: "20.00", percent: 22, allowed: "18.40", over: "1.60" });
+    expect(o.bringBack).toEqual({ products: 1, amount: "10.00" });
+    expect(planLines(o).filter((l) => l.newItem).map((l) => l.itemId)).toEqual(["new"]);
+    expect(items.map((i) => isNewItem(i, d))).toEqual([false, true, false, false]);
+  });
+
+  it("is a share of the budget when there is one, and nothing is allowed before it is set", () => {
+    expect(buildOrder(d, edits, { ...inputs, budget: "200", newShare: 10 }).newItems).toMatchObject({ percent: 10, allowed: "20.00", over: null });
+    expect(buildOrder(d, edits, inputs).newItems).toMatchObject({ allowed: null, over: null });
+    expect(buildOrder(d, edits, { ...inputs, newShare: 0 }).newItems.over).toBe("20.00");
+  });
+});
+
+describe("a product typed on the order", () => {
+  const typed: TypedLine[] = [
+    { product: { name: "Shea Curl Cream", itemNumber: "SC-12" }, requests: [] },
+    { product: { name: "Edge Gel" }, requests: [{ ref: "r1", quantity: 2, requestedAt: "1" }] },
+  ];
+  const [cream, gel] = typed.map((t) => typedItem(t).itemId) as [string, string];
+  const d = withTyped(data([item("1")]), typed);
+  const edits = { [cream]: { qty: 12, cost: "24", perDozen: true }, [gel]: { qty: 6, cost: "1.50" } };
+
+  it("adds to the total and the new-item share, unless a customer asked for it", () => {
+    const o = buildOrder(d, edits, { ...inputs, newShare: 50 });
+    expect(o.total).toBe("93.00");
+    expect(o.newItems).toMatchObject({ products: 1, amount: "24.00" });
+    expect(ids(o.sections.order).sort()).toEqual(["1", cream, gel].sort());
+  });
+
+  it("saves, reopens and recalculates to the same line", () => {
+    const lines = planLines(buildOrder(d, edits, inputs));
+    expect(lines.find((l) => l.itemId === cream)).toMatchObject({ typed: typed[0]!.product, approvedQty: 12, dozenPrice: "24.00", newItem: true });
+    expect(lines.find((l) => l.itemId === gel)).toMatchObject({ typed: { name: "Edge Gel" }, requestRefs: ["r1"] });
+    const back = typedLines(lines, typed[1]!.requests);
+    expect(back.map((t) => t.product.name).sort()).toEqual(["Edge Gel", "Shea Curl Cream"]);
+    const again = withTyped(data([item("1")]), back);
+    const e = editsFromPlan(again, lines, inputs);
+    expect(planLines(buildOrder(again, e, inputs)).sort((a, b) => a.itemId.localeCompare(b.itemId))).toEqual([...lines].sort((a, b) => a.itemId.localeCompare(b.itemId)));
+    expect(recalculate(e)[cream]).toEqual(e[cream]);
+  });
+
+  it("keeps every request it was made for, even while its quantity doesn't cover them", () => {
+    for (const qty of [0, 1]) {
+      const lines = planLines(buildOrder(d, { ...edits, [gel]: { qty } }, inputs));
+      expect(lines.find((l) => l.itemId === gel)).toMatchObject({ approvedQty: qty, requestRefs: ["r1"] });
+      expect(lines.find((l) => l.itemId === gel)!.newItem).toBeUndefined();
+    }
+  });
+
+  it("isn't cut by the budget, which pays for it first", () => {
+    const o = buildOrder(d, edits, { ...inputs, budget: "50" });
+    expect([o.total, o.overBudget]).toEqual(["49.00", null]);
   });
 });
 

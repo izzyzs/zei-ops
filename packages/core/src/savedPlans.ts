@@ -5,7 +5,8 @@
  * and writes the records.
  */
 
-import { fromMicros, toMicros } from "./money";
+import { fingerprint } from "./handles";
+import { fromMicros, sumMoney, toMicros } from "./money";
 import { offerRows } from "./productCosts";
 import { countsForOrdering, type CustomerRequest } from "./requests";
 import type { SupplierOffer } from "./types";
@@ -18,8 +19,32 @@ export const MAX_PLAN_LINES = 1024;
 /** A sent plan stops counting as on order after this many days. */
 export const ON_ORDER_DAYS = 30;
 
+/** A product that isn't in the store yet, as the buyer typed it. */
+export interface TypedProduct {
+  name: string;
+  itemNumber?: string;
+}
+
+export const TYPED_LIMITS = { name: 200, itemNumber: 60 } as const;
+const oneLine = (t: string | undefined) => (t ?? "").replace(/\s+/g, " ").trim();
+
+/** The name and item number as they are saved, or null when there is no name or one is too long. */
+export function cleanTyped(t: { name: string; itemNumber?: string }): TypedProduct | null {
+  const [name, itemNumber] = [oneLine(t.name), oneLine(t.itemNumber)];
+  if (!name || name.length > TYPED_LIMITS.name || itemNumber.length > TYPED_LIMITS.itemNumber) return null;
+  return { name, ...(itemNumber ? { itemNumber } : {}) };
+}
+
+/** What stands in for the item id of a typed product. The same name and number always give the same one. */
+export const typedItemId = (t: TypedProduct): string => `typed-${fingerprint(JSON.stringify([oneLine(t.name).toLowerCase(), oneLine(t.itemNumber).toLowerCase()]))}`;
+export const isTypedId = (itemId: string): boolean => itemId.startsWith("typed-");
+
 export interface PlanLine {
+  /** The store's item, or `typedItemId` for a product that isn't in the store yet. */
   itemId: string;
+  typed?: TypedProduct;
+  /** It used the new-item share: no sales in 12 months, and no customer asked for it. */
+  newItem?: boolean;
   /** The offer the price came from, as the adapter names it. Opaque to core. */
   offerRef?: string;
   suggestedQty: number;
@@ -46,6 +71,8 @@ export interface OrderPlan {
   daysToNextOrder: number;
   recentDays?: number;
   budget?: string;
+  /** Whole percent of the budget (or of the total, without one) for new items. */
+  newItemShare?: number;
   /** ISO date-time; set when the plan is marked sent. */
   sentAt?: string;
   notes?: string;
@@ -170,10 +197,14 @@ export function arrivedFor(plan: OrderPlan, plans: OrderPlan[], arrivals: Arrive
   return new Map(plan.lines.map((l) => [l.itemId, arrived.get(lineKey(plan.handle, l.itemId)) ?? 0]));
 }
 
-/** The plan as it is marked received: each line keeps what has arrived. */
+/**
+ * The plan as it is marked received: each line keeps what has arrived. A
+ * typed product can't be matched to what was received, because its store item
+ * was only made on arrival, so it is taken to have come in full.
+ */
 export function markReceived<P extends OrderPlan>(plan: P, plans: OrderPlan[], arrivals: ArrivedUnits[]): P {
   const arrived = arrivedFor(plan, plans, arrivals);
-  return { ...plan, status: "received", lines: plan.lines.map((l) => ({ ...l, receivedQty: arrived.get(l.itemId) ?? 0 })) };
+  return { ...plan, status: "received", lines: plan.lines.map((l) => ({ ...l, receivedQty: l.typed ? l.approvedQty : (arrived.get(l.itemId) ?? 0) })) };
 }
 
 /** The plan set back from received to sent. */
@@ -189,20 +220,23 @@ export interface NotInCatalog {
   photos: string[];
   requests: number;
   units: number;
+  /** The requests themselves, by the name a plan line links them with. */
+  asked: { ref: string; quantity: number; requestedAt: string }[];
 }
 
 /** Open confirmed requests for products the store doesn't carry. Those with the same barcode or the same link count together (Q2 leaves unconfirmed ones out). */
-export function notInCatalog(requests: CustomerRequest[]): NotInCatalog[] {
+export function notInCatalog<R extends CustomerRequest>(requests: R[], refOf: (r: R) => string = (r) => r.handle): NotInCatalog[] {
   const groups = new Map<string, NotInCatalog>();
   for (const r of requests) {
     if (r.itemId || !countsForOrdering(r)) continue;
     const key = r.barcode ? `barcode:${r.barcode}` : r.link ? `link:${r.link}` : `one:${r.handle}`;
-    const g = groups.get(key) ?? { ...(r.barcode ? { barcode: r.barcode } : {}), ...(r.link ? { link: r.link } : {}), notes: [], photos: [], requests: 0, units: 0 };
+    const g = groups.get(key) ?? { ...(r.barcode ? { barcode: r.barcode } : {}), ...(r.link ? { link: r.link } : {}), notes: [], photos: [], requests: 0, units: 0, asked: [] };
     if (r.link) g.link ??= r.link;
     if (r.freeText && !g.notes.includes(r.freeText)) g.notes.push(r.freeText);
     if (r.photoFile) g.photos.push(r.photoFile);
     g.requests++;
     g.units += r.quantity;
+    g.asked.push({ ref: refOf(r), quantity: r.quantity, requestedAt: r.requestedAt });
     groups.set(key, g);
   }
   return [...groups.values()].sort((a, b) => b.units - a.units);
@@ -225,6 +259,13 @@ export const perUnit = (dozenPrice: string): string => fromMicros((toMicros(doze
 export function planLineAmount(l: Pick<PlanLine, "approvedQty" | "unitCost" | "dozenPrice">): string | null {
   if (l.dozenPrice) return fromMicros((toMicros(l.dozenPrice) * BigInt(l.approvedQty)) / 12n, 2);
   return l.unitCost ? fromMicros(toMicros(l.unitCost) * BigInt(l.approvedQty), 2) : null;
+}
+
+/** The whole percent of an order's budget, or of its cost without one, that went to new items. Lines with no cost aren't counted. */
+export function newItemPercent({ lines, budget }: Pick<OrderPlan, "lines" | "budget">): number {
+  const sum = (list: PlanLine[]) => Number(toMicros(sumMoney(list.flatMap((l) => planLineAmount(l) ?? []))));
+  const total = budget ? Number(toMicros(budget)) : sum(lines);
+  return total > 0 ? Math.round((100 * sum(lines.filter((l) => l.newItem))) / total) : 0;
 }
 
 /** Units sold per calendar day. */

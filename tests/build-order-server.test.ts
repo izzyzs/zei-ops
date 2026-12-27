@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OrderPlan } from "@zei-ops/core";
+import { typedItemId, type OrderPlan } from "@zei-ops/core";
 import type { StoredOffer, StoredPlan, StoredRequest } from "@zei-ops/adapter-shopify";
 
 /** Build order's server side over an in-memory store: what the page is given, saving a draft, and the steps of a sent order. */
@@ -155,6 +155,37 @@ describe("unpaid bills beside the budget", () => {
     const v = await load();
     expect(v.bills).toBeNull();
     expect(v.items).toHaveLength(2);
+  });
+});
+
+describe("products that aren't in Shopify", () => {
+  const typed = { name: "Shea Curl Cream", itemNumber: "SC-12" };
+  const asked = { id: "gid://shopify/Metaobject/71", handle: "req-1", barcode: "0123", quantity: 2, requestedBy: "Dana", requestedAt: "2026-12-20T15:00:00.000Z", status: "open" } as unknown as StoredRequest;
+  const line = { itemId: typedItemId(typed), typed, newItem: true, suggestedQty: 0, approvedQty: 12, unitCost: "2.00", belowMoq: false, packSize: 1, requestRefs: [asked.id] };
+
+  it("one typed on an order reopens, prints, and takes its request off the list once sent", async () => {
+    w.requests = [asked];
+    const v = await load();
+    expect(v.notInCatalog.map((n) => n.asked)).toEqual([[{ ref: asked.id, quantity: 2, requestedAt: asked.requestedAt }]]);
+    const s = await saveDraft(graphql as never, draft(v, { lines: [line], newItemShare: 20 }));
+    const again = await load(s.handle);
+    expect(again.saved).toMatchObject({ newItemShare: 20, lines: [{ typed, requestRefs: [asked.id] }] });
+    expect(again.notInCatalog).toHaveLength(1); // still a draft
+    const po = await loadPurchaseOrder("shop", graphql as never, s.handle);
+    expect(po.lines).toMatchObject([{ title: "Shea Curl Cream", itemNumber: "SC-12", quantity: 12, unitCost: "2.00", arrived: null }]);
+    await changeStatus("shop", graphql as never, { ...s, to: "sent" });
+    const next = await load();
+    expect(next.notInCatalog).toEqual([]);
+    expect(next.lastNewItems).toEqual({ set: 20, used: 100, plannedDate: v.today });
+  });
+
+  it("refuses a typed line whose name doesn't fit its id, and a share that isn't a percent", async () => {
+    const v = await load();
+    await expect(saveDraft(graphql as never, draft(v, { newItemShare: 20, lines: [{ ...line, itemId: "typed-x" }] }))).rejects.toThrow(/can't be saved/);
+    await expect(saveDraft(graphql as never, draft(v, { newItemShare: 20, lines: [{ ...line, typed: undefined }] }))).rejects.toThrow(/can't be saved/);
+    await expect(saveDraft(graphql as never, draft(v, { lines: [line] }))).rejects.toThrow(/share for new items/);
+    await expect(saveDraft(graphql as never, draft(v, { newItemShare: 101 }))).rejects.toThrow(/percent/);
+    expect(w.plans.size).toBe(0);
   });
 });
 

@@ -5,7 +5,7 @@
  * handle, and Build order writes nothing but these two record types (P4).
  */
 
-import { fromMicros, MAX_PLAN_LINES, toMicros, type ArrivedUnits, type OrderPlan, type PlanLine, type PlanStatus } from "@zei-ops/core";
+import { fingerprint, fromMicros, isTypedId, MAX_PLAN_LINES, toMicros, typedItemId, type ArrivedUnits, type OrderPlan, type PlanLine, type PlanStatus } from "@zei-ops/core";
 import { variantGid, type DistributorRecord } from "./offers";
 import { receivingRecords, type ReceivingRecordsOptions } from "./receiving";
 import type { AdminGraphql } from "./setup/runSetup";
@@ -22,7 +22,9 @@ type FieldNode = { key: string; value: string | null };
 export function planLineFields(l: PlanLine): Field[] {
   const text = (key: string, value: string | number | boolean | undefined): Field => ({ key, value: value === undefined ? "" : String(value) });
   return [
-    { key: "variant", value: variantGid(l.itemId) },
+    { key: "variant", value: isTypedId(l.itemId) ? "" : variantGid(l.itemId) },
+    text("typed_name", l.typed?.name),
+    text("typed_item_number", l.typed?.itemNumber),
     text("offer", l.offerRef),
     text("suggested_qty", l.suggestedQty),
     text("approved_qty", l.approvedQty),
@@ -34,25 +36,13 @@ export function planLineFields(l: PlanLine): Field[] {
     text("shelf_count", l.shelfCount),
     { key: "requests", value: l.requestRefs.length ? JSON.stringify(l.requestRefs) : "" },
     text("received_qty", l.receivedQty),
+    text("new_item", l.newItem || undefined),
   ].filter((f) => f.value);
 }
 
-/** A short fingerprint of a line's values (cyrb53). */
-function fingerprint(text: string): string {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 2654435761);
-    h2 = Math.imul(h2 ^ c, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
-}
-
 /**
- * `{plan}-v{variant id}-{fingerprint of the values}`. A changed line is a new
+ * `{plan}-v{variant id}-{fingerprint of the values}`, where a product typed on
+ * the order has `typed-…` for the variant id. A changed line is a new
  * record and the plan is switched to it last, so a save cut off half way
  * leaves the saved order whole, and a retry lands on the same records.
  */
@@ -61,8 +51,11 @@ export const planLineHandle = (plan: string, l: PlanLine) => `${plan}-v${l.itemI
 export function planLineFromFields(fields: FieldNode[]): PlanLine {
   const f = new Map(fields.map((x) => [x.key, x.value ?? undefined]));
   const int = (key: string) => (f.get(key) ? Number(f.get(key)) : undefined);
+  const name = f.get("typed_name");
+  const typed = name ? { name, ...(f.get("typed_item_number") ? { itemNumber: f.get("typed_item_number")! } : {}) } : undefined;
   const line: PlanLine = {
-    itemId: numericId(f.get("variant") ?? ""),
+    itemId: typed ? typedItemId(typed) : numericId(f.get("variant") ?? ""),
+    ...(typed ? { typed } : {}),
     suggestedQty: int("suggested_qty") ?? 0,
     approvedQty: int("approved_qty") ?? 0,
     belowMoq: f.get("below_moq") === "true",
@@ -75,6 +68,7 @@ export function planLineFromFields(fields: FieldNode[]): PlanLine {
   if (f.get("must_have") === "true") line.mustHave = true;
   if (int("shelf_count") !== undefined) line.shelfCount = int("shelf_count");
   if (int("received_qty") !== undefined) line.receivedQty = int("received_qty");
+  if (f.get("new_item") === "true") line.newItem = true;
   return line;
 }
 
@@ -89,6 +83,7 @@ export function planFields(p: Omit<OrderPlan, "lines">, distributor: Distributor
     { key: "recent_days", value: p.recentDays ? String(p.recentDays) : "" },
     { key: "sent_at", value: p.sentAt ?? "" },
     { key: "budget", value: p.budget ? money(p.budget) : "" },
+    { key: "new_item_share", value: p.newItemShare === undefined ? "" : String(p.newItemShare) },
     { key: "lines", value: JSON.stringify(lineIds) },
     { key: "notes", value: p.notes ?? "" },
   ];
@@ -122,6 +117,7 @@ function summaryOf(n: any, distributors: Map<string, string>): PlanSummary {
   if (f.get("recent_days")) out.recentDays = Number(f.get("recent_days"));
   if (f.get("sent_at")) out.sentAt = new Date(f.get("sent_at")!).toISOString();
   if (f.get("budget")) out.budget = readMoney(f.get("budget"));
+  if (f.get("new_item_share")) out.newItemShare = Number(f.get("new_item_share"));
   if (f.get("notes")) out.notes = f.get("notes");
   return out;
 }
