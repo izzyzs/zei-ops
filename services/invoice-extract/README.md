@@ -7,7 +7,7 @@ Reads supplier invoices into one `ExtractionResult` (see `schema/extraction-resu
 | Name | What it does |
 | --- | --- |
 | `TemplateExtractor` | For ruled-table invoices. A YAML template per distributor says where the columns are and how to find the header and totals. PDFs with a text layer are read directly; scans are read column by column with Tesseract. |
-| `VisionModelExtractor` | Sends the whole PDF (or one image) to a Claude model and asks for the header, lines and adjustments in a fixed JSON shape. Model, effort, prices and optional per-distributor notes come from config. Lines carry their page but no position on it. Used to measure AI reading against the template reader before the app server's own AI reading is switched on. |
+| `VisionModelExtractor` | Sends the whole PDF (or one image) to a Claude model and asks for the header, lines and adjustments in a fixed JSON shape. Model, effort, prices and optional per-distributor notes come from config. Lines carry their page but no position on it. Used to measure AI reading against the template reader, as an accuracy check on the app server's own AI reading. |
 
 Every extractor subclasses `Extractor` and implements `_extract`. The base class adds the extractor name and cost, computes `checks` with shared code, turns any failure into an empty result with an error, and validates the result against the schema.
 
