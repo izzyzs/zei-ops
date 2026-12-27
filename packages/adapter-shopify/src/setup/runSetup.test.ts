@@ -264,7 +264,7 @@ describe("runSetup", () => {
     ]);
     expect(keys.receipt).toEqual([
       "label", "distributor", "invoice_number", "invoice_date", "started_by", "started_at", "first_scan", "freight",
-      "invoice_discount", "status", "closed_by", "closed_at", "history",
+      "invoice_discount", "status", "closed_by", "closed_at", "paid_at", "paid_by", "history",
     ]);
     expect([...keys.receiving_lot!].sort()).toEqual(
       [

@@ -11,10 +11,13 @@ const w = vi.hoisted(() => ({
   arrivals: [] as any[],
   sales: new Map<string, { vendor: string; days: Record<string, number> }>(),
   items: new Map<string, any>(),
+  bills: [] as any[],
+  lots: {} as Record<string, any[]>,
+  billsFail: false,
   n: 0,
 }));
 const distributors = [
-  { id: "gid://shopify/Metaobject/900", handle: "acme", name: "Acme Wholesale", orderIntervalDays: 14, orderMinimum: "100.00", reserved: false },
+  { id: "gid://shopify/Metaobject/900", handle: "acme", name: "Acme Wholesale", orderIntervalDays: 14, orderMinimum: "100.00", daysToPay: 30, reserved: false },
   { id: "gid://shopify/Metaobject/901", handle: "northside", name: "Northside Distributors", reserved: false },
 ];
 
@@ -41,6 +44,11 @@ vi.mock("@zei-ops/adapter-shopify", () => {
     },
     arrivedSince: async () => w.arrivals,
     receivedLinesFor: async () => [],
+    receiptBills: async () => {
+      if (w.billsFail) throw new Error("Shopify is busy");
+      return w.bills;
+    },
+    receivingRecords: () => ({ lotsForReceipt: async (h: string) => w.lots[h] ?? [] }),
   };
 });
 vi.mock("../apps/shopify-admin/app/salesHistory.server", () => ({
@@ -76,6 +84,9 @@ beforeEach(() => {
   w.items.clear();
   w.requests = [];
   w.arrivals = [];
+  w.bills = [];
+  w.lots = {};
+  w.billsFail = false;
   w.offers = [offer("1")];
   for (const id of ["1", "2", "3"]) w.items.set(id, item(id));
   w.sales.set("1", { vendor: "Other brand", days: { "2026-12-20": 60 } });
@@ -125,6 +136,25 @@ describe("opening an order", () => {
     expect(again.requests["1"]).toBeUndefined();
     expect(again.onOrder["1"]).toMatchObject({ units: 24, held: 2 });
     expect(again.handle).toBe(`plan-acme-${v.today}-2`);
+  });
+});
+
+describe("unpaid bills beside the budget", () => {
+  const receipt = (n: number, over: object = {}) => ({ handle: `receipt-acme-${n}`, distributorHandle: "acme", invoiceNumber: String(n), invoiceDate: "2020-01-01", status: "closed", ...over });
+
+  it("adds up what nobody has marked paid", async () => {
+    w.bills = [receipt(1, { freight: { amount: "5.00" } }), receipt(2, { paidAt: "2026-12-20T12:00:00Z" }), receipt(3, { distributorHandle: "northside" })];
+    for (const n of [1, 2, 3]) w.lots[`receipt-acme-${n}`] = [{ quantityReceived: 10, enteredCost: { amount: "2.00" } }];
+    const { bills } = await load();
+    expect(bills!.total).toBe("45.00");
+    expect(bills!.groups.map((g) => [g.kind, g.total])).toEqual([["overdue", "25.00"], ["unknown", "20.00"]]);
+  });
+
+  it("an order can still be built when they can't be read", async () => {
+    w.billsFail = true;
+    const v = await load();
+    expect(v.bills).toBeNull();
+    expect(v.items).toHaveLength(2);
   });
 });
 

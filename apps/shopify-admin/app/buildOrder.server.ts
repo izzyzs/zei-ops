@@ -6,6 +6,7 @@ import {
   arrivedSince, findVariantsByCode, listDistributors, listPlans, loadAllOffers, loadPlan, openRequests, orderableItems, patient, PlanChanged, receivedLinesFor, receivingLocation, savePlan, withLines,
   type AdminGraphql, type DistributorEntry, type OrderableItem, type PlanSummary, type StoredOffer, type StoredPlan, type StoredRequest,
 } from "@zei-ops/adapter-shopify";
+import { unpaidBills, type BillsView } from "./bills.server";
 import type { BuyData, BuyItem, BuyRequest } from "./buildOrder";
 import { ledgerLotHandlesByPrefix } from "./ledger.server";
 import type { SalesCoverage } from "./salesHistory";
@@ -78,6 +79,8 @@ export interface BuildOrderView extends BuyData {
   unconfirmed: { text: string; quantity: number; requestedAt: string }[];
   /** Pack sizes from earlier orders with this distributor, by product. */
   packs: Record<string, number>;
+  /** What the store still owes on earlier deliveries, from every distributor. Null when it couldn't be read. */
+  bills: BillsView | null;
 }
 
 function buyItem(o: OrderableItem, sales: DailySales | undefined, ctx: { through: string; recentDays: number; today: string; distributor: string; names: Map<string, string>; offers: StoredOffer[]; hasOffers: boolean; lastPack?: number; bought: boolean }): BuyItem {
@@ -131,6 +134,12 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     sales.forVendor(distributor.name),
   ]);
 
+  // Only for information, so an order can still be built when it can't be read.
+  const owed = unpaidBills(shop, graphql, distributors, today).catch((e) => {
+    console.error("Unpaid bills not read", e);
+    return null;
+  });
+
   // Customer requests a plan doesn't cover yet, and units on their way.
   const wanted = requests.filter((r) => countsForOrdering(r) && r.itemId);
   const open = new Map(wanted.map((r) => [r.id, { quantity: r.quantity, requestedAt: r.requestedAt }]));
@@ -144,6 +153,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     // About a year of orders placed with this distributor.
     Promise.all(mine.filter((p) => p.status === "sent" || p.status === "received").sort((a, b) => b.plannedDate.localeCompare(a.plannedDate)).slice(0, 26).map((p) => withLines(graphql, p))),
   ]);
+  const bills = await owed;
   const now = new Date();
   const covered = coveredRequests(live, receivedLines, arrivals, open, now);
   // For every product: one from another Vendor can be added by hand.
@@ -191,6 +201,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     notInCatalog: notInCatalog(requests),
     unconfirmed: unconfirmed.map((r) => ({ text: r.freeText ?? "", quantity: r.quantity, requestedAt: r.requestedAt ? dayOf(r.requestedAt) : "" })),
     packs: Object.fromEntries(lastPack),
+    bills,
   };
 }
 

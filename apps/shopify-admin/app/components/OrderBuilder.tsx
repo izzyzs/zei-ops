@@ -464,6 +464,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
           </button>
         ) : null}
       </div>
+      <Bills view={view} />
       {!view.sales ? <div className="note bad">No sales have been read yet, so nothing can be suggested. Go back to All orders and press Refresh sales.</div> : null}
       {view.sales && !view.hasOffers ? (
         <div className="note">There are no saved prices from {view.distributor.name} yet, so this list is every product with {view.distributor.name} as its Vendor, at Shopify's Cost per item. Some may not be sold by them.</div>
@@ -576,6 +577,26 @@ function WindowBox({ value, busy, onWindow }: { value: number; busy: boolean; on
     } else setText(String(value));
   };
   return <input type="text" inputMode="numeric" aria-label="Recent sales, days" disabled={busy} value={text} onChange={(e) => setText(e.target.value)} onBlur={apply} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />;
+}
+
+/** What is still owed, beside the budget. Bills are marked paid on their own page: this screen writes only orders. */
+function Bills({ view }: { view: BuildOrderView }) {
+  if (!view.bills) return <p className="small">The unpaid bills couldn't be read. Reload the page to try again.</p>;
+  const { groups, total } = view.bills;
+  if (!groups.length) return <p className="small">No unpaid bills from invoices received in the app.</p>;
+  const says = (g: (typeof groups)[number]) => (g.kind === "overdue" ? "overdue" : g.kind === "week" ? `due ${day(g.from!)} to ${day(g.to!)}` : "no due date");
+  return (
+    <p style={{ margin: "12px 0" }}>
+      <b>{money(total)} in unpaid bills</b>
+      {groups.map((g) => (
+        <span key={g.from ?? g.kind} style={g.kind === "overdue" ? { color: "#8e1f0b" } : undefined}>
+          {" · "}
+          {money(g.total)} {says(g)}
+        </span>
+      ))}{" "}
+      <s-link href="/app/bills">See the bills</s-link>
+    </p>
+  );
 }
 
 function Requests({ view }: { view: BuildOrderView }) {

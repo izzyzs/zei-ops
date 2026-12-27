@@ -9,6 +9,11 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **Steady sellers get about two weeks of stock, then profit per dollar decides.** This replaces covering steady sellers in full first. Why: with a tight budget, profit first earned more in a check on a real order, and the two weeks keep the basics from running out. The two weeks is a starting value and hasn't been tested.
 - **Days to pay is a number on the distributor,** with 0 for paid upfront or on delivery. Such orders should earn back their cost before the next order. A distributor whose orders only fill gaps can be marked as having no payback target.
 
+- **A bill counts as paid when someone presses "Paid",** not on its due date. Overdue ones stay, marked. Why: an automatic rule would hide bills that are paid late. The cost is that a forgotten tap leaves the total too high.
+- **Only invoices received in the app are listed.** Older bills aren't typed in. Why: nothing to set up; the total is right once the older bills have been paid.
+- **"Paid" is on its own page, not on Build order.** Why: Build order writes only orders (P4), and paying is often a different person's job.
+- **Bills from distributors paid upfront or on delivery are left out.** Why: they are paid before anyone could press a button.
+
 ## 2026-12-26: the app asks for older orders
 
 - **`read_all_orders` is added to the scopes,** next to `read_orders`. Why: Build order needs a year of sales, and `read_orders` gives 60 days. A new app version has to be released and approved on each store; nothing breaks before that. Build order only reads units sold from it, and the cost ledger still starts at go-live.
