@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openInvoice, type RecordStore } from "@zei-ops/core";
 import { acmeReceipt } from "../../core/src/testing/receiptFixture";
 import type { DistributorRecord } from "./offers";
-import { getReceipt, listReceipts, receiptFields, receiptStore, receivedSoFar } from "./receipts";
+import { getReceipt, listReceipts, receiptBills, setReceiptPaid, receiptFields, receiptStore, receivedSoFar } from "./receipts";
 import { uploadFile } from "./files";
 import type { AdminGraphql } from "./setup/runSetup";
 
@@ -162,5 +162,41 @@ describe("uploadFile", () => {
       uploadFile(graphql, { filename: "a.pdf", mimeType: "application/pdf", data: new Blob(["x"]) }, async () => ({ ok: false, status: 403, text: async () => "denied" })),
     ).rejects.toThrow(/403/);
     expect(calls).toEqual(["StageUpload"]);
+  });
+});
+
+describe("bills", () => {
+  /** One receipt whose fields a write changes, as Shopify does. */
+  function store(fields: Record<string, string> = {}) {
+    const writes: { key: string; value: string }[][] = [];
+    const graphql: AdminGraphql = async (query, vars: any = {}) => {
+      const f = (key: string) => (fields[key] ? { value: fields[key] } : null);
+      if (query.includes("query ReceiptPaid")) return { metaobjectByHandle: vars.handle === "receipt-acme-1" ? { id: "1", paidAt: f("paid_at") } : null };
+      if (query.includes("query ReceiptBills")) {
+        const node = { handle: "receipt-acme-1", distributor: { reference: { handle: "acme" } }, number: { value: "1" }, date: { value: "2026-12-01" }, freight: { value: '{"amount":"5.0","currency_code":"USD"}' }, discount: null, status: { value: "closed" }, paidAt: f("paid_at"), paidBy: f("paid_by") };
+        return { metaobjects: { pageInfo: { hasNextPage: !vars.after, endCursor: "c" }, nodes: vars.after ? [node] : [] } };
+      }
+      writes.push(vars.fields);
+      for (const x of vars.fields) fields[x.key] = x.value;
+      return { metaobjectUpsert: { metaobject: { id: "1", handle: vars.handle }, userErrors: [] } };
+    };
+    return { graphql, writes };
+  }
+
+  it("marks a bill paid and back, writing only the paid fields and only once", async () => {
+    const s = store();
+    const paid = { at: "2026-12-27T15:00:00.000Z", by: "Ana" };
+    await setReceiptPaid(s.graphql, "receipt-acme-1", paid);
+    await setReceiptPaid(s.graphql, "receipt-acme-1", { ...paid, by: "Ben" });
+    expect(await receiptBills(s.graphql)).toEqual([{ handle: "receipt-acme-1", distributorHandle: "acme", invoiceNumber: "1", invoiceDate: "2026-12-01", freight: { amount: "5.00", currencyCode: "USD" }, invoiceDiscount: undefined, status: "closed", paidAt: paid.at, paidBy: "Ana" }]);
+    await setReceiptPaid(s.graphql, "receipt-acme-1", null);
+    expect((await receiptBills(s.graphql))[0]!.paidAt).toBeUndefined();
+    expect(s.writes.map((w) => w.map((f) => f.key))).toEqual([["paid_at", "paid_by"], ["paid_at", "paid_by"]]);
+  });
+
+  it("never makes a receipt", async () => {
+    const s = store();
+    await expect(setReceiptPaid(s.graphql, "receipt-acme-2", { at: "t", by: "Ana" })).rejects.toThrow(/no longer exists/);
+    expect(s.writes).toEqual([]);
   });
 });

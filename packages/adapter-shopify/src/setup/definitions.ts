@@ -117,6 +117,8 @@ export const METAOBJECTS: MetaobjectDef[] = [
       { key: "status", name: "Status", type: "single_line_text_field", required: true, choices: ["open", "closed"], adminFilterable: true },
       { key: "closed_by", name: "Closed by", type: "single_line_text_field", description: "Latest close" },
       { key: "closed_at", name: "Closed at", type: "date_time", description: "Latest close" },
+      { key: "paid_at", name: "Paid at", type: "date_time", description: "When someone marked the bill paid. Empty while it is owed" },
+      { key: "paid_by", name: "Marked paid by", type: "single_line_text_field" },
       { key: "history", name: "History", type: "json", description: "Closes, reopens and cost changes: what, old value, new value, who, when" },
     ],
     removedFields: [

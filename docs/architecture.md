@@ -1,6 +1,6 @@
 # Architecture
 
-zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins**, **Distributors**, **Request form** setup and **Build order**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
+zei-ops is one embedded Shopify app plus a separate invoice extraction service, built on a platform-agnostic core. It adds eight custom record types (metaobjects) to the store, app pages inside Shopify Admin (**Receive stock**, **Adjust stock**, **Margins**, **Distributors**, **Request form** setup, **Build order** and **Bills to pay**) and a staff request form on its own page. The records people work with live in the store, so people with Admin access can view and fix them there. The one exception is the FIFO cost ledger, which lives in the app's own Postgres database (see Cost ledger and margins).
 
 Phase 1 includes receiving into an invoice opened by hand (since Dec 16; nothing is read from the invoice to pre-fill it) and FIFO margins. Order plans never pre-fill receipts: receiving always starts from the invoice that actually arrived.
 
@@ -42,7 +42,7 @@ The product is kept separable from Shopify and from any one store. Shopify is on
 | `packages/request-form` | The request form's database code and sign-in: its link (QR code), the staff list with hashed PINs, the signed phone cookie, and the catalog search copy. Plain SQL that SQLite and Postgres both accept | No | No | Later |
 | `packages/invoice-reader` | Reads an invoice with a Claude model: the `Extractor` interface in TypeScript, `VisionModelExtractor`, and the loader for the deployment's reader config. Used only on the server | No | No | Later |
 | `packages/adapter-shopify` | Implements the interfaces with the Admin API and metaobjects | Yes | No | Later |
-| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Product costs, Margins, Distributors, Request form setup, Build order), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
+| `apps/shopify-admin` | The embedded Admin screens (Receive stock, Adjust stock, Product costs, Margins, Distributors, Request form setup, Build order, Bills to pay), the staff request form's page and the scheduled job routes (Shopify CLI app) | Yes | No | No |
 | `services/invoice-extract` | Python service that turns an invoice PDF or scan into structured lines. One `Extractor` interface with swappable implementations (AI reading, and an optional free template reader). Runs locally, not deployed | No | No | First |
 | Deployment repo (separate, private, one per store) | Store config: distributor templates, thresholds, store IDs and deployment settings | Yes | Yes | No |
 
@@ -115,6 +115,8 @@ One per invoice received (added Dec 14; simplified Dec 16). It is what the open-
 | `status` | single_line_text_field | Yes | Choices: open, closed (was open, finished until Dec 16). Closed means completed, not locked: it can still be edited, and every edit is logged in `history` (C5, Dec 17). Admin-filterable |
 | `closed_by` | single_line_text_field | No | Latest close (renamed from `finished_by` Dec 16) |
 | `closed_at` | date_time | No | Latest close (renamed from `finished_at` Dec 16) |
+| `paid_at` | date_time | No | When someone marked the bill paid on Bills to pay. Empty while it is owed |
+| `paid_by` | single_line_text_field | No | Who marked it |
 | `history` | json | No | Audit trail: closes (with the freight and discount they replaced, when a closed invoice is closed again with other values), reopens, every cost change, and every count or correction saved after close (the product's units received before and after): what, old value, new value, staff name, time (replaces `corrections`, Dec 16; edits after close added Dec 17) |
 
 Not used since Dec 16, removed by setup in the receiving rework: `invoice_total`, `boxes`, `delivery_service`, `stamp_received_by`, `stamp_date` (the delivery stamp stays on paper), `lines`, `pages_done`, `received_record`, `finished_by`, `finished_at`, `corrections`.
@@ -539,6 +541,16 @@ One page in the app menu, **Product costs**. It answers "what does each distribu
 - Shopify's on-hand count, Cost per item and selling price, for reference.
 
 The page only reads. It never changes offers, lots, stock or Cost per item. Build order can open the same view from any line.
+
+## Bills to pay page
+
+One page in the app menu, **Bills to pay** (`/app/bills`). It lists the invoices received in the app that nobody has marked paid: overdue ones first, then week by week (Monday to Sunday) by due date. The due date is the invoice date plus the distributor's `days_to_pay`. A distributor with no `days_to_pay` has its bills under "No due date". One with 0 is paid upfront or on delivery, so its invoices are never listed.
+
+The amount is what was received at the entered costs, plus freight, less the invoice discount. Freight and discount are typed at Close, so an open invoice's amount can still change, and it says so. An invoice nothing has been received on is left out.
+
+**Paid** marks a bill paid. A bill never counts as paid on its own, so one past its due date stays until someone presses it. The last 20 marked paid are listed below, each with **Not paid** to undo a wrong tap. The page writes only `paid_at` and `paid_by` on the `receipt`; the app pays nothing itself. Bills from before the app aren't there, so the total is too low for the first weeks.
+
+Build order shows the same totals beside its budget and links here (P4: Build order itself writes only orders). If they can't be read within 10 seconds, the order opens without them.
 
 ## Build order screen
 

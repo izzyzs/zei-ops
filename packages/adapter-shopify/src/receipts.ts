@@ -189,3 +189,68 @@ export async function variantTitles(graphql: AdminGraphql, itemIds: string[]): P
   }
   return out;
 }
+
+export interface ReceiptBill extends Pick<Receipt, "handle" | "distributorHandle" | "invoiceNumber" | "invoiceDate" | "freight" | "invoiceDiscount" | "status"> {
+  paidAt?: string;
+  paidBy?: string;
+}
+
+const BILLS = `#graphql
+  query ReceiptBills($after: String) {
+    metaobjects(type: "receipt", first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        handle
+        distributor: field(key: "distributor") { reference { ... on Metaobject { handle } } }
+        number: field(key: "invoice_number") { value }
+        date: field(key: "invoice_date") { value }
+        freight: field(key: "freight") { value }
+        discount: field(key: "invoice_discount") { value }
+        status: field(key: "status") { value }
+        paidAt: field(key: "paid_at") { value }
+        paidBy: field(key: "paid_by") { value }
+      }
+    }
+  }`;
+
+/** Every invoice received in the app as a bill, paid or not. Shopify can't search for an empty field, so all are read, in the default order: one changed during the read can't be skipped. */
+export async function receiptBills(graphql: AdminGraphql): Promise<ReceiptBill[]> {
+  const out: ReceiptBill[] = [];
+  for (let after: string | null = null; ; ) {
+    const page: any = (await graphql(BILLS, { after })).metaobjects;
+    for (const n of page.nodes) {
+      out.push({
+        handle: n.handle,
+        distributorHandle: n.distributor?.reference?.handle ?? "",
+        invoiceNumber: n.number?.value ?? "",
+        invoiceDate: n.date?.value ?? "",
+        freight: readMoney(n.freight?.value ?? undefined),
+        invoiceDiscount: readMoney(n.discount?.value ?? undefined),
+        status: n.status?.value === "closed" ? "closed" : "open",
+        ...(n.paidAt?.value ? { paidAt: n.paidAt.value } : {}),
+        ...(n.paidBy?.value ? { paidBy: n.paidBy.value } : {}),
+      });
+    }
+    if (!page.pageInfo.hasNextPage) return out;
+    after = page.pageInfo.endCursor;
+  }
+}
+
+const PAID = `#graphql
+  query ReceiptPaid($handle: String!) {
+    metaobjectByHandle(handle: { type: "receipt", handle: $handle }) { id paidAt: field(key: "paid_at") { value } }
+  }`;
+
+/**
+ * Marks an invoice's bill paid, or not paid (null). Writes only the two paid
+ * fields, so someone receiving on the same invoice loses nothing. A repeated
+ * tap changes nothing, and it never makes a receipt (R6).
+ */
+export async function setReceiptPaid(graphql: AdminGraphql, handle: string, paid: { at: string; by: string } | null): Promise<void> {
+  const node: any = (await graphql(PAID, { handle })).metaobjectByHandle;
+  if (!node) throw new Error("This invoice no longer exists.");
+  if (!!node.paidAt?.value === !!paid) return;
+  const fields = [{ key: "paid_at", value: paid?.at ?? "" }, { key: "paid_by", value: paid?.by ?? "" }];
+  const r: any = (await graphql(UPSERT, { handle, fields })).metaobjectUpsert;
+  if (r.userErrors.length) throw new Error(r.userErrors.map((e: { message: string }) => e.message).join("; "));
+}
