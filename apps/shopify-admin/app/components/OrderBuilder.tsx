@@ -1,6 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { addDays } from "@zei-ops/core";
-import { buildOrder, editsFromPlan, isPrice, knownCost, planLines, recalculate, type BuyData, type BuyItem, type BuyInputs, type Edit, type Edits, type Row, type Section } from "../buildOrder";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { addDays, cleanTyped, typedItemId, TYPED_LIMITS } from "@zei-ops/core";
+import { buildOrder, editsFromPlan, isNewItem, isPrice, knownCost, planLines, recalculate, typedLines, withTyped, type BuyData, type BuyItem, type BuyInputs, type BuyRequest, type Edit, type Edits, type Order, type Row, type Section, type TypedLine } from "../buildOrder";
 import type { BuildOrderView, SaveOrder } from "../buildOrder.server";
 
 /**
@@ -64,6 +64,11 @@ const CSS = `
 .bo .more input[type=text] { width: 92px; }
 .bo .more label.check { display: flex; align-items: center; gap: 6px; min-height: 40px; font-size: 14px; }
 .bo .more input[type=checkbox] { width: 20px; height: 20px; }
+.bo .panel { border: 1px solid #ddd; border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+.bo .panel .inputs { margin: 8px 0; }
+.bo .panel .wide input { width: 260px; max-width: 100%; }
+.bo .ask { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 0; border-top: 1px solid #eee; }
+.bo .ask > div { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
 .bo section { margin-top: 20px; }
 .bo h3 { font-size: 16px; margin: 0; display: inline; }
 .bo summary { cursor: pointer; padding: 8px 0; }
@@ -77,7 +82,7 @@ const CSS = `
 }`;
 
 /** A box for a whole number. Empty means "not set". */
-function NumberBox({ value, onChange, label, min = 0, placeholder, empty }: { value: number | undefined; /** What an empty box is reported as by the caller. */ empty?: number; onChange(v: number | undefined): void; label: string; min?: number; placeholder?: string }) {
+function NumberBox({ value, onChange, label, min = 0, max = 999_999, placeholder, empty }: { value: number | undefined; /** What an empty box is reported as by the caller. */ empty?: number; onChange(v: number | undefined): void; label: string; min?: number; max?: number; placeholder?: string }) {
   const [text, setText] = useState(value === undefined ? "" : String(value));
   const [typing, setTyping] = useState(false);
   // What this box last reported. A value from anywhere else (the + button, on a
@@ -87,7 +92,7 @@ function NumberBox({ value, onChange, label, min = 0, placeholder, empty }: { va
     if (!typing || value !== told.current) setText(value === undefined ? "" : String(value));
     told.current = value;
   }, [value, typing]);
-  const ok = text.trim() === "" || (/^\d{1,6}$/.test(text.trim()) && Number(text) >= min);
+  const ok = text.trim() === "" || (/^\d{1,6}$/.test(text.trim()) && Number(text) >= min && Number(text) <= max);
   return (
     <input
       type="text"
@@ -104,7 +109,7 @@ function NumberBox({ value, onChange, label, min = 0, placeholder, empty }: { va
       onChange={(e) => {
         const t = e.target.value;
         setText(t);
-        const n = t.trim() === "" ? undefined : /^\d{1,6}$/.test(t.trim()) && Number(t) >= min ? Number(t) : null;
+        const n = t.trim() === "" ? undefined : /^\d{1,6}$/.test(t.trim()) && Number(t) >= min && Number(t) <= max ? Number(t) : null;
         if (n === null) return;
         told.current = n ?? empty;
         onChange(n);
@@ -131,17 +136,20 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
       <div className="info">
         <div className="name">{item.title}</div>
         <div className="small">
-          {[item.offer?.vendorItemId ? `Item ${item.offer.vendorItemId}` : null, item.barcode ?? item.sku].filter(Boolean).join(" · ")}
+          {[item.typed ? "Not in Shopify yet" : null, item.typed?.itemNumber ? `Item ${item.typed.itemNumber}` : null, item.offer?.vendorItemId ? `Item ${item.offer.vendorItemId}` : null, item.barcode ?? item.sku].filter(Boolean).join(" · ")}
         </div>
-        <div className="small">
+        {item.typed ? null : <div className="small">
           {edit.shelf !== undefined ? `${edit.shelf} counted on the shelf` : item.onHand === null ? "Stock not tracked" : `${item.onHand} on hand`}
           {row.onOrder ? ` · ${row.onOrder.units} on order since ${day(row.onOrder.orders[0]!.sentAt)}` : ""} · sold {item.recentUnits} in {recentDays} days, {item.yearUnits} in 12 months
           {line.approved ? ` · lasts ${cover(row.coverAfter)} with this order` : row.coverNow !== null ? ` · lasts ${cover(row.coverNow)}` : ""}
-        </div>
+        </div>}
         <div className="flags">
           {requested ? <Flag kind="info">{count(requested, "unit")} asked for by customers</Flag> : null}
+          {ordering && row.kind === "new" ? <Flag kind="info">New item</Flag> : null}
+          {ordering && row.kind === "bring_back" ? <Flag kind="info">Bring back</Flag> : null}
+          {item.typed && row.onOrder ? <Flag kind="warn">{row.onOrder.units} already on order since {day(row.onOrder.orders[0]!.sentAt)}</Flag> : null}
           {edit.fresh ? <Flag kind="info">Needed now, wasn't when this was saved: {line.needed}</Flag> : null}
-          {ordering && !edit.fresh && line.approved !== line.needed ? <Flag>Needs {line.needed}</Flag> : null}
+          {ordering && !edit.fresh && row.kind !== "new" && line.approved !== line.needed ? <Flag>Needs {line.needed}</Flag> : null}
           {line.belowMoq ? <Flag kind="warn">Below MOQ ({item.offer?.moq})</Flag> : null}
           {line.approved > 0 && line.approved % step ? <Flag kind="warn">Not a full pack of {step}</Flag> : null}
           {!row.cost ? <Flag kind="warn">No cost: not in the total</Flag> : null}
@@ -155,7 +163,7 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
           {ordering && item.vendorOnly ? <Flag kind="warn">Check they sell it</Flag> : null}
         </div>
         <button type="button" className="link" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {open ? "Hide details" : "Price, pack, shelf count"}
+          {open ? "Hide details" : item.typed ? "Price, pack, remove" : "Price, pack, shelf count"}
         </button>
       </div>
       {ordering ? (
@@ -197,21 +205,21 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
             Pack size
             <NumberBox label={`Pack size of ${item.title}`} min={1} value={edit.pack} placeholder={String(item.packSize)} onChange={(pack) => set({ pack })} />
           </label>
-          <label>
+          {item.typed ? null : <label>
             Counted on shelf
             <NumberBox label={`Shelf count of ${item.title}`} value={edit.shelf} placeholder={item.onHand === null ? "" : String(item.onHand)} onChange={(shelf) => set({ shelf })} />
-          </label>
-          <label className="check">
+          </label>}
+          {item.typed ? null : <label className="check">
             <input type="checkbox" checked={!!edit.must} onChange={(e) => set({ must: e.target.checked || undefined })} /> Must-have
-          </label>
+          </label>}
           {edit.qty !== undefined ? (
             <button type="button" onClick={() => onRemove(id)}>
-              Undo my quantity
+              {item.typed ? "Remove from this order" : "Undo my quantity"}
             </button>
           ) : null}
-          <span className="small">
+          {item.typed ? <span className="small">Create it with Quick add when it arrives.</span> : <span className="small">
             Sells for {money(item.price)}. The shelf count is only for this order; it doesn't change Shopify's stock. <s-link href={`/app/costs?item=${id}`}>See costs and lots</s-link>
-          </span>
+          </span>}
         </div>
       ) : null}
     </div>
@@ -220,7 +228,7 @@ const ItemRow = memo(function ItemRow({ row, section, hit, recentDays, onChange,
 
 /** Unsaved work kept on this device, by order. */
 function useStash(key: string) {
-  const read = (): { edits: Edits; inputs: BuyInputs; notes: string; added: string[] } | null => {
+  const read = (): { edits: Edits; inputs: BuyInputs; notes: string; added: string[]; typed?: TypedLine[] } | null => {
     try {
       const t = window.localStorage.getItem(key);
       return t ? JSON.parse(t) : null;
@@ -244,19 +252,22 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   const [addedIds, setAddedIds] = useState<string[]>([]);
   const [read, setRead] = useState<{ days: number; items: BuyItem[] }>({ days: view.recentDays, items: [] });
   const [readFailed, setReadFailed] = useState(false);
-  const data: BuyData = useMemo(() => {
-    const have = new Set(view.items.map((i) => i.itemId));
-    return { items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}), ...(view.daysToPay !== undefined ? { daysToPay: view.daysToPay } : {}), ...(view.noPaybackTarget ? { noPaybackTarget: true } : {}) };
-  }, [view, read]);
-  const start = useMemo((): { edits: Edits; inputs: BuyInputs; notes: string } => {
-    const inputs = { days: view.saved?.daysToNextOrder ?? view.distributor.orderIntervalDays ?? 14, recentDays: view.recentDays, budget: view.saved?.budget ?? "" };
-    return { inputs, notes: view.saved?.notes ?? "", edits: view.saved ? editsFromPlan(view, view.saved.lines, inputs) : {} };
+  const start = useMemo((): { edits: Edits; inputs: BuyInputs; notes: string; typed: TypedLine[] } => {
+    const inputs: BuyInputs = { days: view.saved?.daysToNextOrder ?? view.distributor.orderIntervalDays ?? 14, recentDays: view.recentDays, budget: view.saved?.budget ?? "", ...(view.saved?.newItemShare !== undefined ? { newShare: view.saved.newItemShare } : {}) };
+    const typed = view.saved ? typedLines(view.saved.lines, view.notInCatalog.flatMap((n) => n.asked)) : [];
+    return { inputs, typed, notes: view.saved?.notes ?? "", edits: view.saved ? editsFromPlan(withTyped<BuyData>(view, typed), view.saved.lines, inputs) : {} };
     // Only what the page opened with; a change of the sales window keeps the buyer's work.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const [typed, setTyped] = useState(start.typed);
+  const data: BuyData = useMemo(() => {
+    const have = new Set(view.items.map((i) => i.itemId));
+    return withTyped<BuyData>({ items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}), ...(view.daysToPay !== undefined ? { daysToPay: view.daysToPay } : {}), ...(view.noPaybackTarget ? { noPaybackTarget: true } : {}) }, typed);
+  }, [view, read, typed]);
   const [edits, setEdits] = useState(start.edits);
   const [days, setDays] = useState<number>(start.inputs.days);
   const [budget, setBudget] = useState(start.inputs.budget);
+  const [newShare, setNewShare] = useState(start.inputs.newShare);
   const [notes, setNotes] = useState(start.notes);
   const [dirty, setDirty] = useState(false);
   const [restored, setRestored] = useState(false);
@@ -272,8 +283,9 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   const [hit, setHit] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const scan = useRef<HTMLInputElement>(null);
+  const share = useRef<HTMLLabelElement>(null);
 
-  const inputs: BuyInputs = useMemo(() => ({ days, recentDays: view.recentDays, budget }), [days, view.recentDays, budget]);
+  const inputs: BuyInputs = useMemo(() => ({ days, recentDays: view.recentDays, budget, ...(newShare !== undefined ? { newShare } : {}) }), [days, view.recentDays, budget, newShare]);
   const order = useMemo(() => buildOrder(data, edits, inputs), [data, edits, inputs]);
 
   // Put back unsaved work, once, after the page is on the screen.
@@ -281,19 +293,21 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     const kept = stash.read();
     if (!kept) return;
     setAddedIds(kept.added ?? []);
+    setTyped(kept.typed ?? start.typed);
     if (kept.inputs.recentDays !== view.recentDays) onWindow(kept.inputs.recentDays);
     setEdits(kept.edits);
     setDays(kept.inputs.days);
     setBudget(kept.inputs.budget);
+    setNewShare(kept.inputs.newShare);
     setNotes(kept.notes);
     setDirty(true);
     setRestored(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (dirty) stash.write({ edits, inputs, notes, added: addedIds });
+    if (dirty) stash.write({ edits, inputs, notes, added: addedIds, typed });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, edits, inputs, notes, addedIds, version]);
+  }, [dirty, edits, inputs, notes, addedIds, typed, version]);
 
   // What a restored or re-windowed order still needs to read about the added products.
   const missing = useMemo(() => {
@@ -337,7 +351,10 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
       setDirty(true);
       setEdits((all) => ({ ...all, [itemId]: { ...all[itemId], ...c, ...(c.qty !== undefined ? { fresh: undefined } : {}) } }));
     };
-    const remove = (itemId: string) => change(itemId, { qty: undefined, fresh: undefined });
+    const remove = (itemId: string) => {
+      setTyped((all) => all.filter((t) => typedItemId(t.product) !== itemId));
+      change(itemId, { qty: undefined, fresh: undefined });
+    };
     return { change, remove };
   }, []);
 
@@ -346,6 +363,8 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     setEdits(start.edits);
     setDays(start.inputs.days);
     setBudget(start.inputs.budget);
+    setNewShare(start.inputs.newShare);
+    setTyped(start.typed);
     setNotes(start.notes);
     setAddedIds([]);
     setRead({ days: view.recentDays, items: [] });
@@ -353,8 +372,42 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     setRestored(false);
   }
 
+  function goTo(itemId: string) {
+    setFilter("");
+    setHit(itemId);
+    setMessage(null);
+    window.setTimeout(() => document.getElementById(`item-${itemId}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 60);
+  }
+
+  /** A new item can be added only once its share of the budget is set. */
+  function needsShare(): boolean {
+    if (newShare !== undefined) return false;
+    setMessage("This is a new item: it had no sales in the last 12 months. Set the share for new items first, then add it.");
+    share.current?.querySelector("input")?.focus();
+    return true;
+  }
+
+  /** Puts a product that isn't in Shopify on the order. Says what is wrong, or null when it is added. */
+  function addTyped(t: { name: string; itemNumber: string; cost: string; perDozen: boolean; qty: number | undefined; requests: BuyRequest[] }): string | null {
+    const product = cleanTyped(t);
+    if (!product) return `Type a name of up to ${TYPED_LIMITS.name} letters, and an item number of up to ${TYPED_LIMITS.itemNumber}.`;
+    if (!t.qty) return "Type how many to order.";
+    if (t.cost.trim() && !isPrice(t.cost)) return "Type the price like 12.50.";
+    const id = typedItemId(product);
+    if (typed.some((x) => typedItemId(x.product) === id)) return "That product is already on this order.";
+    if (!t.requests.length && newShare === undefined) return "Set the share for new items first, then add it.";
+    setTyped((all) => [...all, { product, requests: t.requests }]);
+    setDirty(true);
+    // Nothing is kept from an earlier line with the same name.
+    setEdits((all) => ({ ...all, [id]: { qty: t.qty!, ...(t.cost.trim() ? { cost: t.cost.trim(), ...(t.perDozen ? { perDozen: true } : {}) } : {}) } }));
+    goTo(id);
+    return null;
+  }
+
   function show(item: BuyItem) {
     setChoices([]);
+    const there = Object.values(order.sections).flat().find((r) => r.item.itemId === item.itemId);
+    if (there?.edit.qty === undefined && isNewItem(item, data) && needsShare()) return;
     if (!data.items.some((i) => i.itemId === item.itemId)) {
       setRead((r) => ({ days: view.recentDays, items: [...(r.days === view.recentDays ? r.items.filter((i) => i.itemId !== item.itemId) : []), item] }));
       setAddedIds((ids) => (ids.includes(item.itemId) ? ids : [...ids, item.itemId]));
@@ -362,14 +415,11 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     const row = Object.values(order.sections).flat().find((r) => r.item.itemId === item.itemId);
     // Not on the order yet: put it there at 0, for the buyer to set.
     if (!row || (row.line.status !== "order" && row.edit.qty === undefined)) change(item.itemId, { qty: 0 });
-    setFilter("");
-    setHit(item.itemId);
-    setMessage(null);
-    window.setTimeout(() => document.getElementById(`item-${item.itemId}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 60);
+    goTo(item.itemId);
   }
 
   async function find(ask: { code?: string; itemIds?: string[] }) {
-    const here = data.items.filter((i) => (ask.itemIds ? ask.itemIds.includes(i.itemId) : [i.barcode, i.sku, i.offer?.vendorItemId].includes(ask.code)));
+    const here = data.items.filter((i) => (ask.itemIds ? ask.itemIds.includes(i.itemId) : [i.barcode, i.sku, i.offer?.vendorItemId, i.typed?.itemNumber].includes(ask.code)));
     if (here.length === 1) return show(here[0]!);
     if (here.length > 1) return setChoices(here);
     setFinding(true);
@@ -407,14 +457,15 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   const priceMoved = Object.values(edits).some((e) => e.was);
   const unsaved = dirty || priceMoved || !version;
   const tooMany = lines.length > 1024;
+  const noShare = order.newItems.products > 0 && newShare === undefined;
   function save() {
     sent.current = [edits, inputs, notes];
-    onSave({ handle, version, distributor: view.distributor.handle, plannedDate: view.saved?.plannedDate ?? view.today, days, recentDays: view.recentDays, budget: budget.trim(), notes, lines });
+    onSave({ handle, version, distributor: view.distributor.handle, plannedDate: view.saved?.plannedDate ?? view.today, days, recentDays: view.recentDays, budget: budget.trim(), ...(newShare !== undefined ? { newItemShare: newShare } : {}), notes, lines });
   }
 
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (r: Row) => {
-    const text = `${r.item.title} ${r.item.barcode ?? ""} ${r.item.sku ?? ""} ${r.item.offer?.vendorItemId ?? ""}`.toLowerCase();
+    const text = `${r.item.title} ${r.item.barcode ?? ""} ${r.item.sku ?? ""} ${r.item.offer?.vendorItemId ?? ""} ${r.item.typed?.itemNumber ?? ""}`.toLowerCase();
     return words.every((w) => text.includes(w));
   };
   const list = (section: Section, rows: Row[]) => rows.filter(matches).map((r) => <ItemRow key={r.item.itemId} row={r} section={section} hit={hit === r.item.itemId} recentDays={view.recentDays} onChange={change} onRemove={remove} />);
@@ -476,6 +527,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
         </span>
         {order.budgetLeft !== null ? <span>{money(order.budgetLeft)} of the budget left</span> : null}
         {order.overBudget ? <span style={{ color: "#8e1f0b" }}>{money(order.overBudget)} over the budget</span> : null}
+        {order.newItems.over ? <span style={{ color: "#8e1f0b" }}>New items are {money(order.newItems.over)} over their share</span> : null}
         {order.shortOfMinimum ? <span>{money(order.shortOfMinimum)} under their {money(view.orderMinimum)} minimum</span> : null}
         {order.payback ? (
           <span title={`What this order's own sales should bring in by ${view.daysToPay ? "the day its invoice is due" : "the next order"}. A guide only. New items count as zero, unless a customer asked for them.`}>
@@ -494,7 +546,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
               Purchase order
             </button>
           ) : null}
-          <button type="button" className="main" disabled={busy || badPrice || badBudget || tooMany || missing.length > 0 || !unsaved} onClick={save}>
+          <button type="button" className="main" disabled={busy || badPrice || badBudget || tooMany || noShare || missing.length > 0 || !unsaved} onClick={save}>
             {busy ? "Working…" : unsaved ? "Save draft" : "Saved"}
           </button>
         </span>
@@ -508,6 +560,10 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
       ) : null}
       {badPrice || badBudget ? <div className="note bad">Type prices like 12.50. The boxes in red need fixing before you can save.</div> : null}
       {tooMany ? <div className="note bad">An order can hold 1,024 products and this one has {lines.length}. Set a budget or a shorter time.</div> : null}
+
+      {noShare ? <div className="note bad">There are new items on this order. Set their share below before you save.</div> : null}
+
+      <NewItems view={view} order={order} typed={typed} share={newShare} shareRef={share} hasBudget={isPrice(budget)} onShare={(v) => (setNewShare(v), setDirty(true))} onAdd={addTyped} />
 
       <form className="scan" onSubmit={onScan}>
         <input ref={scan} type="text" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Scan or type a barcode to find or add a product" aria-label="Barcode, SKU or item number" />
@@ -557,7 +613,6 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
       {apart("vendor_only", "Check they sell it", `Their Vendor in Shopify is ${view.distributor.name}, but no invoice or price from them shows it.`, false)}
       {apart("enough", "Enough in stock", "What is on hand or on order covers the period.", false)}
       {apart("slow", "Left out", "They barely sell, or one pack would last over 120 days.", false)}
-      <Requests view={view} />
       <section>
         <label style={{ display: "grid", gap: 4 }}>
           Notes
@@ -599,23 +654,110 @@ function Bills({ view }: { view: BuildOrderView }) {
   );
 }
 
-function Requests({ view }: { view: BuildOrderView }) {
-  if (!view.notInCatalog.length && !view.unconfirmed.length) return null;
+/** The share of the budget for items nobody has bought before, what customers asked for, and a box to type a product that isn't in Shopify. */
+function NewItems({ view, order, typed, share, shareRef, hasBudget, onShare, onAdd }: {
+  view: BuildOrderView;
+  order: Order;
+  typed: TypedLine[];
+  share: number | undefined;
+  shareRef: RefObject<HTMLLabelElement>;
+  hasBudget: boolean;
+  onShare(v: number | undefined): void;
+  onAdd(t: { name: string; itemNumber: string; cost: string; perDozen: boolean; qty: number | undefined; requests: BuyRequest[] }): string | null;
+}) {
+  const blank = { name: "", itemNumber: "", cost: "", perDozen: false, qty: undefined as number | undefined, requests: [] as BuyRequest[] };
+  const [form, setForm] = useState<typeof blank | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const { newItems, bringBack } = order;
+  const last = view.lastNewItems;
+  const onOrder = new Set(typed.flatMap((t) => t.requests.map((r) => r.ref)));
+  const open = (f: typeof blank) => (setForm(f), setProblem(null));
+  const days = view.sales?.firstDay ? Math.round((Date.parse(view.sales.throughDay) - Date.parse(view.sales.firstDay)) / 86_400_000) : null;
   return (
-    <section>
-      <details>
-        <summary>
-          <h3>Asked for, not in the store ({view.notInCatalog.length})</h3>
-          <div className="small">Customer requests for products you don't carry, from any distributor. Nothing is added to the order.</div>
-        </summary>
-        {view.notInCatalog.map((r, i) => (
-          <div key={i} style={{ padding: "8px 0", borderBottom: "1px solid #eee" }}>
-            {count(r.units, "unit")} in {count(r.requests, "request")}: {r.barcode ? `barcode ${r.barcode}` : ""} {r.link && /^https?:\/\//.test(r.link) ? <a href={r.link} target="_blank" rel="noreferrer">product page</a> : null} {r.notes.join("; ")}
-            {r.photos.length ? <span className="small"> {count(r.photos.length, "photo")} in the request</span> : null}
+    <div className="panel">
+      <h3>New items and requests</h3>
+      <div className="inputs">
+        <label ref={shareRef}>
+          Share for new items, %
+          <NumberBox label="Share for new items, percent" value={share} max={100} onChange={onShare} />
+        </label>
+        <span>
+          {newItems.products
+            ? `${count(newItems.products, "new item")}, ${money(newItems.amount)}${newItems.allowed !== null ? ` of ${money(newItems.allowed)}` : ""} (${newItems.percent}% of the ${hasBudget ? "budget" : "order"})`
+            : newItems.allowed !== null
+              ? `Up to ${money(newItems.allowed)} for new items`
+              : "Set it before adding a new item."}
+          <div className="small">
+            {last ? `Last order (${day(last.plannedDate)}): ${last.set !== undefined ? `set to ${last.set}%, ` : ""}${last.used}% used. ` : ""}
+            New means no sales in 12 months{days !== null && days < 330 ? `, but only ${days} days of sales have been read, so an older seller counts as new too` : ""}. Items customers asked for don't use the share.
           </div>
-        ))}
-        {view.unconfirmed.length ? <p className="small">Only described, so they don't count: {view.unconfirmed.map((u) => `${u.text} (${u.quantity}, ${day(u.requestedAt)})`).join("; ")}</p> : null}
-      </details>
-    </section>
+          {bringBack.products ? <div className="small">"Bring back" items on this order: {count(bringBack.products, "item")}, {money(bringBack.amount)}. They have no limit.</div> : null}
+        </span>
+      </div>
+      {view.notInCatalog.length ? <div className="small">Customers asked for these, and you don't carry them:</div> : null}
+      {view.notInCatalog.map((r) => {
+        const left = r.asked.filter((a) => !onOrder.has(a.ref));
+        return (
+          <div key={r.asked[0]!.ref} className="ask">
+            <div>
+              {r.notes.join("; ") || (r.barcode ? `Barcode ${r.barcode}` : "No description")}
+              <div className="small">
+                {count(r.units, "unit")} in {count(r.requests, "request")}
+                {r.notes.length && r.barcode ? ` · barcode ${r.barcode}` : ""}
+                {r.link && /^https?:\/\//.test(r.link) ? <> · <a href={r.link} target="_blank" rel="noreferrer">product page</a></> : null}
+                {r.photos.length ? ` · ${count(r.photos.length, "photo")} in the request` : ""}
+              </div>
+            </div>
+            {left.length ? (
+              <button type="button" onClick={() => open({ ...blank, name: r.notes[0] ?? "", qty: left.reduce((n, a) => n + a.quantity, 0), requests: left })}>
+                Add to this order
+              </button>
+            ) : (
+              <span className="small">On this order</span>
+            )}
+          </div>
+        );
+      })}
+      {view.unconfirmed.length ? <p className="small">Only described, so they don't count: {view.unconfirmed.map((u) => `${u.text} (${u.quantity}, ${day(u.requestedAt)})`).join("; ")}</p> : null}
+      {form ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const wrong = onAdd(form);
+            setProblem(wrong);
+            if (!wrong) setForm(null);
+          }}
+        >
+          <div className="inputs">
+            <label className="wide">
+              Product name
+              <input type="text" autoFocus value={form.name} maxLength={TYPED_LIMITS.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </label>
+            <label>
+              Their item number
+              <input type="text" value={form.itemNumber} maxLength={TYPED_LIMITS.itemNumber} onChange={(e) => setForm({ ...form, itemNumber: e.target.value })} />
+            </label>
+            <label>
+              {form.perDozen ? "Price per dozen" : "Price per unit"}
+              <input type="text" inputMode="decimal" className={form.cost && !isPrice(form.cost) ? "bad" : ""} value={form.cost} onChange={(e) => setForm({ ...form, cost: e.target.value })} />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", minHeight: 40 }}>
+              <input type="checkbox" style={{ width: 20, height: 20 }} checked={form.perDozen} onChange={(e) => setForm({ ...form, perDozen: e.target.checked })} /> Per dozen
+            </label>
+            <label>
+              Quantity
+              <NumberBox label="Quantity to order" min={1} value={form.qty} onChange={(qty) => setForm((f) => f && { ...f, qty })} />
+            </label>
+            <button type="submit" className="main">Add</button>
+            <button type="button" onClick={() => setForm(null)}>Cancel</button>
+          </div>
+          {problem ? <div className="note bad">{problem}</div> : null}
+        </form>
+      ) : (
+        <button type="button" onClick={() => open(blank)}>
+          Type a product that isn't in Shopify
+        </button>
+      )}
+    </div>
   );
 }

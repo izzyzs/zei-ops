@@ -14,6 +14,11 @@ Product decisions for zei-ops and why they were made. Newest entries go at the t
 - **"Paid" is on its own page, not on Build order.** Why: Build order writes only orders (P4), and paying is often a different person's job.
 - **Bills from distributors paid upfront or on delivery are left out.** Why: they are paid before anyone could press a button.
 
+- **New items need a share of the budget, set on each order before any can be added.** New means no sales in the last 12 months. The last order's share is shown and no number is suggested. Going over is flagged, not blocked. Why: nothing is known about these items, so how much to risk on them is a person's decision, made on purpose.
+- **"Bring back?" items and items customers asked for don't use the share.** "Bring back?" items are added up apart, with no limit. Why: they have a sales record, and a requested item has a buyer waiting.
+- **A product that isn't in Shopify can be typed on an order.** Creating the product first was the alternative. Why: products that never arrive would stay in the catalog, and writing them on the paper order would leave the total and the share wrong. `variant` on `order_plan_line` is now optional for this.
+- **A typed product counts as arrived in full when its order is marked received.** Why: its store item is only made on arrival, so nothing links the two.
+
 ## 2026-12-26: the app asks for older orders
 
 - **`read_all_orders` is added to the scopes,** next to `read_orders`. Why: Build order needs a year of sales, and `read_orders` gives 60 days. A new app version has to be released and approved on each store; nothing breaks before that. Build order only reads units sold from it, and the cost ledger still starts at go-live.

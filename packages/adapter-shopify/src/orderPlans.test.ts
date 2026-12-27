@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { OrderPlan, PlanLine } from "@zei-ops/core";
+import { typedItemId, type OrderPlan, type PlanLine } from "@zei-ops/core";
 import { arrivedSince, listPlans, loadPlan, orderableItems, PlanChanged, receivedLinesFor, savePlan } from "./orderPlans";
 import type { AdminGraphql } from "./setup/runSetup";
 
@@ -85,6 +85,20 @@ describe("savePlan", () => {
     expect([...written].sort()).toEqual(["order_plan", "order_plan_line"]);
     expect(new Set(s.calls.map((c) => c.op))).toEqual(new Set(["OrderPlanByHandle", "OrderPlanLines", "UpsertOrderPlanLines", "UpsertOrderPlan", "DeleteOrderPlanLines"]));
     expect([...s.objects.values()].filter((o) => o.type === "order_plan_line").map((o) => o.handle.replace(/-[a-z0-9]+$/, ""))).toEqual(["plan-acme-2026-12-26-1-v1", "plan-acme-2026-12-26-1-v3"]);
+  });
+
+  it("keeps the new-item share, and a product typed on the order without a store item (P4: it makes none)", async () => {
+    const s = fakeShopify();
+    const typed = { name: "Shea Curl Cream 12 oz", itemNumber: "SC-12" };
+    const lines = [line(typedItemId(typed), { typed, newItem: true, requestRefs: ["gid://shopify/Metaobject/71"] }), line(typedItemId({ name: "No number" }), { typed: { name: "No number" } })];
+    const p = await savePlan(s.graphql, plan({ lines, newItemShare: 0 }), acme, null);
+    const back = (await loadPlan(s.graphql, p.handle, [acme]))!;
+    expect(back.lines).toEqual(lines);
+    expect(back.newItemShare).toBe(0);
+    expect([...new Set(s.calls.flatMap((c) => c.types))].sort()).toEqual(["order_plan", "order_plan_line"]);
+    expect([...s.objects.values()].filter((o) => o.type === "order_plan_line").some((o) => o.fields.has("variant"))).toBe(false);
+    const again = await savePlan(s.graphql, { ...back, newItemShare: undefined }, acme, back.version);
+    expect((await loadPlan(s.graphql, again.handle, [acme]))!.newItemShare).toBeUndefined();
   });
 
   it("writes only the lines that changed, and clears values taken off a line", async () => {

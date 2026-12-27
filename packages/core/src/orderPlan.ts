@@ -98,6 +98,20 @@ export interface OrderLine {
   unknownStock: boolean;
 }
 
+/**
+ * - new: no sales in 12 months, so nothing is known about it. It uses the order's new-item share.
+ * - bring_back: sold in the past year, but out of stock with no recent sales. Added up apart, with no limit.
+ * - known: everything else, and anything a customer asked for.
+ */
+export type ItemKind = "new" | "bring_back" | "known";
+
+export function itemKind(i: Pick<OrderItem, "onHand" | "shelfCount" | "requested" | "recentUnits" | "yearUnits">): ItemKind {
+  if ((i.requested ?? 0) > 0) return "known";
+  if (i.recentUnits <= 0 && i.yearUnits <= 0) return "new";
+  const shelf = i.shelfCount ?? i.onHand;
+  return shelf !== null && shelf <= 0 && i.recentUnits <= 0 ? "bring_back" : "known";
+}
+
 /** Days the stock lasts with `ordered` more units, or null when nothing sells. */
 export const coverDays = (line: Pick<OrderLine, "available" | "dailySales">, ordered: number): number | null =>
   line.dailySales > 0 ? (line.available + ordered) / line.dailySales : null;
