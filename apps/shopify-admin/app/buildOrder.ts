@@ -1,5 +1,5 @@
 import {
-  addOns, coverDays, DEFAULT_ORDER_RULES, perUnit, planLineAmount, requestsCovered, suggestOrder, sumMoney, toMicros,
+  addOns, coverDays, DEFAULT_ORDER_RULES, expectedBack, perUnit, planLineAmount, requestsCovered, suggestOrder, sumMoney, toMicros,
   type OnOrder, type OrderItem, type OrderLine, type PlanLine,
 } from "@zei-ops/core";
 
@@ -64,6 +64,19 @@ export interface BuyData {
   onOrder: Record<string, OnOrder>;
   requests: Record<string, BuyRequest[]>;
   orderMinimum?: string;
+  /** Days from the invoice until it is due; 0 when paid upfront or on delivery. Left out when nobody has said. */
+  daysToPay?: number;
+  noPaybackTarget?: boolean;
+}
+
+/** How much of the order's bill its own sales are expected to bring in by the due date. A guide; it never blocks an order. */
+export interface Payback {
+  /** Days from today: the days to pay, or with none, the days until the next order. */
+  days: number;
+  /** Dollars. */
+  back: string;
+  /** Of the total, in whole percent. */
+  percent: number;
 }
 
 export const isPrice = (t: string | undefined): t is string => !!t && /^\d{1,7}(\.\d{1,2})?$/.test(t.trim());
@@ -101,6 +114,8 @@ export interface Order {
   overBudget: string | null;
   budgetLeft: string | null;
   addOns: Row[];
+  /** Left out for a distributor with no payback target or no days to pay, and while nothing with a cost is ordered. */
+  payback: Payback | null;
 }
 
 const dollars = (micros: bigint) => (Number(micros) / 1e6).toFixed(2);
@@ -128,7 +143,8 @@ function ruleItem(i: BuyItem, e: Edit, data: BuyData): OrderItem {
 
 export function buildOrder(data: BuyData, edits: Edits, inputs: BuyInputs): Order {
   const budget = isPrice(inputs.budget) ? inputs.budget.trim() : null;
-  const lines = suggestOrder(data.items.map((i) => ruleItem(i, edits[i.itemId] ?? {}, data)), { daysToNextOrder: inputs.days, recentDays: inputs.recentDays, budget }, DEFAULT_ORDER_RULES);
+  const asked = data.items.map((i) => ruleItem(i, edits[i.itemId] ?? {}, data));
+  const lines = suggestOrder(asked, { daysToNextOrder: inputs.days, recentDays: inputs.recentDays, budget }, DEFAULT_ORDER_RULES);
   const rows = data.items.map((item, n): Row => {
     const edit = edits[item.itemId] ?? {};
     const line = lines[n]!;
@@ -160,9 +176,12 @@ export function buildOrder(data: BuyData, edits: Edits, inputs: BuyInputs): Orde
   const left = budget === null ? null : toMicros(budget) - t;
   const byId = new Map(rows.map((r) => [r.item.itemId, r]));
   const room = t < min || (left !== null && left > 0n);
+  const payDays = data.daysToPay || inputs.days;
+  const back = rows.reduce((sum, r, n) => sum + (r.amount ? expectedBack(r.line, asked[n]!, payDays) : 0), 0);
   return {
     sections,
     total,
+    payback: data.noPaybackTarget || data.daysToPay === undefined || t <= 0n ? null : { days: payDays, back: back.toFixed(2), percent: Math.round((back / (Number(t) / 1e6)) * 100) },
     products: ordered.length,
     units: ordered.reduce((n, r) => n + r.line.approved, 0),
     withoutCost: ordered.filter((r) => !r.amount).length,

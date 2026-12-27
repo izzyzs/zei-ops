@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sumMoney, toMicros, lineValue } from "./money";
-import { addOns, coverDays, suggestOrder, type OrderInputs, type OrderItem, type OrderLine } from "./orderPlan";
+import { addOns, coverDays, expectedBack, suggestOrder, type OrderInputs, type OrderItem, type OrderLine } from "./orderPlan";
 
 const inputs: OrderInputs = { daysToNextOrder: 23, recentDays: 60 }; // 30 days with the buffer
 const item = (over: Partial<OrderItem> = {}): OrderItem => ({
@@ -146,11 +146,23 @@ describe("budget", () => {
     expect(run(items, "4.00").get("must")!.approved).toBe(0);
   });
 
-  it("covers steady sellers before a slower item with a better margin", () => {
+  it("gives steady sellers two weeks of stock first, then lets profit decide", () => {
     const items = [item({ itemId: "steady" }), item({ itemId: "slow", recentUnits: 4, yearUnits: 24, price: "40.00" })];
-    const got = run(items, "50.00");
-    expect(got.get("steady")!.approved).toBe(25);
-    expect(got.get("slow")!.approved).toBe(0);
+    const units = (budget: string) => {
+      const got = run(items, budget);
+      return [got.get("steady")!.approved, got.get("slow")!.approved];
+    };
+    expect(units("28.00")).toEqual([14, 0]);
+    expect(units("32.00")).toEqual([14, 2]);
+    expect(units("50.00")).toEqual([23, 2]);
+  });
+
+  it("counts stock and requests when it gives a steady seller its two weeks", () => {
+    const other = item({ itemId: "other", recentUnits: 4, yearUnits: 24, price: "40.00" });
+    expect(run([item({ itemId: "steady", onHand: 10 }), other], "8.00").get("steady")!.approved).toBe(4);
+    expect(run([item({ itemId: "steady", onHand: 14 }), other], "4.00").get("steady")!.approved).toBe(0);
+    // 3 units go to the customer, so 14 more are left for the shelf.
+    expect(run([item({ itemId: "steady", requested: 3 }), other], "34.00").get("steady")!.approved).toBe(17);
   });
 
   it("then goes by expected gross profit per dollar", () => {
@@ -187,6 +199,28 @@ describe("budget", () => {
     const byId = (l: OrderLine[]) => [...l].sort((a, b) => Number(a.itemId) - Number(b.itemId));
     const budget = "300.00";
     expect(byId(suggestOrder([...items].reverse(), { ...inputs, budget }))).toEqual(suggestOrder(items, { ...inputs, budget }));
+  });
+});
+
+describe("what an order earns back", () => {
+  const back = (over: Partial<OrderItem>, approved: number, days: number) => expectedBack({ ...one(over), approved }, item(over), days);
+
+  it("counts only sales the order adds", () => {
+    expect(back({}, 10, 30)).toBeCloseTo(50, 1); // sells 1 a day at $5: all 10 go
+    expect(back({ onHand: 100 }, 10, 30)).toBeCloseTo(0, 5); // the shelf already covers it
+    expect(back({}, 200, 30)).toBeCloseTo(150, 5); // no more than what sells
+  });
+
+  it("a later due date earns back more, and nothing is counted without sales or a price", () => {
+    expect(back({}, 40, 40)).toBeGreaterThan(back({}, 40, 30));
+    expect(back({ recentUnits: 0, yearUnits: 0 }, 12, 30)).toBe(0);
+    expect(back({ price: null }, 12, 30)).toBe(0);
+    expect(back({ recentUnits: 0, yearUnits: 0, requested: 2 }, 2, 30)).toBe(10); // a customer is waiting
+  });
+
+  it("stays right for a very fast seller", () => {
+    expect(back({ recentUnits: 60_000 }, 2_000_00, 30) / 5).toBeCloseTo(30_000, 0);
+    expect(back({ recentUnits: 1490, yearUnits: 1490 }, 2757, 30) / 5).toBeCloseTo(745, 0);
   });
 });
 

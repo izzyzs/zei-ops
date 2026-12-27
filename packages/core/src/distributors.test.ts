@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { checkDistributor, matchVendorSpelling, type DistributorForm } from "./distributors";
 import { distributorHandle } from "./handles";
 
-const blank: DistributorForm = { name: "", orderMinimum: "", orderingPattern: "", orderIntervalDays: "", website: "", notes: "" };
+const blank: DistributorForm = { name: "", orderMinimum: "", orderingPattern: "", orderIntervalDays: "", daysToPay: "", noPaybackTarget: "", website: "", notes: "" };
 const existing = [
   { handle: "acme-wholesale", name: "Acme Wholesale" },
   { handle: "northside-distributors", name: "Northside Distributors" },
@@ -12,10 +12,15 @@ describe("Distributors page rules", () => {
   it("cleans a full form", () => {
     expect(
       checkDistributor(
-        { name: "  Harbor Beauty Supply ", orderMinimum: "$1,250.5", orderingPattern: "every 2 weeks", orderIntervalDays: "14", website: "harbor.example.com", notes: " Rep: Sam\n" },
+        { name: "  Harbor Beauty Supply ", orderMinimum: "$1,250.5", orderingPattern: "every 2 weeks", orderIntervalDays: "14", daysToPay: "30", noPaybackTarget: "yes", website: "harbor.example.com", notes: " Rep: Sam\n" },
         existing,
       ),
-    ).toEqual({ name: "Harbor Beauty Supply", orderMinimum: "1250.50", orderingPattern: "every 2 weeks", orderIntervalDays: 14, website: "https://harbor.example.com/", notes: "Rep: Sam" });
+    ).toEqual({ name: "Harbor Beauty Supply", orderMinimum: "1250.50", orderingPattern: "every 2 weeks", orderIntervalDays: 14, daysToPay: 30, noPaybackTarget: true, website: "https://harbor.example.com/", notes: "Rep: Sam" });
+  });
+
+  it("keeps 0 days to pay apart from not said, and refuses anything else", () => {
+    expect(checkDistributor({ ...blank, name: "Harbor", daysToPay: "0" }, existing)).toEqual({ name: "Harbor", daysToPay: 0 });
+    for (const daysToPay of ["-1", "30 days", "1.5", "366"]) expect(() => checkDistributor({ ...blank, name: "Harbor", daysToPay }, existing)).toThrow(/Days to pay/);
   });
 
   it("needs only a name", () => {

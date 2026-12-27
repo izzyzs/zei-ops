@@ -24,6 +24,10 @@ export interface DistributorDetails {
   orderMinimum?: string;
   orderingPattern?: OrderingPattern;
   orderIntervalDays?: number;
+  /** Days from the invoice date until it is due; 0 when paid upfront or on delivery. Left out when nobody has said. */
+  daysToPay?: number;
+  /** Orders from here have no payback target, because they fill gaps between larger ones. */
+  noPaybackTarget?: boolean;
   website?: string;
   notes?: string;
 }
@@ -34,6 +38,9 @@ export interface DistributorForm {
   orderMinimum: string;
   orderingPattern: string;
   orderIntervalDays: string;
+  daysToPay: string;
+  /** "yes" or blank. */
+  noPaybackTarget: string;
   website: string;
   notes: string;
 }
@@ -100,6 +107,13 @@ export function checkDistributor(form: DistributorForm, existing: ExistingDistri
     if (!/^\d+$/.test(days) || Number(days) < 1 || Number(days) > 3650) throw new DistributorError("The order interval must be a whole number of days, 1 or more.");
     out.orderIntervalDays = Number(days);
   }
+
+  const toPay = form.daysToPay.trim();
+  if (toPay) {
+    if (!/^\d+$/.test(toPay) || Number(toPay) > 365) throw new DistributorError("Days to pay must be a whole number from 0 to 365. Type 0 when you pay upfront or on delivery.");
+    out.daysToPay = Number(toPay);
+  }
+  if (form.noPaybackTarget === "yes") out.noPaybackTarget = true;
 
   let site = form.website.trim();
   if (site) {

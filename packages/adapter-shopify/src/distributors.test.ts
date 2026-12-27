@@ -126,3 +126,11 @@ describe("Distributors page on Shopify", () => {
     expect(await loadProductVendors(fake().graphql)).toEqual(["Acme Wholesale", "Northside Distributors"]);
   });
 });
+
+describe("payment terms", () => {
+  it("writes 0 days to pay, and turns the no-target mark off with false", () => {
+    const d = { name: "Acme Wholesale", daysToPay: 0, noPaybackTarget: true };
+    expect(distributorFields(d)).toEqual([{ key: "name", value: "Acme Wholesale" }, { key: "days_to_pay", value: "0" }, { key: "no_payback_target", value: "true" }]);
+    expect(distributorFields({ name: "Acme Wholesale" }, d)).toEqual([{ key: "days_to_pay", value: "" }, { key: "no_payback_target", value: "false" }]);
+  });
+});

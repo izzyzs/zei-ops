@@ -2,6 +2,13 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-27: Build order's goal, first part
+
+- **The goal is to order what sells before the invoice is due, while making the most gross profit.** The order as a whole should pay for itself by the due date; single items may still have units left. Why: the bill comes due whether or not the goods sold, so time to pay is the real limit on an order.
+- **The expected payback is a guide.** It never blocks an order or changes a quantity. Why: real orders checked against it paid back about two thirds in time and were still reasonable orders.
+- **Steady sellers get about two weeks of stock, then profit per dollar decides.** This replaces covering steady sellers in full first. Why: with a tight budget, profit first earned more in a check on a real order, and the two weeks keep the basics from running out. The two weeks is a starting value and hasn't been tested.
+- **Days to pay is a number on the distributor,** with 0 for paid upfront or on delivery. Such orders should earn back their cost before the next order. A distributor whose orders only fill gaps can be marked as having no payback target.
+
 ## 2026-12-26: the app asks for older orders
 
 - **`read_all_orders` is added to the scopes,** next to `read_orders`. Why: Build order needs a year of sales, and `read_orders` gives 60 days. A new app version has to be released and approved on each store; nothing breaks before that. Build order only reads units sold from it, and the cost ledger still starts at go-live.

@@ -17,7 +17,7 @@ import { adminGraphql, assertWritableStore } from "../zei.server";
  * to yet (no invoices, costs or orders), to undo a mistake.
  */
 
-const FIELDS = ["name", "orderMinimum", "orderingPattern", "orderIntervalDays", "website", "notes"] as const;
+const FIELDS = ["name", "orderMinimum", "orderingPattern", "orderIntervalDays", "daysToPay", "noPaybackTarget", "website", "notes"] as const;
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
@@ -62,12 +62,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 };
 
-const blank: DistributorForm = { name: "", orderMinimum: "", orderingPattern: "", orderIntervalDays: "", website: "", notes: "" };
+const blank: DistributorForm = { name: "", orderMinimum: "", orderingPattern: "", orderIntervalDays: "", daysToPay: "", noPaybackTarget: "", website: "", notes: "" };
 const toForm = (d: DistributorEntry): DistributorForm => ({
   name: d.name,
   orderMinimum: d.orderMinimum ?? "",
   orderingPattern: d.orderingPattern ?? "",
   orderIntervalDays: d.orderIntervalDays ? String(d.orderIntervalDays) : "",
+  daysToPay: d.daysToPay === undefined ? "" : String(d.daysToPay),
+  noPaybackTarget: d.noPaybackTarget ? "yes" : "",
   website: d.website ?? "",
   notes: d.notes ?? "",
 });
@@ -115,8 +117,8 @@ export default function Distributors() {
     if (editing) data.set("handle", editing);
     for (const k of FIELDS) data.set(k, form[k]);
     if (current) {
-      const { name, orderMinimum, orderingPattern, orderIntervalDays, website, notes } = current;
-      data.set("before", JSON.stringify({ name, orderMinimum, orderingPattern, orderIntervalDays, website, notes }));
+      const { name, orderMinimum, orderingPattern, orderIntervalDays, daysToPay, noPaybackTarget, website, notes } = current;
+      data.set("before", JSON.stringify({ name, orderMinimum, orderingPattern, orderIntervalDays, daysToPay, noPaybackTarget, website, notes }));
     }
     fetcher.submit(data, { method: "post" });
   }
@@ -175,6 +177,21 @@ export default function Distributors() {
               <input value={form.orderIntervalDays} onChange={set("orderIntervalDays")} inputMode="numeric" style={input} />
             </label>
             <label style={field}>
+              Days to pay an invoice (0 if paid upfront or on delivery)
+              <input value={form.daysToPay} onChange={set("daysToPay")} inputMode="numeric" style={input} />
+            </label>
+            <label style={{ ...field, flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={form.noPaybackTarget === "yes"}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setForm((f) => ({ ...f, noPaybackTarget: on ? "yes" : "" }));
+                }}
+              />
+              No payback target (its orders fill gaps between larger ones)
+            </label>
+            <label style={field}>
               Website (optional)
               <input value={form.website} onChange={set("website")} style={input} />
             </label>
@@ -218,6 +235,7 @@ export default function Distributors() {
                 <th style={cell}>Name</th>
                 <th style={cell}>Ordering</th>
                 <th style={cell}>Order minimum</th>
+                <th style={cell}>Time to pay</th>
                 <th style={cell}>Website</th>
                 <th style={cell}>Notes</th>
                 <th style={cell} />
@@ -231,6 +249,10 @@ export default function Distributors() {
                     {[d.orderingPattern, d.orderIntervalDays ? `every ${d.orderIntervalDays} days` : ""].filter(Boolean).join(", ")}
                   </td>
                   <td style={cell}>{money(d.orderMinimum)}</td>
+                  <td style={cell}>
+                    {d.daysToPay === undefined ? "" : d.daysToPay ? `${d.daysToPay} days` : "None"}
+                    {d.noPaybackTarget ? <div style={small}>No payback target</div> : null}
+                  </td>
                   <td style={cell}>
                     {d.website && /^https?:\/\//i.test(d.website) ? (
                       <a href={d.website} target="_blank" rel="noreferrer noopener">
