@@ -82,7 +82,7 @@ const CSS = `
 }`;
 
 /** A box for a whole number. Empty means "not set". */
-function NumberBox({ value, onChange, label, min = 0, max = 999_999, placeholder, empty }: { value: number | undefined; /** What an empty box is reported as by the caller. */ empty?: number; onChange(v: number | undefined): void; label: string; min?: number; max?: number; placeholder?: string }) {
+function NumberBox({ value, onChange, label, min = 0, max = 999_999, placeholder, empty, clearBad }: { /** Text that isn't a fitting number clears the value, instead of leaving what its first digits said. */ clearBad?: boolean; value: number | undefined; /** What an empty box is reported as by the caller. */ empty?: number; onChange(v: number | undefined): void; label: string; min?: number; max?: number; placeholder?: string }) {
   const [text, setText] = useState(value === undefined ? "" : String(value));
   const [typing, setTyping] = useState(false);
   // What this box last reported. A value from anywhere else (the + button, on a
@@ -109,7 +109,7 @@ function NumberBox({ value, onChange, label, min = 0, max = 999_999, placeholder
       onChange={(e) => {
         const t = e.target.value;
         setText(t);
-        const n = t.trim() === "" ? undefined : /^\d{1,6}$/.test(t.trim()) && Number(t) >= min && Number(t) <= max ? Number(t) : null;
+        const n = t.trim() === "" ? undefined : /^\d{1,6}$/.test(t.trim()) && Number(t) >= min && Number(t) <= max ? Number(t) : clearBad ? undefined : null;
         if (n === null) return;
         told.current = n ?? empty;
         onChange(n);
@@ -702,8 +702,9 @@ function NewItems({ view, order, typed, share, shareRef, hasBudget, onShare, onA
       <h3>New items and requests</h3>
       <div className="inputs">
         <label ref={shareRef}>
+          {/* The cursor can be sent here between two scans: a barcode must not set the share to its first digits. */}
           Share for new items, %
-          <NumberBox label="Share for new items, percent" value={share} max={100} onChange={onShare} />
+          <NumberBox label="Share for new items, percent" value={share} max={100} clearBad onChange={onShare} />
         </label>
         <span>
           {newItems.products
