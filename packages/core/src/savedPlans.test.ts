@@ -134,8 +134,9 @@ describe("products typed on the order", () => {
   });
 
   it("gives the percent of an order that went to new items", () => {
-    expect(newItemPercent([line({ newItem: true }), line({ approvedQty: 36 }), line({ unitCost: undefined, newItem: true })])).toBe(25);
-    expect(newItemPercent([])).toBe(0);
+    expect(newItemPercent({ lines: [line({ newItem: true }), line({ approvedQty: 36 }), line({ unitCost: undefined, newItem: true })] })).toBe(25);
+    expect(newItemPercent({ lines: [line({ newItem: true })], budget: "240.00" })).toBe(10);
+    expect(newItemPercent({ lines: [] })).toBe(0);
   });
 });
 

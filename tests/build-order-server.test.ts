@@ -181,8 +181,9 @@ describe("products that aren't in Shopify", () => {
 
   it("refuses a typed line whose name doesn't fit its id, and a share that isn't a percent", async () => {
     const v = await load();
-    await expect(saveDraft(graphql as never, draft(v, { lines: [{ ...line, itemId: "typed-x" }] }))).rejects.toThrow(/can't be saved/);
-    await expect(saveDraft(graphql as never, draft(v, { lines: [{ ...line, typed: undefined }] }))).rejects.toThrow(/can't be saved/);
+    await expect(saveDraft(graphql as never, draft(v, { newItemShare: 20, lines: [{ ...line, itemId: "typed-x" }] }))).rejects.toThrow(/can't be saved/);
+    await expect(saveDraft(graphql as never, draft(v, { newItemShare: 20, lines: [{ ...line, typed: undefined }] }))).rejects.toThrow(/can't be saved/);
+    await expect(saveDraft(graphql as never, draft(v, { lines: [line] }))).rejects.toThrow(/share for new items/);
     await expect(saveDraft(graphql as never, draft(v, { newItemShare: 101 }))).rejects.toThrow(/percent/);
     expect(w.plans.size).toBe(0);
   });

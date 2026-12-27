@@ -216,7 +216,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
     unconfirmed: unconfirmed.map((r) => ({ text: r.freeText ?? "", quantity: r.quantity, requestedAt: r.requestedAt ? dayOf(r.requestedAt) : "" })),
     packs: Object.fromEntries(lastPack),
     bills,
-    lastNewItems: last ? { ...(last.newItemShare !== undefined ? { set: last.newItemShare } : {}), used: newItemPercent(last.lines), plannedDate: last.plannedDate } : null,
+    lastNewItems: last && (last.newItemShare !== undefined || last.lines.some((l) => l.newItem)) ? { ...(last.newItemShare !== undefined ? { set: last.newItemShare } : {}), used: newItemPercent(last), plannedDate: last.plannedDate } : null,
   };
 }
 
@@ -285,6 +285,7 @@ export async function saveDraft(admin: AdminGraphql, s: SaveOrder): Promise<{ ha
   if (s.budget.trim() && !/^\d{1,7}(\.\d{1,2})?$/.test(s.budget.trim())) throw new OrderError("Type the budget like 500 or 500.00.");
   if (s.newItemShare !== undefined && (!whole(s.newItemShare) || s.newItemShare > 100)) throw new OrderError("The share for new items is a whole percent from 0 to 100.");
   if (!Array.isArray(s.lines)) throw new OrderError("Reload the page and try again.");
+  if (s.newItemShare === undefined && s.lines.some((l) => l.newItem)) throw new OrderError("Set the share for new items first.");
   const plan = (handle: string): OrderPlan => ({
     handle,
     distributorHandle: distributor.handle,

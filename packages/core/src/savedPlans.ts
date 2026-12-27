@@ -261,10 +261,10 @@ export function planLineAmount(l: Pick<PlanLine, "approvedQty" | "unitCost" | "d
   return l.unitCost ? fromMicros(toMicros(l.unitCost) * BigInt(l.approvedQty), 2) : null;
 }
 
-/** The whole percent of an order's cost that went to new items. Lines with no cost aren't counted. */
-export function newItemPercent(lines: PlanLine[]): number {
+/** The whole percent of an order's budget, or of its cost without one, that went to new items. Lines with no cost aren't counted. */
+export function newItemPercent({ lines, budget }: Pick<OrderPlan, "lines" | "budget">): number {
   const sum = (list: PlanLine[]) => Number(toMicros(sumMoney(list.flatMap((l) => planLineAmount(l) ?? []))));
-  const total = sum(lines);
+  const total = budget ? Number(toMicros(budget)) : sum(lines);
   return total > 0 ? Math.round((100 * sum(lines.filter((l) => l.newItem))) / total) : 0;
 }
 

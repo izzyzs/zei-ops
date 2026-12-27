@@ -220,7 +220,7 @@ Handle: `{plan handle}-v{variant id}-{fingerprint of the values}`. A typed produ
 | `pack_size` | number_integer | No | Min 1. Pack size used on this line |
 | `must_have` | boolean | No | The buyer's must-have mark, used by the budget rule |
 | `shelf_count` | number_integer | No | Min 0. What the buyer counted on the shelf, for this plan only |
-| `requests` | list.metaobject_reference → customer_request | No | The requests this line covers |
+| `requests` | list.metaobject_reference → customer_request | No | The requests this line covers. A typed product keeps every request it was made for; only those its quantity covers count as ordered |
 | `received_qty` | number_integer | No | Min 0. Units that had arrived when the plan was marked received. The linked requests those units fill, oldest first, don't count again; the others do |
 | `new_item` | boolean | No | The line used the new-item share |
 
@@ -611,7 +611,7 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **New items:** a new item is one with no sales in the last 12 months that no customer asked for. The buyer sets the share of the budget for them (`new_item_share`; of the order total when there is no budget) before one can be added, and an order with new items can't be saved without it. The screen shows what the share allows, what is used, and what the last order placed with this distributor set and used. Going over is shown in red and doesn't block. No number is suggested. "Bring back?" items on the order are added up beside it, with no limit.
 
-**Products not in Shopify yet:** the buyer can type one on the order with a name, the distributor's item number, a price and a quantity. No product is created. It prints on the purchase order, counts toward the new-item share, and is made with Quick add when it arrives. It has no selling price, so the payback counts nothing for it. Requests for products the store doesn't carry are listed beside the share, each with a button that starts such a line and links the requests to it; that line doesn't use the share. The requests leave the list while the order is on its way and once it is marked received. The app can't match a typed product to what arrived, so a received order takes it as arrived in full.
+**Products not in Shopify yet:** the buyer can type one on the order with a name, the distributor's item number, a price and a quantity. No product is created. It prints on the purchase order, counts toward the new-item share, and is made with Quick add when it arrives. It has no selling price, so the payback counts nothing for it. Requests for products the store doesn't carry are listed beside the share, each with a button that starts such a line and links the requests to it, or adds them to a line with the same name; that line doesn't use the share. The requests leave the list while the order is on its way and once it is marked received. The app can't match a typed product to what arrived, so a received order takes it as arrived in full.
 
 **Order minimum:** the screen shows the approved total against `order_minimum` and how far short it is.
 

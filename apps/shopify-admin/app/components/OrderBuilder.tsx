@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { addDays, cleanTyped, typedItemId, TYPED_LIMITS } from "@zei-ops/core";
+import { addDays, cleanTyped, isTypedId, typedItemId, TYPED_LIMITS } from "@zei-ops/core";
 import { buildOrder, editsFromPlan, isNewItem, isPrice, knownCost, planLines, recalculate, typedLines, withTyped, type BuyData, type BuyItem, type BuyInputs, type BuyRequest, type Edit, type Edits, type Order, type Row, type Section, type TypedLine } from "../buildOrder";
 import type { BuildOrderView, SaveOrder } from "../buildOrder.server";
 
@@ -261,8 +261,11 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
   }, []);
   const [typed, setTyped] = useState(start.typed);
   const data: BuyData = useMemo(() => {
+    // A request closed or ordered elsewhere since the line was typed no longer counts.
+    const asked = new Set(view.notInCatalog.flatMap((n) => n.asked.map((a) => a.ref)));
+    const now = typed.map((t) => ({ ...t, requests: t.requests.filter((r) => asked.has(r.ref)) }));
     const have = new Set(view.items.map((i) => i.itemId));
-    return withTyped<BuyData>({ items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}), ...(view.daysToPay !== undefined ? { daysToPay: view.daysToPay } : {}), ...(view.noPaybackTarget ? { noPaybackTarget: true } : {}) }, typed);
+    return withTyped<BuyData>({ items: [...view.items, ...read.items.filter((i) => !have.has(i.itemId)).map((i) => (i.packUnknown && view.packs[i.itemId] ? { ...i, packSize: view.packs[i.itemId]! } : i))], onOrder: view.onOrder, requests: view.requests, ...(view.orderMinimum ? { orderMinimum: view.orderMinimum } : {}), ...(view.daysToPay !== undefined ? { daysToPay: view.daysToPay } : {}), ...(view.noPaybackTarget ? { noPaybackTarget: true } : {}) }, now);
   }, [view, read, typed]);
   const [edits, setEdits] = useState(start.edits);
   const [days, setDays] = useState<number>(start.inputs.days);
@@ -346,14 +349,19 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved]);
 
+  /** Whether a change would put a new item on the order before its share is set. */
+  const refuse = useRef<(itemId: string) => boolean>(() => false);
   const { change, remove } = useMemo(() => {
     const change: Change = (itemId, c) => {
+      if ((c.qty || c.must) && refuse.current(itemId)) return;
       setDirty(true);
       setEdits((all) => ({ ...all, [itemId]: { ...all[itemId], ...c, ...(c.qty !== undefined ? { fresh: undefined } : {}) } }));
     };
     const remove = (itemId: string) => {
+      if (!isTypedId(itemId)) return change(itemId, { qty: undefined, fresh: undefined });
+      setDirty(true);
       setTyped((all) => all.filter((t) => typedItemId(t.product) !== itemId));
-      change(itemId, { qty: undefined, fresh: undefined });
+      setEdits(({ [itemId]: _gone, ...rest }) => rest);
     };
     return { change, remove };
   }, []);
@@ -387,6 +395,11 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     return true;
   }
 
+  refuse.current = (itemId) => {
+    const item = edits[itemId]?.qty === undefined && data.items.find((i) => i.itemId === itemId);
+    return !!item && isNewItem(item, data) && needsShare();
+  };
+
   /** Puts a product that isn't in Shopify on the order. Says what is wrong, or null when it is added. */
   function addTyped(t: { name: string; itemNumber: string; cost: string; perDozen: boolean; qty: number | undefined; requests: BuyRequest[] }): string | null {
     const product = cleanTyped(t);
@@ -394,7 +407,14 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     if (!t.qty) return "Type how many to order.";
     if (t.cost.trim() && !isPrice(t.cost)) return "Type the price like 12.50.";
     const id = typedItemId(product);
-    if (typed.some((x) => typedItemId(x.product) === id)) return "That product is already on this order.";
+    if (typed.some((x) => typedItemId(x.product) === id)) {
+      if (!t.requests.length) return "That product is already on this order.";
+      // More customers asked for a product already typed: they join its line.
+      setTyped((all) => all.map((x) => (typedItemId(x.product) === id ? { ...x, requests: [...x.requests.filter((r) => !t.requests.some((n) => n.ref === r.ref)), ...t.requests] } : x)));
+      change(id, { qty: (edits[id]?.qty ?? 0) + t.qty, ...(t.cost.trim() ? { cost: t.cost.trim(), perDozen: t.perDozen || undefined } : {}) });
+      goTo(id);
+      return null;
+    }
     if (!t.requests.length && newShare === undefined) return "Set the share for new items first, then add it.";
     setTyped((all) => [...all, { product, requests: t.requests }]);
     setDirty(true);
@@ -404,10 +424,11 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     return null;
   }
 
-  function show(item: BuyItem) {
+  /** False when it can't be added yet. */
+  function show(item: BuyItem): boolean {
     setChoices([]);
     const there = Object.values(order.sections).flat().find((r) => r.item.itemId === item.itemId);
-    if (there?.edit.qty === undefined && isNewItem(item, data) && needsShare()) return;
+    if (there?.edit.qty === undefined && isNewItem(item, data) && needsShare()) return false;
     if (!data.items.some((i) => i.itemId === item.itemId)) {
       setRead((r) => ({ days: view.recentDays, items: [...(r.days === view.recentDays ? r.items.filter((i) => i.itemId !== item.itemId) : []), item] }));
       setAddedIds((ids) => (ids.includes(item.itemId) ? ids : [...ids, item.itemId]));
@@ -416,24 +437,27 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
     // Not on the order yet: put it there at 0, for the buyer to set.
     if (!row || (row.line.status !== "order" && row.edit.qty === undefined)) change(item.itemId, { qty: 0 });
     goTo(item.itemId);
+    return true;
   }
 
   async function find(ask: { code?: string; itemIds?: string[] }) {
     const here = data.items.filter((i) => (ask.itemIds ? ask.itemIds.includes(i.itemId) : [i.barcode, i.sku, i.offer?.vendorItemId, i.typed?.itemNumber].includes(ask.code)));
-    if (here.length === 1) return show(here[0]!);
+    if (here.length === 1) return void show(here[0]!);
     if (here.length > 1) return setChoices(here);
     setFinding(true);
     setMessage(null);
+    let next = true;
     try {
       const items = await lookUp(ask);
       if (!items.length) setMessage(`No product found for ${ask.code ?? "that pick"}. Use Search by name, or check the code.`);
-      else if (items.length === 1) show(items[0]!);
+      else if (items.length === 1) next = show(items[0]!);
       else setChoices(items);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : String(e));
     } finally {
       setFinding(false);
-      scan.current?.focus();
+      // Not when the buyer was sent to the share box.
+      if (next) scan.current?.focus();
     }
   }
 

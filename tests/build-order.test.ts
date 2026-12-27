@@ -133,6 +133,14 @@ describe("a product typed on the order", () => {
     expect(recalculate(e)[cream]).toEqual(e[cream]);
   });
 
+  it("keeps every request it was made for, even while its quantity doesn't cover them", () => {
+    for (const qty of [0, 1]) {
+      const lines = planLines(buildOrder(d, { ...edits, [gel]: { qty } }, inputs));
+      expect(lines.find((l) => l.itemId === gel)).toMatchObject({ approvedQty: qty, requestRefs: ["r1"] });
+      expect(lines.find((l) => l.itemId === gel)!.newItem).toBeUndefined();
+    }
+  });
+
   it("isn't cut by the budget, which pays for it first", () => {
     const o = buildOrder(d, edits, { ...inputs, budget: "50" });
     expect([o.total, o.overBudget]).toEqual(["49.00", null]);

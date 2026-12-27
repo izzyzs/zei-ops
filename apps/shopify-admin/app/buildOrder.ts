@@ -277,7 +277,9 @@ export function planLines(order: Order): PlanLine[] {
       packSize: r.line.packSize,
       ...(r.edit.must ? { mustHave: true } : {}),
       ...(r.edit.shelf !== undefined ? { shelfCount: r.edit.shelf } : {}),
-      requestRefs: requestsCovered(r.requests, r.line.approved).map((x) => x.ref),
+      // A typed line keeps every request it was made for, even while its quantity doesn't cover them all:
+      // nothing else says what it is for. Only those its quantity covers count as ordered (coveredRequests).
+      requestRefs: (r.item.typed ? r.requests : requestsCovered(r.requests, r.line.approved)).map((x) => x.ref),
     }));
 }
 
