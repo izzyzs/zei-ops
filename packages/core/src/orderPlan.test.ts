@@ -215,11 +215,12 @@ describe("what an order earns back", () => {
     expect(back({}, 40, 40)).toBeGreaterThan(back({}, 40, 30));
     expect(back({ recentUnits: 0, yearUnits: 0 }, 12, 30)).toBe(0);
     expect(back({ price: null }, 12, 30)).toBe(0);
-    expect(back({ recentUnits: 0, yearUnits: 0, requested: 2 }, 2, 30)).toBeGreaterThan(5);
+    expect(back({ recentUnits: 0, yearUnits: 0, requested: 2 }, 2, 30)).toBe(10); // a customer is waiting
   });
 
   it("stays right for a very fast seller", () => {
     expect(back({ recentUnits: 60_000 }, 2_000_00, 30) / 5).toBeCloseTo(30_000, 0);
+    expect(back({ recentUnits: 1490, yearUnits: 1490 }, 2757, 30) / 5).toBeCloseTo(745, 0);
   });
 });
 

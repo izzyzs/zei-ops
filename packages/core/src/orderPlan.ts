@@ -162,6 +162,8 @@ function lineFor(i: OrderItem, inputs: OrderInputs, rules: OrderRules): OrderLin
 
 /** The units expected to sell out of `stock` when demand averages `mean` (Poisson). */
 function expectedSold(mean: number, stock: number): number {
+  // Past this, e^-mean is too small for a number to hold, and demand this large hardly strays from its average.
+  if (mean > 700) return Math.min(mean, stock);
   let p = Math.exp(-mean);
   let atMost = p;
   let sold = 0;
@@ -176,13 +178,14 @@ function expectedSold(mean: number, stock: number): number {
 /**
  * What the units a line adds are expected to bring in over `days`, in
  * dollars: the sales the order makes possible, not those the stock already
- * covers. An item with no sales to go by brings in nothing, and neither does
- * one with no selling price.
+ * covers. Units customers asked for count as sold. An item with no sales to go
+ * by and no request brings in nothing, and neither does one with no price.
  */
 export function expectedBack(line: Pick<OrderLine, "available" | "dailySales" | "approved">, item: Pick<OrderItem, "price" | "requested">, days: number): number {
   if (blank(item.price)) return 0;
-  const mean = line.dailySales * days + (item.requested ?? 0);
-  return (expectedSold(mean, line.available + line.approved) - expectedSold(mean, line.available)) * (Number(toMicros(item.price!)) / 1e6);
+  const asked = item.requested ?? 0;
+  const sold = (stock: number) => Math.min(asked, stock) + expectedSold(line.dailySales * days, Math.max(0, stock - asked));
+  return (sold(line.available + line.approved) - sold(line.available)) * (Number(toMicros(item.price!)) / 1e6);
 }
 
 /**

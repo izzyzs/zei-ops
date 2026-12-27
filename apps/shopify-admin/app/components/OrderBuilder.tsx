@@ -477,7 +477,7 @@ export function OrderBuilder({ view, busy, saved, error, onSave, onWindow, onOpe
         {order.overBudget ? <span style={{ color: "#8e1f0b" }}>{money(order.overBudget)} over the budget</span> : null}
         {order.shortOfMinimum ? <span>{money(order.shortOfMinimum)} under their {money(view.orderMinimum)} minimum</span> : null}
         {order.payback ? (
-          <span title={`What this order's own sales should bring in by ${view.daysToPay ? "the day its invoice is due" : "the next order"}. A guide only. New items count as zero.`}>
+          <span title={`What this order's own sales should bring in by ${view.daysToPay ? "the day its invoice is due" : "the next order"}. A guide only. New items count as zero, unless a customer asked for them.`}>
             Expected back by {day(addDays(view.today, order.payback.days))}: {money(order.payback.back)} of {money(order.total)} (<strong>{order.payback.percent}%</strong>)
           </span>
         ) : null}
