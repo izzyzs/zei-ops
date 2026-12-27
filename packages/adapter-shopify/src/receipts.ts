@@ -197,7 +197,7 @@ export interface ReceiptBill extends Pick<Receipt, "handle" | "distributorHandle
 
 const BILLS = `#graphql
   query ReceiptBills($after: String) {
-    metaobjects(type: "receipt", first: 100, after: $after, sortKey: "updated_at", reverse: true) {
+    metaobjects(type: "receipt", first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
         handle
@@ -213,7 +213,7 @@ const BILLS = `#graphql
     }
   }`;
 
-/** Every invoice received in the app as a bill, paid or not. Shopify can't search for an empty field, so all are read. */
+/** Every invoice received in the app as a bill, paid or not. Shopify can't search for an empty field, so all are read, in the default order: one changed during the read can't be skipped. */
 export async function receiptBills(graphql: AdminGraphql): Promise<ReceiptBill[]> {
   const out: ReceiptBill[] = [];
   for (let after: string | null = null; ; ) {

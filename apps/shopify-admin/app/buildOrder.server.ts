@@ -111,6 +111,15 @@ function buyItem(o: OrderableItem, sales: DailySales | undefined, ctx: { through
   };
 }
 
+/** The longest an order waits for the unpaid bills, which are only for information. */
+const BILLS_WAIT_MS = 10_000;
+
+function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`Not read within ${ms / 1000} seconds`)), ms)));
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 const cleanDays = (n: number, fallback: number, max: number) => (Number.isInteger(n) && n >= 1 && n <= max ? n : fallback);
 
 export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { distributor: string; plan: string; recentDays: number }): Promise<BuildOrderView> {
@@ -135,7 +144,7 @@ export async function loadBuildOrder(shop: string, admin: AdminGraphql, ask: { d
   ]);
 
   // Only for information, so an order can still be built when it can't be read.
-  const owed = unpaidBills(shop, graphql, distributors, today).catch((e) => {
+  const owed = inTime(unpaidBills(shop, graphql, distributors, today), BILLS_WAIT_MS).catch((e) => {
     console.error("Unpaid bills not read", e);
     return null;
   });

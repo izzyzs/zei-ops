@@ -550,7 +550,7 @@ The amount is what was received at the entered costs, plus freight, less the inv
 
 **Paid** marks a bill paid. A bill never counts as paid on its own, so one past its due date stays until someone presses it. The last 20 marked paid are listed below, each with **Not paid** to undo a wrong tap. The page writes only `paid_at` and `paid_by` on the `receipt`; the app pays nothing itself. Bills from before the app aren't there, so the total is too low for the first weeks.
 
-Build order shows the same totals beside its budget and links here (P4: Build order itself writes only orders). If they can't be read, the order can still be built.
+Build order shows the same totals beside its budget and links here (P4: Build order itself writes only orders). If they can't be read within 10 seconds, the order opens without them.
 
 ## Build order screen
 
