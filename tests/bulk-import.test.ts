@@ -9,25 +9,33 @@ const w = vi.hoisted(() => ({
   written: [] as any[],
   kept: [] as any[],
   allowed: true,
+  before: 0,
+  options: null as any,
+  readFor: "Acme Wholesale",
+  catalogFails: false,
 }));
 const acme = { id: "gid://shopify/Metaobject/900", handle: "acme-wholesale", name: "Acme Wholesale" };
 
 vi.mock("@zei-ops/adapter-shopify", () => ({
   loadDistributors: async () => [acme],
   loadOffers: async () => w.offers,
-  loadCatalogForVendor: async () => [
+  existingVariants: async (_g: unknown, ids: string[]) => ids.filter((id) => ["101", "205"].includes(id)),
+  loadCatalogForVendor: async () => (w.catalogFails ? Promise.reject(new Error("Throttled")) : [
     { itemId: "101", title: "Wide tooth comb", sku: "AW101", barcodes: [], unitCost: "1.25" },
     { itemId: "205", title: "Satin bonnet large", sku: "X", barcodes: [] },
-  ],
+  ]),
   writeOffers: async (_g: unknown, _d: unknown, writes: any[]) => {
     w.written.push(...writes);
     return { written: writes.map((o) => ({ handle: o.handle, id: "1" })), failed: [] };
   },
 }));
-vi.mock("../apps/shopify-admin/app/invoiceReads.server", () => ({ startRead: async () => "read-1", readProgress: async () => w.read }));
+vi.mock("../apps/shopify-admin/app/invoiceReads.server", () => ({ startRead: async () => "read-1", readProgress: async () => w.read, readFor: async () => w.readFor }));
 vi.mock("../apps/shopify-admin/app/pastDeliveries.server", () => ({
-  countPastDeliveries: async () => 0,
-  savePastDeliveries: async (_s: string, _i: unknown, deliveries: any[]) => void w.kept.push(...deliveries),
+  countPastDeliveries: async () => w.before,
+  savePastDeliveries: async (_s: string, _i: unknown, deliveries: any[], options: any) => {
+    w.kept.push(...deliveries);
+    w.options = options;
+  },
 }));
 vi.mock("../apps/shopify-admin/app/zei.server", () => ({
   assertWritableStore: () => {
@@ -53,7 +61,7 @@ const invoice = (over: Partial<InvoiceResult> = {}): InvoiceResult => ({
 const save = (body: object = {}) => bulkSave("s.myshopify.com", graphql, { distributor: "Acme Wholesale", readId: "read-1", ...body });
 
 beforeEach(() => {
-  Object.assign(w, { read: { status: "done", result: invoice() }, offers: new Map(), written: [], kept: [], allowed: true });
+  Object.assign(w, { read: { status: "done", result: invoice() }, offers: new Map(), written: [], kept: [], allowed: true, before: 0, options: null, readFor: "Acme Wholesale", catalogFails: false });
 });
 
 describe("bulk loader", () => {
@@ -82,6 +90,31 @@ describe("bulk loader", () => {
   it("O5: refuses an invoice that doesn't add up, and nothing in the call can confirm it", async () => {
     w.read.result = invoice({ checks: { total_matches: false, difference: "4.00" } });
     expect(await save({ totalsConfirmed: true })).toMatchObject({ error: expect.stringContaining("don't add up") });
+    expect([w.written, w.kept]).toEqual([[], []]);
+  });
+
+  it("keeps the paid read's id when matching fails after it", async () => {
+    w.catalogFails = true;
+    expect(await bulkRead("s.myshopify.com", graphql, { distributor: "Acme Wholesale", filename: "a.pdf", data: "JVBERg==" })).toMatchObject({ readId: "read-1", error: expect.stringContaining("Throttled") });
+  });
+
+  it("an invoice saved before is only replaced or added to when told", async () => {
+    w.before = 40;
+    await expect(save()).rejects.toThrow("was saved before");
+    expect(w.kept).toEqual([]);
+    await save({ again: "add" });
+    expect(w.options.addPart).toBe(true);
+    await save({ again: "replace" });
+    expect(w.options.addPart).toBe(false);
+  });
+
+  it("refuses a misread freight, a read made for another distributor, and a pick that is no variant", async () => {
+    await expect(save({ picks: [{ line: 1, itemId: "777" }] })).rejects.toThrow("No variant has the id 777");
+    w.readFor = "Northside Distributors";
+    await expect(save()).rejects.toThrow("read for Northside Distributors");
+    w.readFor = "Acme Wholesale";
+    w.read.result = invoice({ header: { ...invoice().header, subtotal: "32.82", freight: "6.00" } });
+    await expect(save()).rejects.toThrow("don't add up to the invoice total");
     expect([w.written, w.kept]).toEqual([[], []]);
   });
 

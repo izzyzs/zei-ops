@@ -1,6 +1,6 @@
-import { bulkDecisions, pastDeliveries, planImport, reviewInvoice, type BulkPick, type InvoiceResult, type LineDecision, type LineOutcome } from "@zei-ops/core";
-import { loadCatalogForVendor, loadDistributors, loadOffers, writeOffers, type AdminGraphql, type DistributorRecord } from "@zei-ops/adapter-shopify";
-import { readProgress, startRead } from "./invoiceReads.server";
+import { bulkDecisions, freightAgrees, pastDeliveries, planImport, reviewInvoice, type BulkPick, type InvoiceResult, type LineDecision, type LineOutcome } from "@zei-ops/core";
+import { existingVariants, loadCatalogForVendor, loadDistributors, loadOffers, writeOffers, type AdminGraphql, type DistributorRecord } from "@zei-ops/adapter-shopify";
+import { readFor, readProgress, startRead } from "./invoiceReads.server";
 import { countPastDeliveries, savePastDeliveries, type PastInvoice } from "./pastDeliveries.server";
 import { assertWritableStore, parseInvoice } from "./zei.server";
 
@@ -75,7 +75,12 @@ export async function bulkRead(shop: string, graphql: AdminGraphql, body: Record
     read = await readProgress(shop, readId);
   }
   if (read.status === "failed") return { filename, readId, error: read.error };
-  return { filename, readId, ...(await reviewed(shop, graphql, distributor, parseInvoice(JSON.stringify(read.result)))) };
+  try {
+    return { filename, readId, ...(await reviewed(shop, graphql, distributor, parseInvoice(JSON.stringify(read.result)))) };
+  } catch (e) {
+    // The read is paid for and kept, so "review" can match it again.
+    return { filename, readId, error: `Read, but not matched: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 async function reviewed(shop: string, graphql: AdminGraphql, distributor: DistributorRecord, invoice: InvoiceResult) {
@@ -96,11 +101,15 @@ async function reviewed(shop: string, graphql: AdminGraphql, distributor: Distri
 /** Looks at an earlier read again, for example after more products were added. */
 export async function bulkReview(shop: string, graphql: AdminGraphql, body: Record<string, unknown>) {
   const distributor = await namedDistributor(graphql, body.distributor);
-  return { readId: body.readId, ...(await reviewed(shop, graphql, distributor, await doneRead(shop, body.readId))) };
+  return { readId: body.readId, ...(await reviewed(shop, graphql, distributor, await doneRead(shop, distributor, body.readId))) };
 }
 
-async function doneRead(shop: string, readId: unknown): Promise<InvoiceResult> {
-  const read = await readProgress(shop, String(readId ?? ""));
+async function doneRead(shop: string, distributor: DistributorRecord, readId: unknown): Promise<InvoiceResult> {
+  const id = String(readId ?? "");
+  const readAs = await readFor(shop, id);
+  // Saving it under a second distributor would count its deliveries twice.
+  if (readAs && readAs !== distributor.name) throw new BadImport(`This file was read for ${readAs}. Read it again for ${distributor.name}.`);
+  const read = await readProgress(shop, id);
   if (read.status !== "done") throw new BadImport(read.status === "failed" ? read.error : "This file is still being read.");
   return parseInvoice(JSON.stringify(read.result));
 }
@@ -109,19 +118,28 @@ async function doneRead(shop: string, readId: unknown): Promise<InvoiceResult> {
  * Saves an earlier read: the sure lines, plus `picks` a person decided. The
  * other lines are skipped and named in `left`. An invoice that doesn't add up
  * to its total is refused (O5); it goes through the page, where a person
- * checks the totals. Saving again with more picks replaces the first save.
+ * checks the totals. An invoice saved before needs `again`: "replace" for the
+ * same file with more picks, "add" for another part of the invoice.
  */
 export async function bulkSave(shop: string, graphql: AdminGraphql, body: Record<string, unknown>) {
   const distributor = await namedDistributor(graphql, body.distributor);
-  const invoice = await doneRead(shop, body.readId);
+  const invoice = await doneRead(shop, distributor, body.readId);
   if (!invoice.header.invoice_number) throw new BadImport("The invoice number wasn't read, so its deliveries can't be kept. Load it on the Import invoice page.");
-  const { rows } = await reviewImport(shop, graphql, distributor, invoice);
+  if (!freightAgrees(invoice.header)) throw new BadImport("The subtotal and freight don't add up to the invoice total. Load it on the Import invoice page.");
+  const { again } = body;
+  if (again !== undefined && again !== "replace" && again !== "add") throw new BadImport('`again` must be "replace" or "add".');
+  const { rows, kept } = await reviewImport(shop, graphql, distributor, invoice);
+  if (kept && !again) throw new BadImport(`Invoice ${invoice.header.invoice_number} was saved before, with deliveries of ${kept} products. Say \`again\`: "replace" or "add".`);
   let decided;
   try {
     decided = bulkDecisions(rows, (body.picks ?? []) as BulkPick[]);
   } catch (e) {
     throw new BadImport(e instanceof Error ? e.message : String(e));
   }
-  const saved = await saveImport(shop, graphql, distributor, invoice, decided.decisions, { totalsConfirmed: false });
+  const picked = ((body.picks ?? []) as BulkPick[]).flatMap((p) => (p.itemId ? [p.itemId] : []));
+  const real = new Set(await existingVariants(graphql, picked));
+  const unknown = picked.filter((id) => !real.has(id));
+  if (unknown.length) throw new BadImport(`No variant has the id ${unknown.join(", ")}. Use variant ids, not product ids.`);
+  const saved = await saveImport(shop, graphql, distributor, invoice, decided.decisions, { totalsConfirmed: false, addPart: again === "add" });
   return { readId: body.readId, invoice: invoice.header.invoice_number, left: decided.left, ...saved };
 }
