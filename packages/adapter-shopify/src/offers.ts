@@ -78,6 +78,21 @@ export async function loadCatalogForVendor(graphql: AdminGraphql, vendor: string
   }
 }
 
+const VARIANTS_EXIST = `#graphql
+  query VariantsExist($ids: [ID!]!) {
+    nodes(ids: $ids) { ... on ProductVariant { legacyResourceId } }
+  }`;
+
+/** The variant ids that exist, out of these. */
+export async function existingVariants(graphql: AdminGraphql, ids: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { nodes } = (await graphql(VARIANTS_EXIST, { ids: ids.slice(i, i + 100).map(variantGid) })) as { nodes: ({ legacyResourceId?: string } | null)[] };
+    for (const n of nodes) if (n?.legacyResourceId) out.push(String(n.legacyResourceId));
+  }
+  return out;
+}
+
 const OFFERS = `#graphql
   query Offers($after: String) {
     metaobjects(type: "supplier_offer", first: 100, after: $after) {

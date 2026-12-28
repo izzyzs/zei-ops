@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planImport, reviewInvoice, type InvoiceResult, type LineDecision } from "./importPlan";
+import { bulkDecisions, freightAgrees, planImport, reviewInvoice, type InvoiceResult, type LineDecision } from "./importPlan";
 import type { CatalogItem } from "./ports";
 import type { SupplierOffer } from "./types";
 
@@ -256,5 +256,54 @@ describe("lines with nothing shipped", () => {
     const inv = invoice();
     inv.lines[0] = { ...inv.lines[0]!, quantity: null };
     expect(plan({ invoice: inv }).outcomes[0]).toBe("write");
+  });
+});
+
+describe("bulkDecisions", () => {
+  const row = (lineIndex: number, preselect: string | null, shipped = true) =>
+    ({ lineIndex, preselect, shipped, match: preselect ? "sku" : "none", candidates: [], unitCost: null, flags: [] }) as Parameters<typeof bulkDecisions>[0][number];
+  const rows = [row(0, "101"), row(1, null), row(2, null), row(3, null, false)];
+
+  it("O5: only sure lines are saved without a person; the rest are skipped and named", () => {
+    expect(bulkDecisions(rows)).toEqual({
+      decisions: [{ lineIndex: 0, itemId: "101" }, { lineIndex: 1, itemId: null }, { lineIndex: 2, itemId: null }],
+      left: [1, 2],
+    });
+  });
+
+  it("O5: a code found in a title is left for a person", () => {
+    expect(bulkDecisions([{ ...row(0, "101"), match: "title_code" }])).toEqual({ decisions: [{ lineIndex: 0, itemId: null }], left: [0] });
+  });
+
+  it("a person's pick comes before the match, and a skip counts as decided", () => {
+    expect(bulkDecisions(rows, [{ line: 0, itemId: "999" }, { line: 1, itemId: "205" }, { line: 2, itemId: null }])).toEqual({
+      decisions: [{ lineIndex: 0, itemId: "999" }, { lineIndex: 1, itemId: "205" }, { lineIndex: 2, itemId: null }],
+      left: [],
+    });
+  });
+
+  it("refuses picks that fit no line or name no product", () => {
+    expect(() => bulkDecisions(rows, [{ line: 3, itemId: "1" }])).toThrow("isn't a shipped line");
+    expect(() => bulkDecisions(rows, [{ line: 9, itemId: "1" }])).toThrow("isn't a shipped line");
+    expect(() => bulkDecisions(rows, [{ line: 1, itemId: "1" }, { line: 1, itemId: "2" }])).toThrow("picked twice");
+    expect(() => bulkDecisions(rows, [{ line: 1, itemId: "SATIN" }])).toThrow("needs a variant id");
+    expect(() => bulkDecisions(rows, [{ line: 1 } as never])).toThrow("needs a variant id");
+  });
+});
+
+describe("freightAgrees", () => {
+  const header = (subtotal: string | null, freight: string | null, invoice_total: string | null) => ({ invoice_number: "1", invoice_date: "2026-03-10", subtotal, freight, invoice_total });
+
+  it("catches a misread freight", () => {
+    expect(freightAgrees(header("15.00", "0.60", "15.60"))).toBe(true);
+    expect(freightAgrees(header("15.00", "6.00", "15.60"))).toBe(false);
+    expect(freightAgrees(header("15.00", null, "15.00"))).toBe(true);
+  });
+
+  it("doesn't trust a freight it can't check", () => {
+    expect(freightAgrees(header("15.00", "0.60", null))).toBe(false);
+    expect(freightAgrees(header("15.00", null, null))).toBe(true);
+    expect(freightAgrees(header(null, "0.60", "15.60"))).toBe(true);
+    expect(freightAgrees(header(null, "0.60", null))).toBe(false);
   });
 });

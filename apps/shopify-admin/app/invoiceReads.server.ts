@@ -44,4 +44,7 @@ export async function startRead(shop: string, distributorName: string, file: Fil
   return id;
 }
 
+/** The distributor a read was started for. */
+export const readFor = async (shop: string, id: string): Promise<string | null> => (await prisma.invoiceRead.findFirst({ where: { id, shop }, select: { distributor: true } }))?.distributor ?? null;
+
 export const readProgress = (shop: string, id: string): Promise<ReadState> => readState(store, shop, id);

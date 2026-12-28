@@ -228,6 +228,8 @@ export interface ReviewRow {
 }
 
 const SURE: MatchKind[] = ["barcode", "sku", "offer", "title_code"];
+/** Sure without anyone looking: a code of the product itself, not one found in a title. */
+const SURE_UNSEEN: MatchKind[] = ["barcode", "sku", "offer"];
 
 export function reviewInvoice(
   invoice: InvoiceResult,
@@ -273,4 +275,46 @@ export function reviewInvoice(
     const sure = only && SURE.includes(r.kind) && !r.ambiguous;
     return { lineIndex: i, match: r.kind, candidates, preselect: sure && !flags.length ? only!.itemId : null, unitCost, flags, shipped: true };
   });
+}
+
+/** A person's pick for one line of a bulk-loaded invoice: a variant id, or null to skip it. Lines count from 0. */
+export type BulkPick = { line: number; itemId: string | null };
+
+/**
+ * The decisions for an invoice loaded without the review screen: the lines
+ * matched by barcode, SKU or a known item code take their match, a person's
+ * picks come first, and every other shipped line is skipped and named in
+ * `left` (O5). A title match is left too: on the screen a person sees it.
+ */
+export function bulkDecisions(rows: ReviewRow[], picks: BulkPick[] = []): { decisions: LineDecision[]; left: number[] } {
+  if (!Array.isArray(picks)) throw new Error("`picks` must be a list.");
+  const shipped = new Set(rows.filter((r) => r.shipped).map((r) => r.lineIndex));
+  const picked = new Map<number, string | null>();
+  for (const p of picks) {
+    if (!shipped.has(p?.line)) throw new Error(`Line ${p?.line} isn't a shipped line of this invoice.`);
+    if (picked.has(p.line)) throw new Error(`Line ${p.line} is picked twice.`);
+    if (p.itemId !== null && !(typeof p.itemId === "string" && /^\d+$/.test(p.itemId))) throw new Error(`Line ${p.line} needs a variant id, or null to skip it.`);
+    picked.set(p.line, p.itemId);
+  }
+  const left: number[] = [];
+  const decisions = [...shipped].map((lineIndex) => {
+    const pick = picked.get(lineIndex);
+    const row = rows.find((r) => r.lineIndex === lineIndex)!;
+    const itemId = pick !== undefined ? pick : SURE_UNSEEN.includes(row.match) ? row.preselect : null;
+    if (!itemId && pick === undefined) left.push(lineIndex);
+    return { lineIndex, itemId };
+  });
+  return { decisions, left };
+}
+
+/**
+ * Whether subtotal, freight and invoice total agree. The total check compares
+ * the lines with the subtotal only, so a misread freight would pass it and
+ * still be spread over every cost. False when freight can't be checked.
+ */
+export function freightAgrees({ subtotal, freight, invoice_total: total }: InvoiceResult["header"]): boolean {
+  if (subtotal == null) return total != null; // the total check used the total less freight
+  if (total == null) return toMicros(freight ?? "0") === 0n;
+  const off = toMicros(subtotal) + toMicros(freight ?? "0") - toMicros(total);
+  return off <= 10_000n && off >= -10_000n;
 }
