@@ -2,7 +2,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { jobContext } from "../jobs.server";
 import { longJob } from "../longJob.server";
 import { checkSalesFile } from "../salesHistory";
-import { salesFor, salesRefreshRunning } from "../salesHistory.server";
+import { loadSalesFile, salesFor, salesRefreshRunning } from "../salesHistory.server";
 
 /**
  * POST /jobs/sales-file: loads past sales from a file, for a store whose own
@@ -24,5 +24,5 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
   }
-  return longJob(async () => Response.json(await salesFor(shop).loadFile(file)));
+  return longJob(async () => Response.json(await loadSalesFile(shop, file)));
 };

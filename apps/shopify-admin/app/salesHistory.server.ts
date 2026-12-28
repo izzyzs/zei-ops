@@ -1,7 +1,7 @@
 import { todayIn } from "@zei-ops/core";
 import { bulkJob, bulkDone, bulkFailed, readSalesExport, startSalesExport, type AdminGraphql } from "@zei-ops/adapter-shopify";
 import { appSql } from "./ledger.server";
-import { salesHistory } from "./salesHistory";
+import { salesHistory, type SalesFile } from "./salesHistory";
 
 /** Build order's year of sales: read from the store's orders every night, or when someone asks. Read-only on Shopify. */
 
@@ -57,4 +57,13 @@ export function refreshSales(shop: string, graphql: AdminGraphql, maxWaitMs = 30
   })().finally(() => refreshing.delete(shop));
   refreshing.set(shop, run);
   return run;
+}
+
+/** Loads sales from a file. It holds the shop's place like a refresh does, so neither can overwrite the other half way. */
+export async function loadSalesFile(shop: string, file: SalesFile) {
+  if (refreshing.has(shop)) throw new Error("Sales are being read right now. Try again in a few minutes.");
+  const load = salesFor(shop).loadFile(file);
+  refreshing.set(shop, load.then((r): SalesRead => ({ orders: 0, items: r.products, kept: true })).finally(() => refreshing.delete(shop)));
+  refreshing.get(shop)!.catch(() => {});
+  return load;
 }
