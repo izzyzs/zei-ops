@@ -36,6 +36,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         return {};
       case "refresh-sales": {
         const r = await refreshSales(session.shop, graphql);
+        if (r.kept) return { message: "These sales were loaded from a file, so the store's own orders weren't read." };
         return { message: `Sales read: ${r.orders.toLocaleString("en-US")} orders, ${r.items.toLocaleString("en-US")} products.` };
       }
       default:

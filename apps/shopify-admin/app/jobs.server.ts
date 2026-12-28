@@ -17,8 +17,8 @@ export async function jobContext(request: Request) {
   const a = Buffer.from(given);
   const b = Buffer.from(secret);
   if (!secret || a.length !== b.length || !timingSafeEqual(a, b)) throw new Response("Unauthorized", { status: 401 });
-  const body = (await request.json().catch(() => ({}))) as { shop?: unknown };
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const shop = typeof body.shop === "string" ? body.shop.trim() : "";
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(shop)) throw new Response("Bad shop", { status: 400 });
-  return { shop, graphql: await freshGraphql(async () => adminGraphql((await unauthenticated.admin(shop)).admin)) };
+  return { shop, body, graphql: await freshGraphql(async () => adminGraphql((await unauthenticated.admin(shop)).admin)) };
 }
