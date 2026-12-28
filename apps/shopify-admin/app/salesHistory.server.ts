@@ -7,9 +7,12 @@ import { salesHistory } from "./salesHistory";
 
 export const salesFor = (shop: string) => salesHistory(appSql(), shop);
 
+/** `kept`: the numbers came from a file, so nothing was read. */
+export type SalesRead = { orders: number; items: number; kept?: true };
+
 const DAY_MS = 86_400_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const refreshing = new Map<string, Promise<{ orders: number; items: number }>>();
+const refreshing = new Map<string, Promise<SalesRead>>();
 
 export const salesRefreshRunning = (shop: string) => refreshing.has(shop);
 
@@ -17,11 +20,13 @@ export const salesRefreshRunning = (shop: string) => refreshing.has(shop);
  * Reads the last 12 months of orders again and replaces the copy. Without the
  * `read_all_orders` scope Shopify returns only the last 60 days; the copy keeps
  * the first day it covers, so the screen can say so. One at a time per shop.
+ * Sales loaded from a file are kept: this store's orders aren't read then.
  */
-export function refreshSales(shop: string, graphql: AdminGraphql, maxWaitMs = 30 * 60_000): Promise<{ orders: number; items: number }> {
+export function refreshSales(shop: string, graphql: AdminGraphql, maxWaitMs = 30 * 60_000): Promise<SalesRead> {
   const running = refreshing.get(shop);
   if (running) return running;
-  const run = (async () => {
+  const run = (async (): Promise<SalesRead> => {
+    if ((await salesFor(shop).coverage())?.fromFile) return { orders: 0, items: 0, kept: true };
     const started = new Date();
     const timeZone = (await graphql(`#graphql
       query StoreTimeZone { shop { ianaTimezone } }`)).shop?.ianaTimezone || "UTC";

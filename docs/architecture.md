@@ -635,4 +635,6 @@ The screen works on phones, tablets and laptops. It stays inside Admin, so on a 
 
 **How sales are kept:** the app keeps units sold per product per day for the last 12 months in its database (`item_sales`), so the screen doesn't read a year of orders each time it opens. A nightly job (`/jobs/sales`) rebuilds the copy from Shopify with a bulk query. Orders are dated by `processedAt`, which imported orders carry as their real date; cancelled and test orders are left out, and refunded units don't count. The numbers end with the last full day. The screen shows that day and how far back the orders go.
 
+**Sales from a file:** a test store has no real orders, so `POST /jobs/sales-file` can load past sales into that copy instead, as units per day by barcode or SKU. Codes that fit no product, or several, are left out and counted. The nightly job and "Refresh sales" then leave the copy alone, and Build order says the sales came from a file. `{"forget": true}` goes back to the store's own orders. It writes only the app's sales copy, nothing in Shopify, and needs the job secret.
+
 The 7-day buffer, the 5% and the 90-day thresholds are defaults that each deployment can override in config.

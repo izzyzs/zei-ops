@@ -5,11 +5,13 @@ import { sqliteSql } from "@zei-ops/ledger-postgres";
 import type { Sql } from "@zei-ops/ledger-postgres";
 import { catalogCopy, REQUEST_FORM_SCHEMA } from "../packages/request-form/src";
 import { prismaSql } from "../apps/shopify-admin/app/prismaSql.server";
-import { salesHistory } from "../apps/shopify-admin/app/salesHistory";
+import { checkSalesFile, salesHistory } from "../apps/shopify-admin/app/salesHistory";
 
 /** The sales copy, on the tables the real migrations make: SQLite always, Postgres when ZEI_OPS_TEST_PG_URL is set. */
 const migration = (dir: string) =>
-  readFileSync(`apps/shopify-admin/prisma/${dir}/20261227010000_item_sales/migration.sql`, "utf8")
+  ["20261227010000_item_sales", "20261228190000_sales_from_file"]
+    .map((m) => readFileSync(`apps/shopify-admin/prisma/${dir}/${m}/migration.sql`, "utf8"))
+    .join("\n")
     .split(";")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -38,6 +40,28 @@ function suite(name: string, fresh: () => Promise<Sql>) {
       expect((await a.forItems([...items.keys()])).size).toBe(1201);
     });
 
+    it("loads sales from a file by barcode or SKU, leaving out codes that fit no product or several", async () => {
+      const sql = await fresh();
+      const catalog = catalogCopy(sql, "a.example");
+      await catalog.upsert([
+        { itemId: "1", productId: "1", title: "Gel", barcode: "0111", sku: "G-1" },
+        { itemId: "2", productId: "2", title: "Wax", sku: "222" },
+        { itemId: "3", productId: "3", title: "Comb", sku: "333" },
+        { itemId: "4", productId: "4", title: "Comb, copy", barcode: "333" },
+      ]);
+      await catalogCopy(sql, "b.example").upsert([{ itemId: "9", productId: "9", title: "Other store", sku: "999" }]);
+      const a = salesHistory(sql, "a.example");
+      await a.replace(new Map([["8", { "2026-12-01": 7 }]]), cover("t1"), "2026-12-25T00:00:00Z");
+      const file = checkSalesFile({ firstDay: "2025-11-01", throughDay: "2026-12-25", sales: { "0111": { "2026-12-01": 2 }, "G-1": { "2026-12-01": 1, "2026-12-02": 4 }, "222": { "2026-12-03": 5 }, "333": { "2026-12-03": 1 }, "999": { "2026-12-03": 1 } } });
+      expect(await a.loadFile(file, new Date("2026-12-28T00:00:00Z"))).toEqual({ codes: 5, products: 2, notFound: 1, unclear: 1 });
+      expect(Object.fromEntries(await a.forItems(["1", "2", "3", "4", "8"]))).toEqual({ 1: { "2026-12-01": 3, "2026-12-02": 4 }, 2: { "2026-12-03": 5 } });
+      expect(await a.coverage()).toEqual({ finishedAt: "2026-12-28T00:00:00.000Z", throughDay: "2026-12-25", firstDay: "2025-11-01", orders: 0, fromFile: true });
+      await expect(a.loadFile({ ...file, sales: { "999": { "2026-12-03": 1 } } })).rejects.toThrow(/nothing was changed/);
+      expect((await a.forItems(["1"])).size).toBe(1);
+      await a.forgetFile();
+      expect((await a.coverage())!.fromFile).toBeUndefined();
+    });
+
     it("finds a Vendor's products through the catalog copy", async () => {
       const sql = await fresh();
       const catalog = catalogCopy(sql, "a.example");
@@ -50,6 +74,14 @@ function suite(name: string, fresh: () => Promise<Sql>) {
     });
   });
 }
+
+describe("checkSalesFile", () => {
+  const ok = { firstDay: "2026-12-01", throughDay: "2026-12-25", sales: { a: { "2026-12-01": 1 } } };
+  it("takes whole units on days in its range, and refuses anything else", () => {
+    expect(checkSalesFile(ok)).toEqual(ok);
+    for (const bad of [{ throughDay: "2026-11-01" }, { firstDay: "2026-02-31" }, { sales: null }, { sales: { a: { "2026-12-26": 1 } } }, { sales: { a: { "2026-12-01": 1.5 } } }, { sales: { a: 3 } }]) expect(() => checkSalesFile({ ...ok, ...bad })).toThrow();
+  });
+});
 
 suite("SQLite", async () => {
   const sql = sqliteSql();

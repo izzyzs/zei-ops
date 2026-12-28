@@ -64,9 +64,13 @@ export default function OrdersPage() {
         </div>
         <div style={{ ...small, marginTop: 12 }}>
           {sales ? `Sales are counted through ${day(sales.throughDay)}${sales.firstDay ? `, going back to ${day(sales.firstDay)}` : ""}.` : "Sales haven't been read yet."}{" "}
-          <s-button variant="tertiary" loading={reading} disabled={reading} onClick={() => void refresh()}>
-            Refresh sales
-          </s-button>
+          {sales?.fromFile ? (
+            "They were loaded from a file, not from this store's orders."
+          ) : (
+            <s-button variant="tertiary" loading={reading} disabled={reading} onClick={() => void refresh()}>
+              Refresh sales
+            </s-button>
+          )}
           {reading ? " Reading a year of orders. This can take several minutes; keep this page open." : ""}
         </div>
         {answer ? <s-banner tone={answer.ok ? "success" : "critical"}>{answer.message}</s-banner> : null}

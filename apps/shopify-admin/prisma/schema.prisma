@@ -273,6 +273,8 @@ model SalesRefresh {
   throughDay String  @map("through_day")
   firstDay   String? @map("first_day")
   orders     Int
+  // 1 when the numbers were loaded from a file: a refresh then leaves them alone.
+  fromFile   Int     @default(0) @map("from_file")
 
   @@map("sales_refresh")
 }

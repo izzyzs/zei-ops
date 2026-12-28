@@ -2,6 +2,10 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-28: past sales can be loaded from a file
+
+- **A deployment can load past sales into the app's sales copy from a file,** matched by barcode or SKU, and refreshes then leave them alone. Why: Build order suggests almost nothing on a test store, which has the products but none of the sales. Creating a year of test orders would also move stock and fill the cost ledger.
+
 ## 2026-12-27: Build order's goal, first part
 
 - **The goal is to order what sells before the invoice is due, while making the most gross profit.** The order as a whole should pay for itself by the due date; single items may still have units left. Why: the bill comes due whether or not the goods sold, so time to pay is the real limit on an order.
