@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planImport, reviewInvoice, type InvoiceResult, type LineDecision } from "./importPlan";
+import { bulkDecisions, planImport, reviewInvoice, type InvoiceResult, type LineDecision } from "./importPlan";
 import type { CatalogItem } from "./ports";
 import type { SupplierOffer } from "./types";
 
@@ -256,5 +256,33 @@ describe("lines with nothing shipped", () => {
     const inv = invoice();
     inv.lines[0] = { ...inv.lines[0]!, quantity: null };
     expect(plan({ invoice: inv }).outcomes[0]).toBe("write");
+  });
+});
+
+describe("bulkDecisions", () => {
+  const row = (lineIndex: number, preselect: string | null, shipped = true) =>
+    ({ lineIndex, preselect, shipped, match: "none", candidates: [], unitCost: null, flags: [] }) as Parameters<typeof bulkDecisions>[0][number];
+  const rows = [row(0, "101"), row(1, null), row(2, null), row(3, null, false)];
+
+  it("O5: only sure lines are saved without a person; the rest are skipped and named", () => {
+    expect(bulkDecisions(rows)).toEqual({
+      decisions: [{ lineIndex: 0, itemId: "101" }, { lineIndex: 1, itemId: null }, { lineIndex: 2, itemId: null }],
+      left: [1, 2],
+    });
+  });
+
+  it("a person's pick comes before the match, and a skip counts as decided", () => {
+    expect(bulkDecisions(rows, [{ line: 0, itemId: "999" }, { line: 1, itemId: "205" }, { line: 2, itemId: null }])).toEqual({
+      decisions: [{ lineIndex: 0, itemId: "999" }, { lineIndex: 1, itemId: "205" }, { lineIndex: 2, itemId: null }],
+      left: [],
+    });
+  });
+
+  it("refuses picks that fit no line or name no product", () => {
+    expect(() => bulkDecisions(rows, [{ line: 3, itemId: "1" }])).toThrow("isn't a shipped line");
+    expect(() => bulkDecisions(rows, [{ line: 9, itemId: "1" }])).toThrow("isn't a shipped line");
+    expect(() => bulkDecisions(rows, [{ line: 1, itemId: "1" }, { line: 1, itemId: "2" }])).toThrow("picked twice");
+    expect(() => bulkDecisions(rows, [{ line: 1, itemId: "SATIN" }])).toThrow("needs a product id");
+    expect(() => bulkDecisions(rows, [{ line: 1 } as never])).toThrow("needs a product id");
   });
 });

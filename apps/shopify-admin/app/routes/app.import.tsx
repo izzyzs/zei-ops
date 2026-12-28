@@ -2,25 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionFunctionArgs, ClientActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import {
-  emptySheet,
-  pastDeliveries,
-  planImport,
-  reviewInvoice,
-  sheetFrom,
-  type InvoiceSheet,
-  type LineOutcome,
-  type ReviewRow,
-} from "@zei-ops/core";
-import {
-  loadCatalogForVendor,
-  loadDistributors,
-  loadOffers,
-  writeOffers,
-} from "@zei-ops/adapter-shopify";
+import { emptySheet, sheetFrom, type InvoiceSheet, type LineDecision, type LineOutcome, type ReviewRow } from "@zei-ops/core";
+import { loadDistributors } from "@zei-ops/adapter-shopify";
 import { authenticate } from "../shopify.server";
-import { adminGraphql, assertWritableStore, parseInvoice } from "../zei.server";
-import { countPastDeliveries, savePastDeliveries, type PastInvoice } from "../pastDeliveries.server";
+import { adminGraphql, parseInvoice } from "../zei.server";
+import { reviewImport, saveImport } from "../importInvoice.server";
+import type { PastInvoice } from "../pastDeliveries.server";
 import { readProgress, startRead } from "../invoiceReads.server";
 import { SheetEditor } from "../components/SheetEditor";
 import { LineReview, SKIP, type Picked } from "../components/LineReview";
@@ -40,8 +27,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
 /** Nothing this page posts changes the distributor list, and progress checks come every few seconds. */
 export const shouldRevalidate = () => false;
-
-type Decision = { lineIndex: number; itemId: string | null };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -63,42 +48,16 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const invoice = parseInvoice(String(form.get("invoice")));
     const distributor = (await loadDistributors(graphql)).find((d) => d.handle === form.get("distributor"));
     if (!distributor) throw new Error("Pick a distributor first.");
-    const existing = await loadOffers(graphql, distributor);
 
-    if (intent === "review") {
-      const catalog = await loadCatalogForVendor(graphql, distributor.name);
-      const known = [...existing.values()].flatMap((o) =>
-        o.vendorItemId ? [{ itemId: o.itemId, distributorHandle: o.distributorHandle, vendorItemId: o.vendorItemId }] : [],
-      );
-      const number = invoice.header.invoice_number;
-      const kept = number ? await countPastDeliveries(session.shop, { distributorHandle: distributor.handle, invoiceNumber: number }) : 0;
-      return { intent, invoice, kept, rows: reviewInvoice(invoice, distributor.handle, catalog, known), catalogSize: catalog.length };
-    }
+    if (intent === "review") return { intent, invoice, ...(await reviewImport(session.shop, graphql, distributor, invoice)) };
 
     if (intent === "save") {
-      assertWritableStore(session.shop);
-      const decisions = JSON.parse(String(form.get("decisions"))) as Decision[];
-      const plan = planImport({
-        invoice,
-        distributorHandle: distributor.handle,
-        decisions,
-        existing,
+      const saved = await saveImport(session.shop, graphql, distributor, invoice, JSON.parse(String(form.get("decisions"))) as LineDecision[], {
         totalsConfirmed: form.get("totalsConfirmed") === "true",
+        addPart: form.get("addPart") === "true",
+        savedAs: JSON.parse(String(form.get("savedAs") ?? "null")) as PastInvoice | null,
       });
-      if (plan.blockers.length) return { intent, error: plan.blockers.join(" ") };
-      // Also what was delivered, whatever happens to its price: an older invoice still says where stock came from.
-      const { deliveries, leftOut } = pastDeliveries({ invoice, distributorHandle: distributor.handle, decisions });
-      const number = invoice.header.invoice_number;
-      if (number) {
-        await savePastDeliveries(session.shop, { distributorHandle: distributor.handle, invoiceNumber: number }, deliveries, {
-          addPart: form.get("addPart") === "true",
-          savedAs: JSON.parse(String(form.get("savedAs") ?? "null")) as PastInvoice | null,
-        });
-      }
-      const report = await writeOffers(graphql, distributor, plan.writes);
-      const counts: Partial<Record<LineOutcome, number>> = {};
-      for (const o of plan.outcomes) counts[o] = (counts[o] ?? 0) + 1;
-      return { intent, counts, deliveries: deliveries.length, leftOut, written: report.written.length, failed: report.failed };
+      return { intent, ...saved };
     }
     throw new Error(`Unknown action ${intent}`);
   } catch (e) {

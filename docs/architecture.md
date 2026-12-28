@@ -321,11 +321,13 @@ No import creates lots. Lots come only from receiving and from the one-time open
    - If AI reading fails, the screen shows the error and offers Try again or entering the sheet by hand. There is no automatic fallback reader for now.
    - **Correct the lines** opens the same by-hand sheet filled in with what was read, so a misread price or pack size can be fixed before matching.
    - Optionally, a deployment can run the Python template reader locally and load its `.json` output. It uses only free tools: PyMuPDF or pdfplumber for PDFs with text, OpenCV and Tesseract for scans, and a small template per distributor that maps that distributor's columns to the sheet. It reads only distributors someone has written a template for.
-   - Handwriting is not supported. Every extraction is reviewed by a person.
+   - Handwriting is not supported. Every extraction is reviewed by a person, except the sure lines of invoices loaded in bulk (below).
 2. **Review the sheet.** The extracted sheet is shown for checking before anything is written. Lines with low confidence, or totals that don't add up to the invoice total, are highlighted. A price read as per pack is divided by the pack size into a unit cost (O6), and that line always needs a person's pick.
 3. **Match.** Each line is matched to a variant by barcode first, then SKU, then an existing offer's vendor item ID. If none of those match, the tool suggests a title match, which a person must confirm.
 4. **Write offers.** Each confirmed line upserts a `supplier_offer` and adds it to the variant's offer list. If the same distributor and item appear more than once, the newest price date wins. A person confirms any distributor that isn't in the list yet before it's created, so typos don't create duplicates. Saving also keeps each product's units and landed unit cost from the invoice in the app's database (`past_delivery`, one row per product per invoice, replaced on a re-import), for the go-live opening step. That is a record only: no stock, no lots.
 5. **Report.** Unmatched lines are saved to a list, to fix by hand or to add a barcode to.
+
+**Many invoices at once:** `POST /jobs/import` (job secret, one file a call) loads past invoices without the page. `step: "read"` reads a file and answers with its lines and matches, `"review"` matches an earlier read again, and `"save"` saves it. A save takes only the lines that match for sure, plus `picks` a person decided; the others are skipped and named in `left`, and saving again with more picks replaces the first save. An invoice that doesn't add up, or whose number wasn't read, is refused and goes through the page (O5). The write rules are the page's own (`importInvoice.server.ts`).
 
 Every run starts as a dry run that shows what would change. Re-running the same invoice changes nothing, because every write is an upsert by handle.
 

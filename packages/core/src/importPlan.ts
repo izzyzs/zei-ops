@@ -274,3 +274,31 @@ export function reviewInvoice(
     return { lineIndex: i, match: r.kind, candidates, preselect: sure && !flags.length ? only!.itemId : null, unitCost, flags, shipped: true };
   });
 }
+
+/** A person's pick for one line of a bulk-loaded invoice: a product, or null to skip it. Lines count from 0. */
+export type BulkPick = { line: number; itemId: string | null };
+
+/**
+ * The decisions for an invoice loaded without the review screen: the sure
+ * lines take their match, a person's picks come first, and every other
+ * shipped line is skipped and named in `left` (O5).
+ */
+export function bulkDecisions(rows: ReviewRow[], picks: BulkPick[] = []): { decisions: LineDecision[]; left: number[] } {
+  if (!Array.isArray(picks)) throw new Error("`picks` must be a list.");
+  const shipped = new Set(rows.filter((r) => r.shipped).map((r) => r.lineIndex));
+  const picked = new Map<number, string | null>();
+  for (const p of picks) {
+    if (!shipped.has(p?.line)) throw new Error(`Line ${p?.line} isn't a shipped line of this invoice.`);
+    if (picked.has(p.line)) throw new Error(`Line ${p.line} is picked twice.`);
+    if (p.itemId !== null && !(typeof p.itemId === "string" && /^\d+$/.test(p.itemId))) throw new Error(`Line ${p.line} needs a product id, or null to skip it.`);
+    picked.set(p.line, p.itemId);
+  }
+  const left: number[] = [];
+  const decisions = [...shipped].map((lineIndex) => {
+    const pick = picked.get(lineIndex);
+    const itemId = pick !== undefined ? pick : rows.find((r) => r.lineIndex === lineIndex)!.preselect;
+    if (!itemId && pick === undefined) left.push(lineIndex);
+    return { lineIndex, itemId };
+  });
+  return { decisions, left };
+}
