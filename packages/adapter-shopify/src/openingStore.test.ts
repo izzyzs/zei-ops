@@ -218,6 +218,20 @@ describe("bulk operations", () => {
     });
   });
 
+  it("asks again when Shopify doesn't know a job yet, and gives up after a few tries", async () => {
+    let asked = 0;
+    const waits: number[] = [];
+    const sleep = async (ms: number) => void waits.push(ms);
+    const later = async () => ({ bulkOperation: ++asked < 3 ? null : { id: "gid://shopify/BulkOperation/1", status: "RUNNING", objectCount: "0" } });
+    expect((await bulkJob(later, "gid://shopify/BulkOperation/1", sleep)).status).toBe("RUNNING");
+    expect(asked).toBe(3);
+    expect(waits).toHaveLength(2);
+    asked = 0;
+    const never = async () => (asked++, { bulkOperation: null });
+    await expect(bulkJob(never, "gid://shopify/BulkOperation/1", sleep)).rejects.toThrow("No bulk operation");
+    expect(asked).toBe(6);
+  });
+
   it("refuses a bulk query Shopify rejects", async () => {
     const graphql = async () => ({ bulkOperationRunQuery: { bulkOperation: null, userErrors: [{ field: ["query"], message: "Too deep" }] } });
     await expect(startBulkQuery(graphql, "{ x }")).rejects.toThrow("Too deep");
