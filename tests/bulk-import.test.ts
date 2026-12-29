@@ -103,6 +103,13 @@ describe("bulk loader", () => {
     await expect(save({ picks: [{ line: 1, barcode: "999999999999" }] })).rejects.toThrow("No products have the barcode");
   });
 
+  it("O6: a pick's pack size gives units and a cost per piece", async () => {
+    await save({ picks: [{ line: 1, itemId: "205", packSize: 3 }] });
+    expect(w.kept.map((d) => [d.itemId, d.units])).toContainEqual(["205", 18]);
+    expect(w.written.find((o) => o.itemId === "205").unitCost.amount).toBe("0.99");
+    await expect(save({ picks: [{ line: 1, itemId: "205", packSize: 0 }] })).rejects.toBeInstanceOf(BadImport);
+  });
+
   it("O5: refuses an invoice that doesn't add up, and nothing in the call can confirm it", async () => {
     w.read.result = invoice({ checks: { total_matches: false, difference: "4.00" } });
     expect(await save({ totalsConfirmed: true })).toMatchObject({ error: expect.stringContaining("don't add up") });

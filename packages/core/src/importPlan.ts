@@ -298,8 +298,23 @@ export function lookupsBeyondCatalog(invoice: InvoiceResult, distributorHandle: 
   };
 }
 
-/** A person's pick for one line of a bulk-loaded invoice: a variant id, or null to skip it. Lines count from 0. */
-export type BulkPick = { line: number; itemId: string | null };
+/**
+ * A person's pick for one line of a bulk-loaded invoice: a variant id, or null
+ * to skip it. Lines count from 0. `packSize` says how many of the item the
+ * printed price buys, when the reader took a box for one piece (O6).
+ */
+export type BulkPick = { line: number; itemId: string | null; packSize?: number };
+
+/** The invoice with the pack sizes a person gave. */
+export function withPackSizes(invoice: InvoiceResult, picks: BulkPick[]): InvoiceResult {
+  const sizes = new Map<number, number>();
+  for (const p of picks) {
+    if (p?.packSize === undefined) continue;
+    if (!Number.isInteger(p.packSize) || p.packSize < 1) throw new Error(`Line ${p.line} needs a whole pack size of 1 or more.`);
+    sizes.set(p.line, p.packSize);
+  }
+  return sizes.size ? { ...invoice, lines: invoice.lines.map((l, i) => (sizes.has(i) ? { ...l, pack_size: sizes.get(i)! } : l)) } : invoice;
+}
 
 /**
  * The decisions for an invoice loaded without the review screen: the lines

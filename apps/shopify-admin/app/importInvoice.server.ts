@@ -1,4 +1,4 @@
-import { bulkDecisions, freightAgrees, lookupsBeyondCatalog, pastDeliveries, planImport, reviewInvoice, type BulkPick, type InvoiceResult, type LineDecision, type LineOutcome } from "@zei-ops/core";
+import { bulkDecisions, freightAgrees, lookupsBeyondCatalog, pastDeliveries, planImport, reviewInvoice, withPackSizes, type BulkPick, type InvoiceResult, type LineDecision, type LineOutcome } from "@zei-ops/core";
 import { existingVariants, loadCatalogForVendor, loadDistributors, loadItemsByBarcode, loadItemsById, loadOffers, writeOffers, type AdminGraphql, type DistributorRecord } from "@zei-ops/adapter-shopify";
 import { readFor, readProgress, startRead } from "./invoiceReads.server";
 import { countPastDeliveries, savePastDeliveries, type PastInvoice } from "./pastDeliveries.server";
@@ -131,7 +131,7 @@ async function picksById(graphql: AdminGraphql, given: unknown): Promise<BulkPic
     const code = String(p.barcode).replace(/\D/g, "");
     const found = items.filter((i) => i.sku === code || i.barcodes.some((b) => b.replace(/\D/g, "") === code));
     if (found.length !== 1) throw new BadImport(`${found.length || "No"} products have the barcode ${code} (line ${p.line}).`);
-    return { line: p.line, itemId: found[0]!.itemId };
+    return { line: p.line, itemId: found[0]!.itemId, ...(p.packSize === undefined ? {} : { packSize: p.packSize }) };
   });
 }
 
@@ -152,9 +152,11 @@ export async function bulkSave(shop: string, graphql: AdminGraphql, body: Record
   const { rows, kept } = await reviewImport(shop, graphql, distributor, invoice);
   if (kept && !again) throw new BadImport(`Invoice ${invoice.header.invoice_number} was saved before, with deliveries of ${kept} products. Say \`again\`: "replace" or "add".`);
   let decided;
+  let packed;
   const picks = await picksById(graphql, body.picks);
   try {
     decided = bulkDecisions(rows, picks);
+    packed = withPackSizes(invoice, picks);
   } catch (e) {
     throw new BadImport(e instanceof Error ? e.message : String(e));
   }
@@ -162,6 +164,6 @@ export async function bulkSave(shop: string, graphql: AdminGraphql, body: Record
   const real = new Set(await existingVariants(graphql, picked));
   const unknown = picked.filter((id) => !real.has(id));
   if (unknown.length) throw new BadImport(`No variant has the id ${unknown.join(", ")}. Use variant ids, not product ids.`);
-  const saved = await saveImport(shop, graphql, distributor, invoice, decided.decisions, { totalsConfirmed: false, addPart: again === "add" });
+  const saved = await saveImport(shop, graphql, distributor, packed, decided.decisions, { totalsConfirmed: false, addPart: again === "add" });
   return { readId: body.readId, invoice: invoice.header.invoice_number, left: decided.left, ...saved };
 }
