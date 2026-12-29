@@ -19,11 +19,13 @@ const acme = { id: "gid://shopify/Metaobject/900", handle: "acme-wholesale", nam
 vi.mock("@zei-ops/adapter-shopify", () => ({
   loadDistributors: async () => [acme],
   loadOffers: async () => w.offers,
-  existingVariants: async (_g: unknown, ids: string[]) => ids.filter((id) => ["101", "205"].includes(id)),
+  existingVariants: async (_g: unknown, ids: string[]) => ids.filter((id) => ["101", "205", "310"].includes(id)),
   loadCatalogForVendor: async () => (w.catalogFails ? Promise.reject(new Error("Throttled")) : [
     { itemId: "101", title: "Wide tooth comb", sku: "AW101", barcodes: [], unitCost: "1.25" },
     { itemId: "205", title: "Satin bonnet large", sku: "X", barcodes: [] },
   ]),
+  loadItemsByBarcode: async (_g: unknown, codes: string[]) => [{ itemId: "310", title: "Snap clips", barcodes: ["012345678912"] }].filter((i) => codes.includes(i.barcodes[0]!)),
+  loadItemsById: async (_g: unknown, ids: string[]) => ids.map((itemId) => ({ itemId, title: `Item ${itemId}`, barcodes: [] })),
   writeOffers: async (_g: unknown, _d: unknown, writes: any[]) => {
     w.written.push(...writes);
     return { written: writes.map((o) => ({ handle: o.handle, id: "1" })), failed: [] };
@@ -85,6 +87,27 @@ describe("bulk loader", () => {
 
   it("saves a line a person picked", async () => {
     expect(await save({ picks: [{ line: 1, itemId: "205" }] })).toMatchObject({ left: [], written: 2 });
+  });
+
+  it("matches a barcode, or a code sold before, on a product under another Vendor", async () => {
+    w.read.result.lines[1].barcode = "012345678912";
+    expect(await save()).toMatchObject({ left: [], written: 2 });
+    expect(w.written.map((o) => o.itemId)).toEqual(["101", "310"]);
+    w.read.result.lines[1].barcode = null;
+    w.offers = new Map([["x", { itemId: "310", distributorHandle: "acme-wholesale", vendorItemId: "AW205" }]]);
+    expect(await save()).toMatchObject({ left: [] });
+  });
+
+  it("takes a pick by barcode, only when one product has it", async () => {
+    expect(await save({ picks: [{ line: 1, barcode: "012345678912" }] })).toMatchObject({ left: [], written: 2 });
+    await expect(save({ picks: [{ line: 1, barcode: "999999999999" }] })).rejects.toThrow("No products have the barcode");
+  });
+
+  it("O6: a pick's pack size gives units and a cost per piece", async () => {
+    await save({ picks: [{ line: 1, itemId: "205", packSize: 3 }] });
+    expect(w.kept.map((d) => [d.itemId, d.units])).toContainEqual(["205", 18]);
+    expect(w.written.find((o) => o.itemId === "205").unitCost.amount).toBe("0.99");
+    await expect(save({ picks: [{ line: 1, itemId: "205", packSize: 0 }] })).rejects.toBeInstanceOf(BadImport);
   });
 
   it("O5: refuses an invoice that doesn't add up, and nothing in the call can confirm it", async () => {

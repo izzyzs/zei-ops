@@ -68,18 +68,20 @@ export class Matcher {
   private byOffer = new Map<string, string[]>();
   private items = new Map<string, CatalogItem>();
 
-  constructor(catalog: CatalogItem[], offers: KnownOffer[] = []) {
+  /** `others` are found by code only; their titles are never suggested. */
+  constructor(catalog: CatalogItem[], offers: KnownOffer[] = [], others: CatalogItem[] = []) {
     const add = (map: Map<string, CatalogItem[]>, key: string, item: CatalogItem) => {
       if (!key) return;
       const list = map.get(key) ?? [];
       if (!list.includes(item)) list.push(item);
       map.set(key, list);
     };
-    for (const item of catalog) {
+    const own = new Set(catalog);
+    for (const item of [...catalog, ...others]) {
       this.items.set(item.itemId, item);
       for (const b of item.barcodes) add(this.byBarcode, digits(b), item);
       if (item.sku) add(this.bySku, norm(item.sku), item);
-      for (const t of new Set(titleTokens(item.title))) add(this.byToken, t, item);
+      if (own.has(item)) for (const t of new Set(titleTokens(item.title))) add(this.byToken, t, item);
     }
     for (const o of offers) {
       const key = `${o.distributorHandle}|${norm(o.vendorItemId)}`;

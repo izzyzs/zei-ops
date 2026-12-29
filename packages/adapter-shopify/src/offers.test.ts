@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SupplierOffer } from "@zei-ops/core";
-import { loadCatalogForVendor, loadOffers, writeOffers, type DistributorRecord } from "./offers";
+import { loadCatalogForVendor, loadItemsByBarcode, loadOffers, writeOffers, type DistributorRecord } from "./offers";
 import type { AdminGraphql } from "./setup/runSetup";
 
 const acme: DistributorRecord = { id: "gid://shopify/Metaobject/1", handle: "acme-wholesale", name: "Acme Wholesale" };
@@ -111,5 +111,19 @@ describe("loadOffers and loadCatalogForVendor", () => {
     const items = await loadCatalogForVendor(s.graphql, "Acme Wholesale");
     expect(items.map((i) => i.itemId)).toEqual(["101", "310"]);
     expect(items[0]).toMatchObject({ barcodes: ["012345678905"], unitCost: "1.25" });
+  });
+});
+
+describe("loadItemsByBarcode", () => {
+  it("asks for 20 at a time and keeps exact matches only", async () => {
+    const node = (id: string, sku: string, value: string) => ({ legacyResourceId: id, sku, barcodes: { nodes: [{ value }] }, title: "Default Title", product: { title: `Item ${id}` }, inventoryItem: { unitCost: null } });
+    const queries: string[] = [];
+    const graphql = async (_q: string, v: any) => {
+      queries.push(v.query);
+      return { productVariants: { pageInfo: { hasNextPage: false }, nodes: queries.length === 1 ? [node("1", "", "10000000"), node("2", "", "100000009"), node("3", "10000001", "")] : [] } };
+    };
+    const codes = Array.from({ length: 21 }, (_, i) => String(10000000 + i));
+    expect((await loadItemsByBarcode(graphql as any, codes)).map((i) => [i.itemId, i.title])).toEqual([["1", "Item 1"], ["3", "Item 3"]]);
+    expect(queries).toHaveLength(2);
   });
 });
