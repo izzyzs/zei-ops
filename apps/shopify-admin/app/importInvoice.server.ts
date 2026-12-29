@@ -1,5 +1,5 @@
-import { bulkDecisions, freightAgrees, pastDeliveries, planImport, reviewInvoice, type BulkPick, type InvoiceResult, type LineDecision, type LineOutcome } from "@zei-ops/core";
-import { existingVariants, loadCatalogForVendor, loadDistributors, loadOffers, writeOffers, type AdminGraphql, type DistributorRecord } from "@zei-ops/adapter-shopify";
+import { bulkDecisions, freightAgrees, lookupsBeyondCatalog, pastDeliveries, planImport, reviewInvoice, type BulkPick, type InvoiceResult, type LineDecision, type LineOutcome } from "@zei-ops/core";
+import { existingVariants, loadCatalogForVendor, loadDistributors, loadItemsByBarcode, loadItemsById, loadOffers, writeOffers, type AdminGraphql, type DistributorRecord } from "@zei-ops/adapter-shopify";
 import { readFor, readProgress, startRead } from "./invoiceReads.server";
 import { countPastDeliveries, savePastDeliveries, type PastInvoice } from "./pastDeliveries.server";
 import { assertWritableStore, parseInvoice } from "./zei.server";
@@ -13,13 +13,17 @@ import { assertWritableStore, parseInvoice } from "./zei.server";
 /** Matches the lines, for the person to check. Writes nothing. */
 export async function reviewImport(shop: string, graphql: AdminGraphql, distributor: DistributorRecord, invoice: InvoiceResult) {
   const existing = await loadOffers(graphql, distributor);
-  const catalog = await loadCatalogForVendor(graphql, distributor.name);
+  const own = await loadCatalogForVendor(graphql, distributor.name);
   const known = [...existing.values()].flatMap((o) =>
     o.vendorItemId ? [{ itemId: o.itemId, distributorHandle: o.distributorHandle, vendorItemId: o.vendorItemId }] : [],
   );
+  const beyond = lookupsBeyondCatalog(invoice, distributor.handle, own, known);
+  const mine = new Set(own.map((c) => c.itemId));
+  const found = [...(await loadItemsByBarcode(graphql, beyond.barcodes)), ...(await loadItemsById(graphql, beyond.itemIds))];
+  const others = [...new Map(found.map((c) => [c.itemId, c])).values()].filter((c) => !mine.has(c.itemId));
   const number = invoice.header.invoice_number;
   const kept = number ? await countPastDeliveries(shop, { distributorHandle: distributor.handle, invoiceNumber: number }) : 0;
-  return { kept, rows: reviewInvoice(invoice, distributor.handle, catalog, known), catalogSize: catalog.length };
+  return { kept, rows: reviewInvoice(invoice, distributor.handle, own, known, undefined, others), catalogSize: own.length };
 }
 
 export interface SaveOptions {
@@ -114,6 +118,23 @@ async function doneRead(shop: string, distributor: DistributorRecord, readId: un
   return parseInvoice(JSON.stringify(read.result));
 }
 
+/** Turns picks that name the product by its barcode into variant ids. */
+async function picksById(graphql: AdminGraphql, given: unknown): Promise<BulkPick[]> {
+  const picks = (given ?? []) as (BulkPick & { barcode?: unknown })[];
+  if (!Array.isArray(picks)) throw new BadImport("`picks` must be a list.");
+  const coded = picks.flatMap((p) => (p?.barcode !== undefined ? [String(p.barcode)] : []));
+  if (!coded.length) return picks;
+  const items = await loadItemsByBarcode(graphql, coded);
+  return picks.map((p) => {
+    if (p?.barcode === undefined) return p;
+    if (p.itemId !== undefined) throw new BadImport(`Line ${p.line} names both a variant and a barcode.`);
+    const code = String(p.barcode).replace(/\D/g, "");
+    const found = items.filter((i) => i.sku === code || i.barcodes.some((b) => b.replace(/\D/g, "") === code));
+    if (found.length !== 1) throw new BadImport(`${found.length || "No"} products have the barcode ${code} (line ${p.line}).`);
+    return { line: p.line, itemId: found[0]!.itemId };
+  });
+}
+
 /**
  * Saves an earlier read: the sure lines, plus `picks` a person decided. The
  * other lines are skipped and named in `left`. An invoice that doesn't add up
@@ -131,12 +152,13 @@ export async function bulkSave(shop: string, graphql: AdminGraphql, body: Record
   const { rows, kept } = await reviewImport(shop, graphql, distributor, invoice);
   if (kept && !again) throw new BadImport(`Invoice ${invoice.header.invoice_number} was saved before, with deliveries of ${kept} products. Say \`again\`: "replace" or "add".`);
   let decided;
+  const picks = await picksById(graphql, body.picks);
   try {
-    decided = bulkDecisions(rows, (body.picks ?? []) as BulkPick[]);
+    decided = bulkDecisions(rows, picks);
   } catch (e) {
     throw new BadImport(e instanceof Error ? e.message : String(e));
   }
-  const picked = ((body.picks ?? []) as BulkPick[]).flatMap((p) => (p.itemId ? [p.itemId] : []));
+  const picked = picks.flatMap((p) => (p.itemId ? [p.itemId] : []));
   const real = new Set(await existingVariants(graphql, picked));
   const unknown = picked.filter((id) => !real.has(id));
   if (unknown.length) throw new BadImport(`No variant has the id ${unknown.join(", ")}. Use variant ids, not product ids.`);

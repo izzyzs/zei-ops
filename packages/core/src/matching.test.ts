@@ -51,6 +51,12 @@ describe("Matcher", () => {
     expect(m.match({ vendorItemId: "ZZ999", description: "PLASTIC CAPE" }, "acme-wholesale").kind).toBe("none");
   });
 
+  it("finds another distributor's product by its code, never by its title", () => {
+    const mixed = new Matcher(catalog, [], [{ itemId: "n1", title: "Northside Clip AW205", barcodes: ["777"] }]);
+    expect(mixed.match({ barcode: "777" }, "acme-wholesale")).toMatchObject({ kind: "barcode", candidates: [{ itemId: "n1" }] });
+    expect(mixed.match({ vendorItemId: "AW205" }, "acme-wholesale").candidates.map((c) => c.itemId)).toEqual(["i2"]);
+  });
+
   it("never auto-picks when a sure key is shared by two items", () => {
     const dup = new Matcher([
       { itemId: "a", title: "A", barcodes: ["111"] },

@@ -2,6 +2,11 @@
 
 Product decisions for zei-ops and why they were made. Newest entries go at the top. Format: date · decision · why. Store-specific decisions live in each deployment's own repo.
 
+## 2026-12-29: imports match codes across the whole store
+
+- **An invoice line's barcode and known item code are looked up on every product, not only the distributor's own.** Why: a product's Vendor names one distributor, but several sell it, so a second distributor's invoice left those lines unmatched. An item code used as a SKU and title matches still look only at the distributor's own products: another distributor can use the same code for something else.
+- **A bulk-load pick can name the product by barcode** instead of its variant id. It must fit exactly one product.
+
 ## 2026-12-28: past invoices can be loaded in bulk
 
 - **A job route (`POST /jobs/import`) loads invoices without the page.** Each file is read first and nothing is saved; a second call saves that read. Only lines matched by barcode, SKU or a known item code, on an invoice that adds up, are saved without a person (O5); a code found in a product's title isn't enough here. Other lines are skipped and named, and saving again with a person's picks adds them. An invoice that doesn't add up goes through the page. Why: loading a year or more of a distributor's invoices one file at a time takes a person hours.

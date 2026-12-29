@@ -78,6 +78,59 @@ export async function loadCatalogForVendor(graphql: AdminGraphql, vendor: string
   }
 }
 
+const ITEM = `#graphql
+  fragment ImportItem on ProductVariant {
+    legacyResourceId sku barcodes(first: 5) { nodes { value } } title product { title } inventoryItem { unitCost { amount } }
+  }`;
+
+const ITEMS_BY_BARCODE = `${ITEM}
+  query ItemsByBarcode($query: String!, $after: String) {
+    productVariants(first: 100, after: $after, query: $query) { pageInfo { hasNextPage endCursor } nodes { ...ImportItem } }
+  }`;
+
+const ITEMS_BY_ID = `${ITEM}
+  query ItemsById($ids: [ID!]!) { nodes(ids: $ids) { ...ImportItem } }`;
+
+const importItem = (n: any): CatalogItem => ({
+  itemId: String(n.legacyResourceId),
+  title: [n.product?.title, n.title && n.title !== "Default Title" ? n.title : null].filter(Boolean).join(" · "),
+  sku: n.sku || undefined,
+  barcodes: n.barcodes.nodes.map((b: { value: string }) => b.value),
+  unitCost: n.inventoryItem?.unitCost?.amount ?? undefined,
+});
+
+/**
+ * Products with exactly one of these barcodes (as barcode or SKU), whoever
+ * their Vendor is: a product bought from several distributors names only one.
+ */
+export async function loadItemsByBarcode(graphql: AdminGraphql, barcodes: string[]): Promise<CatalogItem[]> {
+  const wanted = [...new Set(barcodes.map((b) => b.replace(/\D/g, "")).filter(Boolean))];
+  const out = new Map<string, CatalogItem>();
+  for (let i = 0; i < wanted.length; i += 20) {
+    const some = new Set(wanted.slice(i, i + 20));
+    const query = [...some].map((b) => `barcode:"${b}" OR sku:"${b}"`).join(" OR ");
+    for (let after: string | null = null; ; ) {
+      const page: any = (await graphql(ITEMS_BY_BARCODE, { query, after })).productVariants;
+      for (const item of page.nodes.map(importItem) as CatalogItem[]) {
+        if ((item.sku && some.has(item.sku)) || item.barcodes.some((b) => some.has(b.replace(/\D/g, "")))) out.set(item.itemId, item);
+      }
+      if (!page.pageInfo.hasNextPage) break;
+      after = page.pageInfo.endCursor;
+    }
+  }
+  return [...out.values()];
+}
+
+/** These variants, for matching an invoice. Ones that are gone are left out. */
+export async function loadItemsById(graphql: AdminGraphql, ids: string[]): Promise<CatalogItem[]> {
+  const out: CatalogItem[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { nodes } = (await graphql(ITEMS_BY_ID, { ids: ids.slice(i, i + 100).map(variantGid) })) as { nodes: any[] };
+    for (const n of nodes) if (n?.legacyResourceId) out.push(importItem(n));
+  }
+  return out;
+}
+
 const VARIANTS_EXIST = `#graphql
   query VariantsExist($ids: [ID!]!) {
     nodes(ids: $ids) { ... on ProductVariant { legacyResourceId } }

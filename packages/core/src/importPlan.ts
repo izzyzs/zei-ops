@@ -237,9 +237,11 @@ export function reviewInvoice(
   catalog: CatalogItem[],
   offers: KnownOffer[],
   options: ReviewOptions = DEFAULT_REVIEW,
+  /** Products of other distributors, matched by code only. */
+  others: CatalogItem[] = [],
 ): ReviewRow[] {
-  const matcher = new Matcher(catalog, offers);
-  const byId = new Map(catalog.map((c) => [c.itemId, c]));
+  const matcher = new Matcher(catalog, offers, others);
+  const byId = new Map([...catalog, ...others].map((c) => [c.itemId, c]));
   const costs = landedUnitCosts(
     invoice.lines.map((l) => ({ unitPrice: l.unit_cost ?? "0", lineTotal: l.line_total, packSize: l.pack_size })),
     invoice.header.freight,
@@ -275,6 +277,25 @@ export function reviewInvoice(
     const sure = only && SURE.includes(r.kind) && !r.ambiguous;
     return { lineIndex: i, match: r.kind, candidates, preselect: sure && !flags.length ? only!.itemId : null, unitCost, flags, shipped: true };
   });
+}
+
+/**
+ * What an invoice needs from outside the distributor's own products: barcodes
+ * none of them has, and items this distributor sold before under a code on
+ * the invoice. A product names one distributor in the store, but several sell it.
+ */
+export function lookupsBeyondCatalog(invoice: InvoiceResult, distributorHandle: string, catalog: CatalogItem[], offers: KnownOffer[]): { barcodes: string[]; itemIds: string[] } {
+  const digits = (s: string) => s.replace(/\D/g, "");
+  const codeOf = (s: string) => s.trim().toUpperCase();
+  const have = new Set(catalog.flatMap((c) => [...c.barcodes.map(digits), ...(c.sku ? [c.sku.trim()] : [])]));
+  const ids = new Set(catalog.map((c) => c.itemId));
+  const lines = invoice.lines.filter(isShipped);
+  const codes = new Set(lines.flatMap((l) => (l.vendor_item_id ? [codeOf(l.vendor_item_id)] : [])));
+  return {
+    // Shorter than 8 digits is no product barcode, only a scrap of one.
+    barcodes: [...new Set(lines.map((l) => digits(l.barcode ?? "")))].filter((b) => b.length >= 8 && !have.has(b)),
+    itemIds: [...new Set(offers.filter((o) => o.distributorHandle === distributorHandle && codes.has(codeOf(o.vendorItemId)) && !ids.has(o.itemId)).map((o) => o.itemId))],
+  };
 }
 
 /** A person's pick for one line of a bulk-loaded invoice: a variant id, or null to skip it. Lines count from 0. */

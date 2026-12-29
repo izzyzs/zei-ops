@@ -11,8 +11,8 @@ import { longJob } from "../longJob.server";
  *   AI and answers with its lines and matches. Writes nothing to Shopify.
  * - "review": `distributor` and `readId`. Matches an earlier read again.
  * - "save": `distributor`, `readId` and optional `picks`
- *   (`[{"line": 4, "itemId": "<variant id>"}]`, null to skip). Saves the sure
- *   lines and the picks as supplier offers. An invoice saved before is refused
+ *   (`[{"line": 4, "itemId": "<variant id>"}]`, null to skip,
+ *   or `"barcode"` in place of `"itemId"`). Saves the sure lines and the picks as supplier offers. An invoice saved before is refused
  *   unless `again` is "replace" or "add" (this file is another part of it).
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
