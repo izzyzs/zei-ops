@@ -60,8 +60,18 @@ export async function startBulkQuery(graphql: AdminGraphql, query: string): Prom
   return r.bulkOperation.id;
 }
 
-export async function bulkJob(graphql: AdminGraphql, id: string): Promise<BulkJob> {
-  const op: any = (await graphql(STATUS, { id })).bulkOperation;
+/**
+ * One job's status. Shopify can briefly answer that it doesn't know a job it
+ * has just accepted, so an empty answer is asked again, for up to about 15
+ * seconds, before it counts as an error.
+ */
+export async function bulkJob(graphql: AdminGraphql, id: string, sleep = (ms: number): Promise<unknown> => new Promise((r) => setTimeout(r, ms))): Promise<BulkJob> {
+  let op: any = null;
+  for (let attempt = 1; ; attempt++) {
+    op = (await graphql(STATUS, { id })).bulkOperation;
+    if (op || attempt >= 6) break;
+    await sleep(3000);
+  }
   if (!op) throw new Error(`No bulk operation ${id}`);
   return {
     id: op.id,
